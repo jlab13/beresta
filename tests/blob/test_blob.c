@@ -20,7 +20,7 @@
 #define CT_CHUNK (CHUNK + OVERHEAD)
 
 static uint64_t seed, rng;
-static char tmpdir[512];
+static char tmpdir[512], curdir[600];
 
 static void fill_random(uint8_t *p, size_t len) {
 	for (size_t i = 0; i < len; i++)
@@ -41,7 +41,13 @@ static void subkey(const uint8_t master[BRS_KEY_BYTES], uint64_t id, uint8_t out
 	crypto_kdf_derive_from_key(out, BRS_KEY_BYTES, id, "beresta1", master);
 }
 
-static void tmp_path(char out[600], const char *name) { snprintf(out, 600, "%s/%s", tmpdir, name); }
+// every test with files gets its own directory, so a failed one does not disturb the next
+static void use_dir(const char *name) {
+	snprintf(curdir, sizeof curdir, "%s/%s", tmpdir, name);
+	mkdir(curdir, 0700);
+}
+
+static void tmp_path(char out[700], const char *name) { snprintf(out, 700, "%s/%s", curdir, name); }
 
 static int write_file(const char *path, const void *data, size_t len) {
 	FILE *f = fopen(path, "wb");
@@ -71,9 +77,9 @@ static bool file_exists(const char *path) {
 	return stat(path, &st) == 0;
 }
 
-// files in tmpdir, and whether one of them is a temporary file of the blob module
+// files in the test's directory, and whether one of them is a temporary file of the blob module
 static int dir_count(bool *has_tmp) {
-	DIR *d = opendir(tmpdir);
+	DIR *d = opendir(curdir);
 	if (!d)
 		return -1;
 	int n	 = 0;
@@ -90,20 +96,22 @@ static int dir_count(bool *has_tmp) {
 	return n;
 }
 
-static void tmpdir_remove(void) {
-	DIR *d = opendir(tmpdir);
+// remove dir with its files and the files of its subdirectories
+static void remove_tree(const char *dir, int depth) {
+	DIR *d = opendir(dir);
 	if (!d)
 		return;
 	struct dirent *e;
-	char p[600];
+	char p[800];
 	while ((e = readdir(d)) != NULL) {
 		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
 			continue;
-		tmp_path(p, e->d_name);
-		unlink(p);
+		snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+		if (unlink(p) != 0 && depth > 0)
+			remove_tree(p, depth - 1);
 	}
 	closedir(d);
-	rmdir(tmpdir);
+	rmdir(dir);
 }
 
 // a blob made by hand from docs/format.md with libsodium alone: chunk sizes, tags, the
@@ -498,8 +506,66 @@ TEST(forged) {
 			TEST_FAIL_("case %zu: %d != %d", i, rc, cases[i].want);
 	}
 
+	use_dir("forged");
+	// a FINAL chunk whose plaintext the id names, then one more chunk: only the check for
+	// bytes after FINAL catches it, in memory and in a file
+	brs_id_t first;
+	CHECK_OK(brs_blob_id(master, data, CHUNK, &first));
+	const struct forge_chunk extra[] = {
+			{CHUNK, F},
+			   {10,	   M}
+	  };
+	brs_buf_reset(&ct);
+	CHECK_OK(forge(master, &first, 1, CHUNK, data, extra, 1, &ct));
+	CHECK_OK(decrypt_keeps(master, &first, ct.data, ct.len));
+	for (size_t n = 1; n <= 2; n++) {
+		brs_buf_reset(&ct);
+		CHECK_OK(forge(master, &first, 1, CHUNK, data, extra, n, &ct));
+		if (n == 1)
+			CHECK_OK(brs_buf_append(&ct, "x", 1));
+		CHECK_EQ_INT(decrypt_keeps(master, &first, ct.data, ct.len), BRS_ERR_CRYPTO);
+		char in[700], out[700];
+		tmp_path(in, "forged");
+		tmp_path(out, "forged.out");
+		CHECK(write_file(in, ct.data, ct.len) == 0);
+		CHECK_EQ_INT(brs_blob_decrypt_file(master, &first, in, out), BRS_ERR_CRYPTO);
+		CHECK(!file_exists(out));
+		unlink(in);
+	}
+
 	brs_buf_free(&ct);
 	brs_buf_free(&pt);
+	free(data);
+}
+
+TEST(appended_after_full_final) {
+	use_dir("appended");
+	// the last chunk is full, so appended bytes form a chunk of their own
+	uint8_t master[BRS_KEY_BYTES];
+	test_key(master);
+	const size_t len = 2 * CHUNK;
+	uint8_t *data	 = random_data(len);
+	CHECK(data);
+	brs_buf_t ct = BRS_BUF_INIT;
+	brs_id_t id;
+	CHECK_OK(brs_blob_encrypt(master, data, len, &id, &ct));
+	CHECK_EQ_INT(ct.len, HEADER + 2 * CT_CHUNK);
+	const size_t tails[] = {1, OVERHEAD, CT_CHUNK};
+	char in[700], out[700];
+	tmp_path(in, "appended");
+	tmp_path(out, "appended.out");
+	for (size_t i = 0; i < BRS_ARRAY_SIZE(tails); i++) {
+		brs_buf_t mod = BRS_BUF_INIT;
+		CHECK_OK(brs_buf_append(&mod, ct.data, ct.len));
+		CHECK_OK(brs_buf_append(&mod, ct.data + HEADER, tails[i]));
+		CHECK_EQ_INT(decrypt_keeps(master, &id, mod.data, mod.len), BRS_ERR_CRYPTO);
+		CHECK(write_file(in, mod.data, mod.len) == 0);
+		CHECK_EQ_INT(brs_blob_decrypt_file(master, &id, in, out), BRS_ERR_CRYPTO);
+		CHECK(!file_exists(out));
+		brs_buf_free(&mod);
+	}
+	unlink(in);
+	brs_buf_free(&ct);
 	free(data);
 }
 
@@ -527,9 +593,10 @@ TEST(bad_arguments) {
  * ========================================================= */
 
 TEST(roundtrip_files) {
+	use_dir("roundtrip");
 	uint8_t master[BRS_KEY_BYTES];
 	test_key(master);
-	char plain[600], enc[600], dec[600], enc2[600];
+	char plain[700], enc[700], dec[700], enc2[700];
 	tmp_path(plain, "plain");
 	tmp_path(enc, "enc");
 	tmp_path(dec, "dec");
@@ -583,10 +650,11 @@ TEST(roundtrip_files) {
 }
 
 TEST(file_failures) {
+	use_dir("failures");
 	uint8_t master[BRS_KEY_BYTES], other[BRS_KEY_BYTES];
 	test_key(master);
 	test_key(other);
-	char plain[600], enc[600], bad[600], dec[600], old[600], nodir[600];
+	char plain[700], enc[700], bad[700], dec[700], old[700], nodir[700];
 	tmp_path(plain, "plain");
 	tmp_path(enc, "enc");
 	tmp_path(bad, "bad");
@@ -847,6 +915,7 @@ int main(void) {
 	RUN(swap_between_blobs);
 	RUN(wrong_id_key_library);
 	RUN(forged);
+	RUN(appended_after_full_final);
 	RUN(bad_arguments);
 	RUN(roundtrip_files);
 	RUN(file_failures);
@@ -855,7 +924,7 @@ int main(void) {
 	RUN(recovery_lenient);
 	RUN(recovery_errors);
 
-	tmpdir_remove();
+	remove_tree(tmpdir, 1);
 	if (test_failed_)
 		fprintf(stderr, "BRS_TEST_SEED=%#" PRIx64 "\n", seed);
 	return test_summary();
