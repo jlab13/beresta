@@ -226,7 +226,7 @@ static void s3_handler(struct mock_t *m, int fd, const struct mock_req_t *rq) {
 	pthread_mutex_lock(&s->mu);
 	const char *host = mock_hdr(rq, "Host"), *auth = mock_hdr(rq, "Authorization"), *sha = mock_hdr(rq, "x-amz-content-sha256");
 	snprintf(s->host, sizeof s->host, "%s", host ? host : "");
-	snprintf(s->path, sizeof s->path, "%s", rq->path);
+	snprintf(s->path, sizeof s->path, "%.*s", (int)sizeof s->path - 1, rq->path);
 	snprintf(s->auth, sizeof s->auth, "%s", auth ? auth : "");
 	snprintf(s->sha, sizeof s->sha, "%s", sha ? sha : "");
 	// the key, by either addressing style

@@ -24,6 +24,6 @@ container run --rm --cpus "${BRS_CPUS:-8}" --memory "${BRS_MEMORY:-8g}" -v "$ROO
 	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /debs/*.deb >/tmp/apt.log 2>&1 ||
 		{ tail -20 /tmp/apt.log; exit 1; }
 	cmake -S /src -B /tmp/build -G Ninja -DBRS_SANITIZE=ON -DBRS_WERROR=ON >/dev/null
-	cmake --build /tmp/build
+	cmake --build /tmp/build -- -k 0
 	ctest --test-dir /tmp/build --output-on-failure $(printf '%q ' "$@")
 " | { grep -v '^\[[0-9]/6\]' || true; }
