@@ -670,6 +670,9 @@ TEST(test_plain) {
 	CHECK_EQ_STR(plain(), "Title Para with bold, link and img. item one item  two code   kept quote");
 	CHECK_OK(parse("a &amp; b &#35;c"));
 	CHECK_EQ_STR(plain(), "a &amp; b &#35;c");
+	// white space on both sides of hidden markup becomes one space
+	CHECK_OK(parse("a  ![](blob:0123456789abcdef0123456789abcdef)  b *c*\td"));
+	CHECK_EQ_STR(plain(), "a b c\td");
 }
 
 

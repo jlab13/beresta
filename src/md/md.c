@@ -380,17 +380,20 @@ static int render(const brs_md_t *m, uint32_t a, uint32_t b, size_t *h, brs_buf_
 	uint32_t ws		   = 0; // start of the pending white space (when ws_len)
 	uint32_t ws_len	   = 0;
 	bool brk		   = false;
+	bool split		   = false; // hidden markup came after the pending white space
 	for (uint32_t i = a; i < b;) {
 		while (*h < m->hidden.n && m->hidden.v[*h].end <= i)
 			(*h)++;
 		if (*h < m->hidden.n && m->hidden.v[*h].start <= i) {
 			brk |= m->hidden.v[*h].sep != 0;
-			i = MIN(b, m->hidden.v[*h].end);
+			split = ws_len != 0;
+			i	  = MIN(b, m->hidden.v[*h].end);
 			continue;
 		}
 		const uint8_t c = s[i];
 		if (is_break(c) || is_blank(c)) {
-			brk |= is_break(c);
+			// white space on both sides of hidden markup is no longer one run of the text
+			brk |= is_break(c) || split;
 			if (!ws_len && !brk)
 				ws = i;
 			ws_len++;
@@ -405,6 +408,7 @@ static int render(const brs_md_t *m, uint32_t a, uint32_t b, size_t *h, brs_buf_
 		}
 		ws_len = 0;
 		brk	   = false;
+		split  = false;
 		// the next hidden range or white space ends the run of ordinary bytes
 		uint32_t j		   = i + 1;
 		const uint32_t lim = *h < m->hidden.n ? MIN(b, m->hidden.v[*h].start) : b;
