@@ -935,6 +935,8 @@ static int apply_delete(brs_text_t *t, brs_reader_t *rd, struct emit_t *em) {
 }
 
 int brs_text_apply(brs_text_t *t, const uint8_t *op, size_t len, brs_text_change_cb cb, void *arg) {
+	if (!op || len < 2)
+		return BRS_ERR_CORRUPT;
 	brs_reader_t rd;
 	brs_reader_init(&rd, op, len);
 	const uint8_t version = brs_get_u8(&rd), kind = brs_get_u8(&rd);
@@ -1195,6 +1197,8 @@ static int decode_check(brs_text_t *t, uint64_t ndev) {
 }
 
 static int decode(brs_text_t *t, const uint8_t *data, size_t len) {
+	if (!data || len == 0)
+		return BRS_ERR_CORRUPT;
 	brs_reader_t rd;
 	brs_reader_init(&rd, data, len);
 	const uint8_t version = brs_get_u8(&rd);

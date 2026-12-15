@@ -344,6 +344,7 @@ TEST(remote_ops) {
 	CHECK_EQ_INT(brs_text_apply(c, v2, op1.len, NULL, NULL), BRS_ERR_CORRUPT);
 	CHECK_EQ_INT(brs_text_apply(c, op2.data, op2.len - 1, NULL, NULL), BRS_ERR_CORRUPT);
 	CHECK_EQ_INT(brs_text_apply(c, op2.data, 0, NULL, NULL), BRS_ERR_CORRUPT);
+	CHECK_EQ_INT(brs_text_apply(c, NULL, 0, NULL, NULL), BRS_ERR_CORRUPT);
 	memcpy(v2, op2.data, op2.len);
 	v2[op2.len] = 0;
 	CHECK_EQ_INT(brs_text_apply(c, v2, op2.len + 1, NULL, NULL), BRS_ERR_CORRUPT);
@@ -418,6 +419,7 @@ TEST(encode_decode) {
 	e1.data[0] = 2;
 	CHECK_EQ_INT(brs_text_decode(&x, e1.data, e1.len), BRS_ERR_VERSION);
 	CHECK_EQ_INT(brs_text_decode(&x, e1.data, 0), BRS_ERR_CORRUPT);
+	CHECK_EQ_INT(brs_text_decode(&x, NULL, 0), BRS_ERR_CORRUPT);
 
 	// empty
 	brs_text_t *empty = brs_text_new();
