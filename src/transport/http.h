@@ -47,9 +47,13 @@ struct brs_http_call_t {
 	const char *save_path;
 	bool retry; // idempotent: performed once more after a network error or a 5xx
 
+	// another response header to keep ("Relay-Cursor"), into captured with a NUL
+	const char *capture;
+
 	// the result
 	long status;
-	brs_buf_t etag; // the raw ETag header, empty if none
+	brs_buf_t etag;		// the raw ETag header, empty if none
+	brs_buf_t captured; // the value of the capture header, trimmed, empty if none
 };
 
 int brs_http_init(struct brs_http_t *h);
@@ -58,8 +62,8 @@ void brs_http_free(struct brs_http_t *h);
 int brs_http_header(struct curl_slist **list, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void brs_http_call_free(struct brs_http_call_t *c);
 // perform a call: BRS_OK with c->status for an answer the storage may interpret,
-// BRS_ERR_AUTH for 401 / 403, BRS_ERR_NET for a failed connection, a timeout or a 5xx (but 501,
-// which says what the server cannot do), BRS_ERR_IO for a local file
+// BRS_ERR_AUTH for 401 / 403, BRS_ERR_RANGE for 413, BRS_ERR_NET for a failed connection, a
+// timeout or a 5xx (but 501, which says what the server cannot do), BRS_ERR_IO for a local file
 int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c);
 // whether a status is 2xx
 static inline bool brs_http_ok(long status) { return status >= 200 && status < 300; }
@@ -68,6 +72,9 @@ static inline bool brs_http_ok(long status) { return status >= 200 && status < 3
 int brs_http_qenc(brs_buf_t *out, const char *s, size_t len);
 // a formatted copy (malloc), NULL if out of memory
 char *brs_http_strf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// the page sizes of the storages' lists (brs_transport_set_page_size)
+void brs_s3_set_page_size(brs_transport_t *t, unsigned n);
+void brs_relay_set_page_size(brs_transport_t *t, unsigned n);
 // whether a URL starts with http:// or https://
 bool brs_http_url_ok(const char *url);
 

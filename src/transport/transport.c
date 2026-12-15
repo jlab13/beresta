@@ -14,6 +14,10 @@ bool brs_seg_valid(const char *s, size_t len) {
 	// (ours, Syncthing's, iCloud's placeholders, .DS_Store) apart from objects
 	if (len == 0 || s[0] == '.')
 		return false;
+	// ".." anywhere is refused by the relay (and by careful servers): refuse it everywhere
+	for (size_t i = 0; i + 1 < len; i++)
+		if (s[i] == '.' && s[i + 1] == '.')
+			return false;
 	for (size_t i = 0; i < len; i++) {
 		const char c = s[i];
 		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
@@ -95,6 +99,18 @@ int brs_etag_header(brs_buf_t *out, const char *etag) {
 	etag_core(&etag, &len, &weak);
 	BRS_TRY(brs_buf_printf(out, "%s\"%.*s\"", weak ? "W/" : "", (int)len, etag));
 	return brs_buf_cstr(out);
+}
+
+
+const char *brs_notify_tag(const char *path, size_t *len) {
+	if (strncmp(path, "v1/d/", 5) == 0 && path[5])
+		path += 5;
+	const size_t n = strcspn(path, "/");
+	if (n == 0 || n > 64)
+		return NULL;
+	if (len)
+		*len = n;
+	return path;
 }
 
 
@@ -201,7 +217,9 @@ static int req_check(const struct brs_req_t *req) {
 	case BRS_REQ_LIST:
 		return brs_path_valid(req->path, true) ? BRS_OK : BRS_ERR_INVALID;
 	case BRS_REQ_NOTIFY:
-		return !req->path || brs_path_valid(req->path, false) || brs_path_valid(req->path, true) ? BRS_OK : BRS_ERR_INVALID;
+		if (!brs_path_valid(req->path, false) && !(brs_path_valid(req->path, true) && req->path[0]))
+			return BRS_ERR_INVALID;
+		return brs_notify_tag(req->path, NULL) ? BRS_OK : BRS_ERR_INVALID;
 	}
 	return BRS_ERR_INVALID;
 }
@@ -248,76 +266,6 @@ int brs_transport_listen(brs_transport_t *t, int (*on_poke)(void *arg, const cha
 	if (!t->ops->listen)
 		return BRS_ERR_STATE;
 	return t->ops->listen(t, on_poke, arg, stop);
-}
-
-
-/* =========================================================
- * a sync round
- * ========================================================= */
-
-// requests taken from the engine before they are performed; the engine stops at its
-// max_inflight long before this
-#define SYNC_BATCH_MAX 256
-
-int brs_transport_sync(brs_transport_t *t, brs_sync_t *s, unsigned flags) {
-	if (!t || !s)
-		return BRS_ERR_INVALID;
-	BRS_TRY(brs_sync_begin(s, flags));
-	struct brs_req_t *batch = NULL;
-	size_t cap = 0, n = 0;
-	int rc;
-	for (;;) {
-		// take what the engine hands out at once (it may come from parallel transfers one day)
-		rc = BRS_OK;
-		n  = 0;
-		while (n < SYNC_BATCH_MAX) {
-			if (n == cap) {
-				const size_t ncap		 = cap ? cap * 2 : 8;
-				struct brs_req_t *nbatch = realloc(batch, ncap * sizeof *nbatch);
-				if (!nbatch) {
-					rc = BRS_ERR_NOMEM;
-					break;
-				}
-				batch = nbatch;
-				cap	  = ncap;
-			}
-			rc = brs_sync_next(s, &batch[n]);
-			if (rc != BRS_OK)
-				break;
-			n++;
-		}
-		if (rc == BRS_ERR_NOMEM) {
-			brs_sync_cancel(s);
-			break;
-		}
-		if (rc < 0 && rc != BRS_ERR_BUSY)
-			break; // the engine ended the round
-		if (n == 0) {
-			if (rc == BRS_DONE) {
-				struct brs_sync_stats_t stats;
-				rc = brs_sync_result(s, &stats);
-			} else {
-				// busy with nothing outstanding: it waits for something we cannot give
-				brs_sync_cancel(s);
-				rc = BRS_ERR_STATE;
-			}
-			break;
-		}
-		// perform and complete one by one: a response lives until the next exec
-		for (size_t i = 0; i < n; i++) {
-			struct brs_resp_t resp;
-			brs_transport_exec(t, &batch[i], &resp);
-			rc = brs_sync_complete(s, batch[i].id, &resp);
-			if (rc < 0)
-				break;
-		}
-		if (rc < 0) {
-			brs_sync_cancel(s);
-			break;
-		}
-	}
-	free(batch);
-	return rc;
 }
 
 

@@ -16,11 +16,18 @@
 
 struct brs_relay_t {
 	struct brs_net_t net;
-	char *url;	// without a trailing '/'
-	char *auth; // "Authorization: Bearer <secret>"
+	char *url;			// without a trailing '/'
+	char *auth;			// "Authorization: Bearer <secret>"
+	unsigned page_size; // LIST limit, 0: the relay's default (1000)
+	// the listener sends "ping" this often, so idle connections are not dropped on the way, and
+	// takes a connection without "pong" that long after as dead (docs/relay.md)
+	long ping_every_s, pong_wait_s;
 	brs_buf_t urlbuf;
 	brs_buf_t scratch;
 };
+
+#define LIST_PAGES_MAX 100000
+#define LIST_RESTARTS 3
 
 static int relay_url(struct brs_relay_t *r, const char *kind, const char *path) {
 	brs_buf_reset(&r->urlbuf);
@@ -145,39 +152,81 @@ static int parse_list(struct brs_relay_t *r, const char *p, size_t len) {
 	return BRS_OK;
 }
 
+// LIST: page after page while the relay answers with a Relay-Cursor. A cursor R2 no longer
+// takes is a 400: the listing starts over (a few times, the entries gathered so far dropped)
 static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct brs_resp_t *resp) {
-	BRS_TRY(relay_url(r, "l/", req->path));
-	long status;
-	BRS_TRY(relay_simple(r, "GET", &status, &r->scratch));
-	if (status == 404) {
-		resp->status = 200;
-		return BRS_OK;
+	brs_buf_t cursor  = BRS_BUF_INIT;
+	int rc			  = BRS_OK;
+	unsigned restarts = 0, pages = 0;
+	for (;;) {
+		brs_buf_reset(&r->urlbuf);
+		rc				= brs_buf_printf(&r->urlbuf, "%s/v1/l/%s", r->url, req->path);
+		const char *sep = "?";
+		if (rc == BRS_OK && r->page_size) {
+			rc	= brs_buf_printf(&r->urlbuf, "%slimit=%u", sep, r->page_size);
+			sep = "&";
+		}
+		if (rc == BRS_OK && cursor.len) {
+			// base64url: the encoding leaves it as it is
+			rc = brs_buf_printf(&r->urlbuf, "%scursor=", sep);
+			if (rc == BRS_OK)
+				rc = brs_http_qenc(&r->urlbuf, (const char *)cursor.data, cursor.len);
+		}
+		if (rc == BRS_OK)
+			rc = brs_buf_cstr(&r->urlbuf);
+		if (rc < 0)
+			break;
+		struct brs_http_call_t c = {
+				.method	 = "GET",
+				.url	 = (const char *)r->urlbuf.data,
+				.out	 = &r->scratch,
+				.retry	 = true,
+				.capture = "Relay-Cursor",
+		};
+		rc = brs_http_header(&c.headers, "%s", r->auth);
+		if (rc == BRS_OK)
+			rc = brs_http_perform(&r->net.http, &c);
+		const long status = c.status;
+		brs_buf_reset(&cursor);
+		if (rc == BRS_OK)
+			rc = brs_buf_append(&cursor, c.captured.data, c.captured.len);
+		brs_http_call_free(&c);
+		if (rc < 0)
+			break;
+		if (status == 400 && pages > 0 && restarts < LIST_RESTARTS) {
+			restarts++;
+			pages				= 0;
+			r->net.base.n_slots = 0;
+			brs_buf_reset(&r->net.base.arena);
+			brs_buf_reset(&cursor);
+			continue;
+		}
+		if (status != 200) {
+			rc = status == 400 ? BRS_ERR_INVALID : BRS_ERR_NET;
+			break;
+		}
+		if ((rc = parse_list(r, (const char *)r->scratch.data, r->scratch.len)) < 0)
+			break;
+		// repeated subdirectories of neighboring pages are merged when the list is sorted
+		if (!cursor.len) {
+			resp->status = 200;
+			break;
+		}
+		if (++pages >= LIST_PAGES_MAX) {
+			rc = BRS_ERR_CORRUPT;
+			break;
+		}
 	}
-	if (status != 200)
-		return status == 400 ? BRS_ERR_INVALID : BRS_ERR_NET;
-	BRS_TRY(parse_list(r, (const char *)r->scratch.data, r->scratch.len));
-	resp->status = 200;
-	return BRS_OK;
-}
-
-// the tag of a NOTIFY: path is v1/d/<tag>/... or the tag itself
-static void notify_tag(const char *path, const char **tag, size_t *len) {
-	if (!path) {
-		*tag = "";
-		*len = 0;
-		return;
-	}
-	if (strncmp(path, "v1/d/", 5) == 0 && path[5])
-		path += 5;
-	*tag = path;
-	*len = strcspn(path, "/");
+	brs_buf_free(&cursor);
+	return rc;
 }
 
 static int relay_notify(struct brs_relay_t *r, const struct brs_req_t *req, struct brs_resp_t *resp) {
 	BRS_TRY(relay_url(r, "notify", ""));
-	const char *tag;
-	size_t tl;
-	notify_tag(req->path, &tag, &tl);
+	size_t tl		= 0;
+	const char *tag = brs_notify_tag(req->path, &tl);
+	if (!tag)
+		return BRS_ERR_INVALID;
 	// the tag is of [a-z0-9._-] (the path was checked): nothing to escape in JSON
 	brs_buf_reset(&r->scratch);
 	BRS_TRY(brs_buf_printf(&r->scratch, "{\"from\":\"%.*s\"}", (int)tl, tag));
@@ -234,9 +283,7 @@ static int relay_exec(brs_transport_t *t, const struct brs_req_t *req, struct br
 
 #ifdef HAVE_WS
 
-#define PING_EVERY_S 30	 // "ping" to the relay, so idle connections are not dropped by proxies
-#define SILENCE_MAX_S 75 // nothing heard for that long: the connection is dead
-#define POLL_MS 500		 // how often *stop is checked
+#define POLL_MS 500 // how often *stop is checked
 #define BACKOFF_MAX_S 60
 #define MSG_MAX 4096 // a poke is tiny: longer messages are skipped
 
@@ -299,8 +346,9 @@ struct ws_t {
 	curl_socket_t sock;
 	char msg[MSG_MAX];
 	size_t msg_len;
-	bool msg_skip; // the message being received is too long
-	int64_t heard, pinged;
+	bool msg_skip;	// the message being received is too long
+	int64_t pinged; // when the last "ping" went out
+	bool pong_due;	// and no "pong" came back yet
 };
 
 // read what is there: BRS_OK when nothing more is, a non-zero value of on_poke (also in
@@ -315,7 +363,6 @@ static int ws_drain(struct ws_t *w, int (*on_poke)(void *, const char *), void *
 			return BRS_OK;
 		if (e != CURLE_OK || !meta)
 			return BRS_ERR_NET;
-		w->heard = now_s();
 		if (meta->flags & CURLWS_CLOSE)
 			return BRS_ERR_NET;
 		if (!(meta->flags & CURLWS_TEXT) && !(meta->flags & CURLWS_CONT))
@@ -330,7 +377,9 @@ static int ws_drain(struct ws_t *w, int (*on_poke)(void *, const char *), void *
 			const size_t ml = w->msg_len;
 			w->msg_len		= 0;
 			w->msg_skip		= false;
-			if (!skip) {
+			if (!skip && ml == 4 && memcmp(w->msg, "pong", 4) == 0)
+				w->pong_due = false;
+			else if (!skip) {
 				const int rc = on_message(w->msg, ml, on_poke, arg);
 				if (rc)
 					return *poked = rc;
@@ -378,7 +427,7 @@ static int ws_session(struct brs_relay_t *r, const char *url, int (*on_poke)(voi
 	}
 	if (rc == BRS_OK) {
 		*connected = true;
-		w.heard = w.pinged = now_s();
+		w.pinged   = now_s();
 		// pokes sent while we were away are lost: let the caller look
 		rc = *poked = on_poke(arg, NULL);
 	}
@@ -394,17 +443,18 @@ static int ws_session(struct brs_relay_t *r, const char *url, int (*on_poke)(voi
 			break;
 		}
 		const int64_t now = now_s();
-		if (now - w.heard >= SILENCE_MAX_S) {
+		if (w.pong_due && now - w.pinged >= r->pong_wait_s) {
 			rc = BRS_ERR_NET;
 			break;
 		}
-		if (now - w.pinged >= PING_EVERY_S) {
+		if (!w.pong_due && now - w.pinged >= r->ping_every_s) {
 			size_t sent = 0;
-			if (curl_ws_send(w.curl, "ping", 4, &sent, 0, CURLWS_TEXT) != CURLE_OK) {
+			if (curl_ws_send(w.curl, "ping", 4, &sent, 0, CURLWS_TEXT) != CURLE_OK || sent != 4) {
 				rc = BRS_ERR_NET;
 				break;
 			}
-			w.pinged = now;
+			w.pinged   = now;
+			w.pong_due = true;
 		}
 	}
 	if (*connected && *stop && rc == BRS_OK) {
@@ -478,6 +528,18 @@ static void relay_free(brs_transport_t *t) {
 
 static const struct brs_transport_ops_t relay_ops = {.exec = relay_exec, .free = relay_free, .listen = relay_listen, .net = true};
 
+void brs_transport_relay_set_ping(brs_transport_t *t, long every_s, long wait_s) {
+	if (t && t->ops == &relay_ops) {
+		((struct brs_relay_t *)t)->ping_every_s = every_s;
+		((struct brs_relay_t *)t)->pong_wait_s	= wait_s;
+	}
+}
+
+void brs_relay_set_page_size(brs_transport_t *t, unsigned n) {
+	if (t->ops == &relay_ops)
+		((struct brs_relay_t *)t)->page_size = n;
+}
+
 int brs_transport_relay(brs_transport_t **t, const struct brs_relay_cfg_t *cfg) {
 	if (!t || !cfg)
 		return BRS_ERR_INVALID;
@@ -500,8 +562,10 @@ int brs_transport_relay(brs_transport_t **t, const struct brs_relay_cfg_t *cfg) 
 	size_t ul = strlen(cfg->url);
 	while (ul && cfg->url[ul - 1] == '/')
 		ul--;
-	r->url	= brs_http_strf("%.*s", (int)ul, cfg->url);
-	r->auth = brs_http_strf("Authorization: Bearer %s", cfg->secret);
+	r->ping_every_s = 30;
+	r->pong_wait_s	= 10;
+	r->url			= brs_http_strf("%.*s", (int)ul, cfg->url);
+	r->auth			= brs_http_strf("Authorization: Bearer %s", cfg->secret);
 	if (!r->url || !r->auth) {
 		relay_free(&r->net.base);
 		return BRS_ERR_NOMEM;

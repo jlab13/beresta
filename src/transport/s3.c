@@ -343,9 +343,9 @@ int brs_transport_s3(brs_transport_t **t, const struct brs_s3_cfg_t *cfg) {
 	return BRS_OK;
 }
 
-void brs_transport_s3_set_max_keys(brs_transport_t *t, unsigned max_keys) {
-	if (t && t->ops == &s3_ops)
-		((struct brs_s3_t *)t)->max_keys = max_keys;
+void brs_s3_set_page_size(brs_transport_t *t, unsigned n) {
+	if (t->ops == &s3_ops)
+		((struct brs_s3_t *)t)->max_keys = n;
 }
 
 bool brs_transport_s3_no_cond_put(const brs_transport_t *t) { return t && t->ops == &s3_ops && ((const struct brs_s3_t *)t)->no_cond_put; }

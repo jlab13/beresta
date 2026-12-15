@@ -310,9 +310,14 @@ TEST(suite_notify) {
 	struct brs_req_t r = rq(BRS_REQ_NOTIFY, "v1/d/0123456789abcdef/");
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
-	r = rq(BRS_REQ_NOTIFY, NULL);
+	r = rq(BRS_REQ_NOTIFY, "0123456789abcdef");
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
+	// the relay needs to say who it was
+	r = rq(BRS_REQ_NOTIFY, NULL);
+	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
+	r = rq(BRS_REQ_NOTIFY, "");
+	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
 	r = rq(BRS_REQ_NOTIFY, "../x");
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
 }

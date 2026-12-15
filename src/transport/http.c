@@ -73,6 +73,7 @@ void brs_http_call_free(struct brs_http_call_t *c) {
 	curl_slist_free_all(c->headers);
 	c->headers = NULL;
 	brs_buf_free(&c->etag);
+	brs_buf_free(&c->captured);
 }
 
 int brs_http_qenc(brs_buf_t *out, const char *s, size_t len) {
@@ -112,6 +113,13 @@ void brs_transport_set_timeouts(brs_transport_t *t, long connect_s, long idle_s)
 	struct brs_http_t *h = &((struct brs_net_t *)t)->http;
 	h->connect_timeout	 = connect_s;
 	h->idle_timeout		 = idle_s;
+}
+
+void brs_transport_set_page_size(brs_transport_t *t, unsigned n) {
+	if (!t)
+		return;
+	brs_s3_set_page_size(t, n);
+	brs_relay_set_page_size(t, n);
 }
 
 bool brs_http_url_ok(const char *url) {
@@ -167,11 +175,27 @@ static size_t on_header(char *buf, size_t size, size_t n, void *arg) {
 	struct ctx_t *x	 = arg;
 	const size_t len = size * n;
 	// a new status line (after a 100 Continue): the headers so far were not the response's
-	if (len >= 5 && memcmp(buf, "HTTP/", 5) == 0)
+	if (len >= 5 && memcmp(buf, "HTTP/", 5) == 0) {
 		brs_buf_reset(&x->c->etag);
-	else if (len > 5 && strncasecmp(buf, "etag:", 5) == 0) {
-		brs_buf_reset(&x->c->etag);
-		if (brs_buf_append(&x->c->etag, buf + 5, len - 5) < 0 || brs_buf_cstr(&x->c->etag) < 0) {
+		brs_buf_reset(&x->c->captured);
+		return len;
+	}
+	brs_buf_t *into		  = NULL;
+	const char *colon	  = memchr(buf, ':', len);
+	const size_t name_len = colon ? (size_t)(colon - buf) : 0;
+	if (name_len == 4 && strncasecmp(buf, "etag", 4) == 0)
+		into = &x->c->etag;
+	else if (x->c->capture && name_len == strlen(x->c->capture) && strncasecmp(buf, x->c->capture, name_len) == 0)
+		into = &x->c->captured;
+	if (into) {
+		// the value without the spaces around it and the line end
+		const char *v = colon + 1, *end = buf + len;
+		while (v < end && (*v == ' ' || *v == '\t'))
+			v++;
+		while (end > v && (end[-1] == '\r' || end[-1] == '\n' || end[-1] == ' ' || end[-1] == '\t'))
+			end--;
+		brs_buf_reset(into);
+		if (brs_buf_append(into, v, (size_t)(end - v)) < 0 || brs_buf_cstr(into) < 0) {
 			x->rc = BRS_ERR_NOMEM;
 			return 0;
 		}
@@ -292,6 +316,7 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 		struct ctx_t x = {.h = h, .c = c};
 		c->status	   = 0;
 		brs_buf_reset(&c->etag);
+		brs_buf_reset(&c->captured);
 		if (c->out)
 			brs_buf_reset(c->out);
 		if (c->has_body && c->body_path) {
@@ -313,6 +338,8 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 				rc = BRS_ERR_NET;
 			else if (code == 401 || code == 403)
 				rc = BRS_ERR_AUTH;
+			else if (code == 413)
+				rc = BRS_ERR_RANGE;
 			else if (code < 100 || (code >= 500 && code != 501))
 				rc = BRS_ERR_NET;
 		}

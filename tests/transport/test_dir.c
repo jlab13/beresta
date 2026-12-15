@@ -24,7 +24,7 @@ TEST(dir_hidden_and_foreign_names) {
 	CHECK_EQ_STR(resp.entries[0].name, "ok");
 }
 
-// every temporary file is gone after the writes
+// every temporary file is gone after the writes (hid/ has one planted)
 static int count_temps(const char *dir) {
 	DIR *d = opendir(dir);
 	if (!d)
@@ -35,7 +35,7 @@ static int count_temps(const char *dir) {
 	while ((e = readdir(d))) {
 		if (strncmp(e->d_name, ".brs-tmp-", 9) == 0)
 			n++;
-		else if (e->d_name[0] != '.' && e->d_type == DT_DIR) {
+		else if (e->d_name[0] != '.' && e->d_type == DT_DIR && strcmp(e->d_name, "hid") != 0) {
 			snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
 			n += count_temps(sub);
 		}

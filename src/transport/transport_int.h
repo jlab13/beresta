@@ -51,6 +51,9 @@ void brs_tr_release(brs_transport_t *t);
 bool brs_path_valid(const char *path, bool dir);
 // one segment of a path (a name in a list)
 bool brs_seg_valid(const char *s, size_t len);
+// the tag in the path of a NOTIFY (v1/d/<tag>/... or <tag>...), NULL if it is not 1 to 64
+// characters; its length in *len if not NULL
+const char *brs_notify_tag(const char *path, size_t *len);
 
 // the ETag of the response from its raw form (HTTP quotes are dropped)
 int brs_tr_etag(brs_transport_t *t, const char *raw, size_t len);
@@ -80,8 +83,10 @@ int brs_etag_header(brs_buf_t *out, const char *etag);
 // timeouts of the network storages in seconds (tests shorten them): connecting, and a transfer
 // that moved no byte for that long
 void brs_transport_set_timeouts(brs_transport_t *t, long connect_s, long idle_s);
-// S3: the max-keys of ListObjectsV2 (0: the server's default), so tests reach continuations
-void brs_transport_s3_set_max_keys(brs_transport_t *t, unsigned max_keys);
+// S3, relay: the entries of a list page (0: the server's default), so tests reach the next pages
+void brs_transport_set_page_size(brs_transport_t *t, unsigned n);
+// relay: how often the listener pings and how long it waits for the pong (30 s and 10 s)
+void brs_transport_relay_set_ping(brs_transport_t *t, long every_s, long wait_s);
 // S3: whether conditional PUTs were found unsupported, so create_only checks with HEAD first
 bool brs_transport_s3_no_cond_put(const brs_transport_t *t);
 #endif

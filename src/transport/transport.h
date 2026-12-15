@@ -16,19 +16,21 @@
  * constructors (and brs_transport_open of their URIs) return BRS_ERR_STATE.
  *
  * The same semantics on every storage:
- * - Paths are those of req.h: segments of [a-z0-9._-] separated by '/', none empty or starting
- *   with '.', no leading '/', at most 512 bytes; anything else is BRS_ERR_INVALID. Files whose
+ * - Paths are those of req.h: segments of [a-z0-9._-] separated by '/', none empty, starting
+ *   with '.' or holding "..", no leading '/', at most 512 bytes; anything else is
+ *   BRS_ERR_INVALID. Files whose
  *   names break these rules (temporary files, .DS_Store, foreign objects) are left out of LIST.
  * - LIST of a missing directory is 200 with no entries (S3 has no directories); entries are
  *   sorted by name (bytewise); directories have size 0 and no ETag. On dir and WebDAV an
  *   emptied directory may still be listed.
  * - ETags are opaque and reported without the quotes of HTTP; if_none_match takes them back
  *   in that form. The dir storage makes them from the mtime (ns), size and inode of the file.
- * - NOTIFY: path, if not NULL, is the notifying device's directory (v1/d/<tag>/) or its tag;
- *   the relay sends the tag as "from". The other storages answer 204 at once.
+ * - NOTIFY: path is the notifying device's directory (v1/d/<tag>/) or its tag (1 to 64
+ *   characters); the relay sends the tag as "from". The other storages answer 204 at once.
  * - Failures: 401/403 are status 0 + BRS_ERR_AUTH; connection errors, timeouts and 5xx are
  *   status 0 + BRS_ERR_NET (idempotent requests are retried once first); other unexpected
- *   statuses are BRS_ERR_NET; local file errors (body_path, save_path, dir) BRS_ERR_IO.
+ *   statuses are BRS_ERR_NET; 413 (a body over the storage's limit, 100 MB on the relay) is
+ *   BRS_ERR_RANGE; local file errors (body_path, save_path, dir) BRS_ERR_IO.
  * - GET with save_path writes the file only on 200 (304 and 404 leave it alone) and removes
  *   what it wrote if the transfer fails.
  *
