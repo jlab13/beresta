@@ -1220,7 +1220,9 @@ static bool fetching(const brs_sync_t *s, uint64_t device, uint64_t n) {
 }
 
 // the next segment to fetch: each device's chain from what is covered, level by level across
-// the devices. The first one of a chain is always fetched, the rest only while the queue has room
+// the devices. The head of a chain (the segment with the next seq to apply) is always fetched,
+// the rest only while the queue has room and not again after an eviction: so the queue is
+// bounded and still always holds what can go next
 static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 	const bool room = s->queue_bytes + s->seg_bytes < QUEUE_BYTES / 2 && s->n_queue + s->seg_busy < QUEUE_SEGS / 2;
 	size_t best		= SIZE_MAX;
@@ -1230,14 +1232,17 @@ static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 			continue;
 		const uint64_t dev = p->m.device;
 		const uint64_t c   = covered_upto(s, dev);
-		size_t level	   = 0;
+		// a queued head counts as the first level
+		size_t level = c > brs_vv_get(&s->applied, dev);
+		bool first	 = true;
 		for (size_t j = 0; j < p->m.n_segs; j++) {
 			const struct brs_sync_seg_t *g = &p->m.segs[j];
 			if (g->last <= c)
 				continue;
 			// a gap: those segments were collected, only a snapshot helps
-			if (level == 0 && g->first > c + 1)
+			if (first && g->first > c + 1)
 				break;
+			first					  = false;
 			const struct skipseg_t *k = skipseg_find(s, dev, g->n);
 			if (k && k->missing)
 				break;
@@ -1662,8 +1667,10 @@ static int build_snapshot(brs_sync_t *s, struct slot_t *sl) {
 		rc = brs_sync_seal(s->seg_key, BRS_OBJ_SNAPSHOT, (const char *)sl->path.data, payload.data, payload.len, &sl->body);
 	brs_buf_free(&st);
 	brs_buf_free(&payload);
-	// beyond what any reader would open: no snapshot, the segments stay
-	if (rc == BRS_ERR_RANGE) {
+	// beyond what any reader would open: no snapshot, the segments stay. And never one with own
+	// ops not in segments yet (the host made some meanwhile): a device importing it would make
+	// segments depending on them, and the segment that brings them could depend on those
+	if (rc == BRS_ERR_RANGE || (rc == BRS_OK && brs_vv_get(&sl->vv, s->device) > s->uploaded)) {
 		s->snap_state = 2;
 		return ST_DONE;
 	}
@@ -1750,7 +1757,8 @@ static int issue_compact(brs_sync_t *s, struct slot_t *sl) {
 			return ST_WAIT;
 		if (s->snap_state == 0) {
 			BRS_TRY(refresh_applied(s));
-			if (snapshot_due(s)) {
+			// only when all own ops are in segments (see build_snapshot)
+			if (brs_vv_get(&s->applied, s->device) <= s->uploaded && snapshot_due(s)) {
 				rc = build_snapshot(s, sl);
 				if (rc != ST_DONE)
 					return rc;
