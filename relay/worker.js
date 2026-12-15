@@ -95,7 +95,7 @@ function validPath(path) {
 }
 
 function validSegment(name) {
-	return name.length <= MAX_PATH && !name.includes("/") && validPath(name);
+	return !name.includes("/") && validPath(name);
 }
 
 function validPrefix(prefix) {
@@ -163,7 +163,7 @@ async function listDir(url, env, prefix) {
 	try {
 		page = await env.BUCKET.list({ prefix, delimiter: "/", cursor, limit });
 	} catch (err) {
-		// R2 rejects a cursor it did not make; any other failure is ours
+		// R2 rejects a cursor it did not make (or no longer takes): the client starts over
 		if (cursor !== undefined) return text(400, "bad cursor");
 		throw err;
 	}
