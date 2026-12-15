@@ -1,0 +1,783 @@
+#include <string.h>
+
+#include <utf8proc.h>
+
+#include "md/md_int.h"
+#include "util/id.h"
+#include "util/utf8.h"
+
+
+/* =========================================================
+ * the two tree-sitter passes
+ *
+ * tree-sitter-markdown parses in two grammars: the block grammar over the whole text, then the
+ * inline grammar over each `inline` node (and table cell) of the block tree, with the node's
+ * children (the block continuations: "> " and indentation of the following lines) left out of
+ * the included ranges. Both walks are iterative: nesting depth comes from the text.
+ * ========================================================= */
+
+struct ctx {
+	brs_md_t *m;
+	const uint8_t *s;
+	uint32_t len;
+	TSTreeCursor aux;  // the children of one node; never used by two loops at once
+	TSTreeCursor icur; // the walk of an inline tree
+	// the inline node that starts at adj_start is parsed up to adj_end (an ATX heading without its
+	// closing sequence), or not at all if adj_skip (the "[ ]" of an empty task item)
+	bool adj;
+	bool adj_skip;
+	uint32_t adj_start;
+	uint32_t adj_end;
+	// the last strikethrough: "~~x~~" parses as two nested ones, shown as one
+	uint32_t strike_start;
+	uint32_t strike_end;
+};
+
+static bool is_ws(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static uint32_t trim_end(const struct ctx *c, uint32_t a, uint32_t b) {
+	while (b > a && is_ws(c->s[b - 1]))
+		b--;
+	return b;
+}
+
+static int span(struct ctx *c, uint32_t a, uint32_t b, enum brs_md_kind_t kind, uint16_t level) {
+	return md_raw_push(c->m, a, b, kind, level);
+}
+
+static int hide(struct ctx *c, uint32_t a, uint32_t b, bool sep) { return md_range_push(&c->m->hidden, a, b, sep); }
+
+static int opaque(struct ctx *c, uint32_t a, uint32_t b) { return md_range_push(&c->m->opaque, a, b, 0); }
+
+// syntax to dim and to leave out of plain text; sep: it separates words there (block markers)
+static int marker(struct ctx *c, uint32_t a, uint32_t b, bool sep) {
+	BRS_TRY(span(c, a, b, BRS_MD_MARKER, 0));
+	return hide(c, a, b, sep);
+}
+
+// the '>' of block quotes in a block quote marker or a block continuation
+static int quote_markers(struct ctx *c, uint32_t a, uint32_t b) {
+	for (uint32_t i = a; i < b; i++)
+		if (c->s[i] == '>')
+			BRS_TRY(marker(c, i, i + 1, true));
+	return BRS_OK;
+}
+
+// the end of a block without the white space and the block continuations at its end: the
+// prefixes of the next line ("> ", indentation) belong to the outer blocks, not to this one
+static uint32_t block_end(const struct ctx *c, TSNode n) {
+	const uint32_t start = ts_node_start_byte(n);
+	uint32_t end		 = ts_node_end_byte(n);
+	for (;;) {
+		TSNode next = {{0}, NULL, NULL};
+		for (uint32_t i = ts_node_child_count(n); i-- > 0;) {
+			const TSNode ch	 = ts_node_child(n, i);
+			const uint32_t a = ts_node_start_byte(ch), b = ts_node_end_byte(ch);
+			if (b < end)
+				break; // the block ends with text or a line break after its last child
+			if (a == b)
+				continue;
+			if (ts_node_symbol(ch) == c->m->bs.continuation) {
+				end = a;
+				continue;
+			}
+			next = ch;
+			break;
+		}
+		if (ts_node_is_null(next) || !ts_node_is_named(next) || ts_node_symbol(next) == c->m->bs.inline_)
+			break;
+		n = next;
+	}
+	return trim_end(c, start, MAX(start, end));
+}
+
+static bool ascii_ieq(const uint8_t *s, const char *lit, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		uint8_t x = s[i];
+		if (x >= 'A' && x <= 'Z')
+			x = (uint8_t)(x - 'A' + 'a');
+		if (x != (uint8_t)lit[i])
+			return false;
+	}
+	return true;
+}
+
+static bool is_hex(uint8_t x) { return (x >= '0' && x <= '9') || (x >= 'a' && x <= 'f') || (x >= 'A' && x <= 'F'); }
+
+// a link destination [a, b) that is "blob:" and 32 hex digits, maybe in <>
+static int blob_link(struct ctx *c, uint32_t a, uint32_t b) {
+	if (b - a >= 2 && c->s[a] == '<' && c->s[b - 1] == '>') {
+		a++;
+		b--;
+	}
+	if (b - a != 5 + BRS_ID_HEX_LEN || !ascii_ieq(c->s + a, "blob:", 5))
+		return BRS_OK;
+	for (uint32_t i = a + 5; i < b; i++)
+		if (!is_hex(c->s[i]))
+			return BRS_OK;
+	BRS_TRY(MD_RESERVE(&c->m->blobs, 1));
+	c->m->blobs.v[c->m->blobs.n++] = a + 5;
+	return BRS_OK;
+}
+
+
+/* =========================================================
+ * link reference definitions
+ * ========================================================= */
+
+// CommonMark matches labels case-insensitively with white space runs collapsed; a 64-bit hash of
+// the normalized label stands for it (a collision only styles a reference as a link)
+static uint64_t label_hash(const uint8_t *s, uint32_t a, uint32_t b) {
+	const uint64_t prime = 1099511628211ULL;
+	uint64_t h			 = 14695981039346656037ULL;
+	bool space = false, any = false;
+	for (uint32_t i = a; i < b;) {
+		uint32_t cp;
+		size_t n = brs_utf8_decode(s + i, b - i, &cp);
+		if (n == 0) {
+			cp = s[i];
+			n  = 1;
+		}
+		i += (uint32_t)n;
+		if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') {
+			space = any;
+			continue;
+		}
+		if (space)
+			h = (h ^ ' ') * prime;
+		space = false;
+		any	  = true;
+		cp	  = (uint32_t)utf8proc_tolower((utf8proc_int32_t)cp);
+		for (int k = 0; k < 4; k++)
+			h = (h ^ (cp >> (8 * k) & 0xff)) * prime;
+	}
+	return h;
+}
+
+static int u64_cmp(const void *pa, const void *pb) {
+	const uint64_t a = *(const uint64_t *)pa, b = *(const uint64_t *)pb;
+	return a < b ? -1 : a > b;
+}
+
+static bool label_defined(const struct ctx *c, uint32_t a, uint32_t b) {
+	if (a >= b)
+		return false;
+	const uint64_t h = label_hash(c->s, a, b);
+	return bsearch(&h, c->m->labels.v, c->m->labels.n, sizeof h, u64_cmp) != NULL;
+}
+
+// definitions may follow their use, so they are collected first; they live in container blocks only
+static int collect_labels(struct ctx *c, TSNode root) {
+	const struct md_bsyms *bs = &c->m->bs;
+	TSTreeCursor cur		  = ts_tree_cursor_new(root);
+	int rc					  = BRS_OK;
+	for (;;) {
+		const TSNode n	 = ts_tree_cursor_current_node(&cur);
+		const TSSymbol t = ts_node_symbol(n);
+		bool descend =
+				t == bs->document || t == bs->section || t == bs->block_quote || t == bs->list || t == bs->list_item || ts_node_is_error(n);
+		if (t == bs->linkdef) {
+			descend = false;
+			ts_tree_cursor_reset(&c->aux, n);
+			if (ts_tree_cursor_goto_first_child(&c->aux))
+				do {
+					const TSNode ch = ts_tree_cursor_current_node(&c->aux);
+					if (ts_node_symbol(ch) != bs->link_label)
+						continue;
+					const uint32_t a = ts_node_start_byte(ch), b = ts_node_end_byte(ch);
+					if (b - a >= 2 && (rc = MD_RESERVE(&c->m->labels, 1)) >= 0)
+						c->m->labels.v[c->m->labels.n++] = label_hash(c->s, a + 1, b - 1);
+					break;
+				} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+			if (rc < 0)
+				break;
+		}
+		if (descend && ts_tree_cursor_goto_first_child(&cur))
+			continue;
+		while (!ts_tree_cursor_goto_next_sibling(&cur))
+			if (!ts_tree_cursor_goto_parent(&cur))
+				goto done;
+	}
+done:
+	ts_tree_cursor_delete(&cur);
+	if (c->m->labels.n > 1)
+		qsort(c->m->labels.v, c->m->labels.n, sizeof *c->m->labels.v, u64_cmp);
+	return rc;
+}
+
+
+/* =========================================================
+ * inline nodes
+ * ========================================================= */
+
+// a link or an image: [text](dest "title"), [text][label], [text][], [text], with ! for images.
+// A reference form is a link only if its label is defined; otherwise it stays text
+static int link(struct ctx *c, TSNode n, bool image, bool *descend) {
+	const struct md_isyms *is = &c->m->is;
+	const uint32_t a = ts_node_start_byte(n), e = ts_node_end_byte(n);
+	uint32_t marks[8][2], nmarks				= 0;
+	uint32_t text_a = 0, text_b = 0, label_a = 0, label_b = 0, dest_a = 0, dest_b = 0, title_a = 0, title_b = 0;
+	bool text = false, label = false, dest = false, title = false, paren = false;
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch	  = ts_tree_cursor_current_node(&c->aux);
+			const TSSymbol t  = ts_node_symbol(ch);
+			const uint32_t ca = ts_node_start_byte(ch), ce = ts_node_end_byte(ch);
+			if (t == is->link_text || t == is->image_desc) {
+				text   = true;
+				text_a = ca;
+				text_b = ce;
+			} else if (t == is->link_label) {
+				label	= true;
+				label_a = ca;
+				label_b = ce;
+			} else if (t == is->link_dest) {
+				dest   = true;
+				dest_a = ca;
+				dest_b = ce;
+			} else if (t == is->link_title) {
+				title	= true;
+				title_a = ca;
+				title_b = ce;
+			} else if (t == is->bang || t == is->lbracket || t == is->rbracket || t == is->lparen || t == is->rparen) {
+				paren |= t == is->lparen;
+				if (nmarks < 8) {
+					marks[nmarks][0] = ca;
+					marks[nmarks][1] = ce;
+					nmarks++;
+				}
+			}
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+
+	bool resolved = paren;
+	if (!resolved && label)
+		resolved = label_defined(c, label_a + 1, label_b > label_a ? label_b - 1 : label_a);
+	else if (!resolved && text)
+		resolved = label_defined(c, text_a, text_b);
+	if (!resolved)
+		return BRS_OK;
+
+	if (image)
+		BRS_TRY(span(c, a, e, BRS_MD_IMAGE, 0));
+	else if (text)
+		BRS_TRY(span(c, text_a, text_b, BRS_MD_LINK, 0));
+	for (uint32_t i = 0; i < nmarks; i++)
+		BRS_TRY(marker(c, marks[i][0], marks[i][1], false));
+	if (label)
+		BRS_TRY(marker(c, label_a, label_b, false));
+	if (title) {
+		BRS_TRY(marker(c, title_a, title_b, false));
+		BRS_TRY(opaque(c, title_a, title_b));
+	}
+	if (dest) {
+		BRS_TRY(span(c, dest_a, dest_b, BRS_MD_URL, 0));
+		BRS_TRY(opaque(c, dest_a, dest_b));
+		BRS_TRY(blob_link(c, dest_a, dest_b));
+	}
+	// plain text keeps the link text (the alt text of an image) only
+	if (text) {
+		BRS_TRY(hide(c, a, text_a, false));
+		BRS_TRY(hide(c, text_b, e, false));
+	} else
+		BRS_TRY(hide(c, a, e, false));
+	*descend = text;
+	return BRS_OK;
+}
+
+static int inline_node(struct ctx *c, TSNode n, bool *descend) {
+	const struct md_isyms *is = &c->m->is;
+	const uint32_t a = ts_node_start_byte(n), e = ts_node_end_byte(n);
+	*descend = true;
+	if (!ts_node_is_named(n)) {
+		*descend = false;
+		return BRS_OK;
+	}
+	const TSSymbol t = ts_node_symbol(n);
+	if (t == is->emphasis)
+		return span(c, a, e, BRS_MD_EMPHASIS, 0);
+	if (t == is->strong)
+		return span(c, a, e, BRS_MD_STRONG, 0);
+	if (t == is->strike) {
+		if (a == c->strike_start + 1 && e + 1 == c->strike_end)
+			return BRS_OK;
+		c->strike_start = a;
+		c->strike_end	= e;
+		return span(c, a, e, BRS_MD_STRIKE, 0);
+	}
+	if (t == is->emph_delim) {
+		*descend = false;
+		return marker(c, a, e, false);
+	}
+	if (t == is->code_span) {
+		*descend = false;
+		BRS_TRY(span(c, a, e, BRS_MD_CODE, 0));
+		BRS_TRY(opaque(c, a, e));
+		ts_tree_cursor_reset(&c->aux, n);
+		if (ts_tree_cursor_goto_first_child(&c->aux))
+			do {
+				const TSNode ch = ts_tree_cursor_current_node(&c->aux);
+				if (ts_node_symbol(ch) == is->code_delim)
+					BRS_TRY(marker(c, ts_node_start_byte(ch), ts_node_end_byte(ch), false));
+			} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+		return BRS_OK;
+	}
+	if (t == is->inline_link || t == is->shortcut_link || t == is->full_ref_link || t == is->collapsed_ref_link)
+		return link(c, n, false, descend);
+	if (t == is->image)
+		return link(c, n, true, descend);
+	if ((t == is->uri_autolink || t == is->email_autolink) && e - a >= 2) {
+		*descend = false;
+		BRS_TRY(marker(c, a, a + 1, false));
+		BRS_TRY(span(c, a + 1, e - 1, BRS_MD_LINK, 0));
+		BRS_TRY(marker(c, e - 1, e, false));
+		BRS_TRY(opaque(c, a, e));
+		return t == is->uri_autolink ? blob_link(c, a + 1, e - 1) : BRS_OK;
+	}
+	if (t == is->html_tag) {
+		*descend = false;
+		BRS_TRY(span(c, a, e, BRS_MD_HTML, 0));
+		BRS_TRY(hide(c, a, e, true));
+		return opaque(c, a, e);
+	}
+	if (t == is->escape || t == is->hard_break) {
+		*descend = false;
+		return c->s[a] == '\\' ? marker(c, a, a + 1, false) : BRS_OK;
+	}
+	// the parts of a link that is no link (an undefined reference) are text
+	if (t == is->link_dest || t == is->link_title || t == is->link_label)
+		*descend = false;
+	return BRS_OK;
+}
+
+static int walk_inline(struct ctx *c, TSNode root) {
+	ts_tree_cursor_reset(&c->icur, root);
+	for (;;) {
+		bool descend = true;
+		BRS_TRY(inline_node(c, ts_tree_cursor_current_node(&c->icur), &descend));
+		if (descend && ts_tree_cursor_goto_first_child(&c->icur))
+			continue;
+		while (!ts_tree_cursor_goto_next_sibling(&c->icur))
+			if (!ts_tree_cursor_goto_parent(&c->icur))
+				return BRS_OK;
+	}
+}
+
+static int add_range(struct ctx *c, uint32_t a, TSPoint pa, uint32_t b, TSPoint pb) {
+	if (a >= b)
+		return BRS_OK;
+	BRS_TRY(MD_RESERVE(&c->m->ranges, 1));
+	c->m->ranges.v[c->m->ranges.n++] = (TSRange){pa, pb, a, b};
+	return BRS_OK;
+}
+
+// the point of byte b, from the point p of byte a on the same text
+static TSPoint point_at(const struct ctx *c, uint32_t a, TSPoint p, uint32_t b) {
+	for (uint32_t i = a; i < b; i++)
+		if (c->s[i] == '\n') {
+			p.row++;
+			p.column = 0;
+		} else
+			p.column++;
+	return p;
+}
+
+// where to end a piece of inline content that must not pass lim: after the last line break in
+// its second half, else after the last space there, else at a code point before lim
+static uint32_t cut_at(const struct ctx *c, uint32_t a, uint32_t lim) {
+	const uint32_t half = a + (lim - a) / 2;
+	for (uint32_t i = lim; i > half; i--)
+		if (c->s[i - 1] == '\n')
+			return i;
+	for (uint32_t i = lim; i > half; i--)
+		if (c->s[i - 1] == ' ' || c->s[i - 1] == '\t')
+			return i;
+	uint32_t i = lim;
+	while (i > a + 1 && (c->s[i] & 0xc0) == 0x80)
+		i--;
+	return i;
+}
+
+static int parse_ranges(struct ctx *c, const TSRange *r, size_t n) {
+	if (!n || !ts_parser_set_included_ranges(c->m->inl, r, (uint32_t)n))
+		return BRS_OK;
+	TSTree *tree = ts_parser_parse_string(c->m->inl, NULL, (const char *)c->s, c->len);
+	if (!tree)
+		return BRS_ERR_NOMEM;
+	const int rc = walk_inline(c, ts_tree_root_node(tree));
+	ts_tree_delete(tree);
+	return rc;
+}
+
+// the second pass over one inline node (or table cell) of the block tree. Long content is parsed
+// in pieces of at most MD_INLINE_CHUNK bytes cut at line breaks (or spaces): tree-sitter's GLR
+// parse of the inline grammar is quadratic on long runs of ambiguous delimiters ("*a*a*a…",
+// minutes for 100 KB), while realistic paragraphs fit one piece. A construct cut in two is text
+static int parse_inline(struct ctx *c, TSNode n) {
+	const uint32_t a = ts_node_start_byte(n);
+	uint32_t b		 = ts_node_end_byte(n);
+	TSPoint pb		 = ts_node_end_point(n);
+	if (c->adj && c->adj_start == a) {
+		c->adj = false;
+		if (c->adj_skip)
+			return BRS_OK;
+		// a heading is one line: the point moves back by bytes in it
+		if (c->adj_end < b) {
+			const uint32_t back = b - c->adj_end;
+			pb.column			= pb.column >= back ? pb.column - back : 0;
+			b					= c->adj_end;
+		}
+	}
+	c->m->ranges.n = 0;
+	uint32_t pos   = a;
+	TSPoint ppos   = ts_node_start_point(n);
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch = ts_tree_cursor_current_node(&c->aux);
+			if (!ts_node_is_named(ch))
+				continue;
+			const uint32_t ca = ts_node_start_byte(ch), ce = ts_node_end_byte(ch);
+			if (ts_node_symbol(ch) == c->m->bs.continuation)
+				BRS_TRY(quote_markers(c, ca, ce));
+			if (ca < b)
+				BRS_TRY(add_range(c, pos, ppos, ca, ts_node_start_point(ch)));
+			pos	 = ce;
+			ppos = ts_node_end_point(ch);
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	BRS_TRY(add_range(c, pos, ppos, b, pb));
+
+	TSRange *r		= c->m->ranges.v;
+	const size_t nr = c->m->ranges.n;
+	size_t total	= 0;
+	for (size_t i = 0; i < nr; i++)
+		total += r[i].end_byte - r[i].start_byte;
+	if (total <= MD_INLINE_CHUNK)
+		return parse_ranges(c, r, nr);
+	// pieces: whole ranges while they fit, a range cut when it alone would overflow the piece
+	size_t i = 0;
+	while (i < nr) {
+		c->m->chunk.n = 0;
+		uint32_t room = MD_INLINE_CHUNK;
+		while (i < nr) {
+			const uint32_t len = r[i].end_byte - r[i].start_byte;
+			if (len <= room) {
+				BRS_TRY(MD_RESERVE(&c->m->chunk, 1));
+				c->m->chunk.v[c->m->chunk.n++] = r[i++];
+				room -= len;
+				continue;
+			}
+			// a piece at least half full ends before the range, at its line start
+			if (room <= MD_INLINE_CHUNK / 2)
+				break;
+			const uint32_t cut = cut_at(c, r[i].start_byte, r[i].start_byte + room);
+			const TSPoint pc   = point_at(c, r[i].start_byte, r[i].start_point, cut);
+			BRS_TRY(MD_RESERVE(&c->m->chunk, 1));
+			c->m->chunk.v[c->m->chunk.n++] = (TSRange){r[i].start_point, pc, r[i].start_byte, cut};
+			r[i].start_byte				   = cut;
+			r[i].start_point			   = pc;
+			break;
+		}
+		BRS_TRY(parse_ranges(c, c->m->chunk.v, c->m->chunk.n));
+	}
+	return BRS_OK;
+}
+
+
+/* =========================================================
+ * block nodes
+ * ========================================================= */
+
+static int atx_heading(struct ctx *c, TSNode n) {
+	const struct md_bsyms *bs = &c->m->bs;
+	uint16_t level			  = 1;
+	uint32_t ia = 0, ib = 0, ma = 0, mb = 0;
+	bool has_inline = false;
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch	 = ts_tree_cursor_current_node(&c->aux);
+			const TSSymbol t = ts_node_symbol(ch);
+			for (uint16_t i = 0; i < 6; i++)
+				if (t == bs->atx_marker[i]) {
+					level = i + 1;
+					ma	  = ts_node_start_byte(ch);
+					mb	  = ts_node_end_byte(ch);
+				}
+			if (t == bs->inline_) {
+				has_inline = true;
+				ia		   = ts_node_start_byte(ch);
+				ib		   = ts_node_end_byte(ch);
+			}
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	// the heading first: "#" alone is a heading and its marker, the heading outside
+	BRS_TRY(span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level));
+	BRS_TRY(marker(c, ma, mb, true));
+	if (!has_inline)
+		return BRS_OK;
+	// the optional closing sequence: "# Title ##", the #s after a space at the end
+	const uint32_t q = trim_end(c, ia, ib);
+	uint32_t p		 = q;
+	while (p > ia && c->s[p - 1] == '#')
+		p--;
+	if (p < q && (p == ia || c->s[p - 1] == ' ' || c->s[p - 1] == '\t')) {
+		BRS_TRY(marker(c, p, q, true));
+		c->adj		 = true;
+		c->adj_start = ia;
+		c->adj_end	 = trim_end(c, ia, p);
+		c->adj_skip	 = c->adj_end == ia;
+	}
+	return BRS_OK;
+}
+
+static int setext_heading(struct ctx *c, TSNode n) {
+	uint16_t level = 1;
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			if (ts_node_symbol(ts_tree_cursor_current_node(&c->aux)) == c->m->bs.setext_u2)
+				level = 2;
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	return span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level);
+}
+
+// a task checkbox "[ ]" or "[x]" at [a, a + 3)
+static int task(struct ctx *c, uint32_t a, uint32_t b, bool checked) {
+	BRS_TRY(span(c, a, b, BRS_MD_TASK, checked));
+	BRS_TRY(marker(c, a, b, true));
+	BRS_TRY(MD_RESERVE(&c->m->tasks, 1));
+	c->m->tasks.v[c->m->tasks.n++] = (struct brs_md_task_t){a + 1, checked};
+	return BRS_OK;
+}
+
+static bool is_list_marker(const struct md_bsyms *bs, TSSymbol t) {
+	for (int i = 0; i < 5; i++)
+		if (t == bs->list_marker[i])
+			return true;
+	return false;
+}
+
+// the text of a checked task is TASK_DONE. "- [ ]" with no text yet is no task item for the
+// grammar (it wants a paragraph after the box), but it is one while the user types: the
+// paragraph "[ ]" becomes the box
+static int list_item(struct ctx *c, TSNode n) {
+	const struct md_bsyms *bs = &c->m->bs;
+	TSNode para				  = {{0}, NULL, NULL};
+	int state				  = 0; // 0: before the box, 1: checked box seen, 2: unchecked box seen, 3: done
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch	 = ts_tree_cursor_current_node(&c->aux);
+			const TSSymbol t = ts_node_symbol(ch);
+			if (!ts_node_is_named(ch) || t == bs->continuation || is_list_marker(bs, t))
+				continue;
+			if (state == 0 && (t == bs->task_on || t == bs->task_off)) {
+				state = t == bs->task_on ? 1 : 2;
+				continue;
+			}
+			if (t == bs->paragraph && state != 2)
+				para = ch;
+			break;
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	if (ts_node_is_null(para))
+		return BRS_OK;
+	if (state == 1)
+		return span(c, ts_node_start_byte(para), block_end(c, para), BRS_MD_TASK_DONE, 0);
+	const TSNode in = ts_node_named_child(para, 0);
+	if (ts_node_is_null(in) || ts_node_symbol(in) != bs->inline_)
+		return BRS_OK;
+	const uint32_t a = ts_node_start_byte(in), b = ts_node_end_byte(in);
+	const uint8_t *s = c->s;
+	if (b - a != 3 || s[a] != '[' || s[a + 2] != ']' || !strchr(" \txX", s[a + 1]))
+		return BRS_OK;
+	c->adj		 = true;
+	c->adj_skip	 = true;
+	c->adj_start = a;
+	return task(c, a, b, s[a + 1] == 'x' || s[a + 1] == 'X');
+}
+
+static int linkdef(struct ctx *c, TSNode n) {
+	const struct md_bsyms *bs = &c->m->bs;
+	const uint32_t a = ts_node_start_byte(n), e = block_end(c, n);
+	BRS_TRY(hide(c, a, e, true));
+	BRS_TRY(opaque(c, a, e));
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch	  = ts_tree_cursor_current_node(&c->aux);
+			const TSSymbol t  = ts_node_symbol(ch);
+			const uint32_t ca = ts_node_start_byte(ch), ce = ts_node_end_byte(ch);
+			if (t == bs->link_label || t == bs->colon || t == bs->link_title)
+				BRS_TRY(marker(c, ca, ce, true));
+			else if (t == bs->link_dest) {
+				BRS_TRY(span(c, ca, ce, BRS_MD_URL, 0));
+				BRS_TRY(blob_link(c, ca, ce));
+			} else if (t == bs->continuation)
+				BRS_TRY(quote_markers(c, ca, ce));
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	return BRS_OK;
+}
+
+// the pipes, and the cells with their column: the pipes before the cell, a leading one not
+// counted ("| a || b |": b is in column 2). Pipes are counted in the text, since error recovery
+// may leave one out of the tree; an escaped one is part of a cell
+static int table_row(struct ctx *c, TSNode n) {
+	const struct md_bsyms *bs = &c->m->bs;
+	const uint32_t a = ts_node_start_byte(n), e = ts_node_end_byte(n);
+	uint32_t pos = a, pipes = 0, lead = 0;
+	while (pos < e && (c->s[pos] == ' ' || c->s[pos] == '\t'))
+		pos++;
+	lead = pos < e && c->s[pos] == '|';
+	ts_tree_cursor_reset(&c->aux, n);
+	bool more = ts_tree_cursor_goto_first_child(&c->aux);
+	for (;;) {
+		TSNode cell = {{0}, NULL, NULL};
+		for (; more; more = ts_tree_cursor_goto_next_sibling(&c->aux)) {
+			const TSNode ch = ts_tree_cursor_current_node(&c->aux);
+			if (ts_node_symbol(ch) == bs->table_cell && ts_node_start_byte(ch) >= pos) {
+				cell = ch;
+				more = ts_tree_cursor_goto_next_sibling(&c->aux);
+				break;
+			}
+		}
+		// the pipes up to the cell (or the end of the row)
+		const uint32_t until = ts_node_is_null(cell) ? e : ts_node_start_byte(cell);
+		for (; pos < until; pos++)
+			if (c->s[pos] == '|' && (pos == a || c->s[pos - 1] != '\\')) {
+				pipes++;
+				BRS_TRY(marker(c, pos, pos + 1, true));
+			}
+		if (ts_node_is_null(cell))
+			return BRS_OK;
+		const uint32_t ca = ts_node_start_byte(cell), ce = ts_node_end_byte(cell), col = pipes - MIN(pipes, lead);
+		BRS_TRY(span(c, ca, trim_end(c, ca, ce), BRS_MD_TABLE_CELL, (uint16_t)MIN(col, UINT16_MAX)));
+		pos = MAX(pos, ce);
+	}
+}
+
+// front matter: shown as code, the --- or +++ lines are markers
+static int metadata(struct ctx *c, uint32_t a, uint32_t e) {
+	e = trim_end(c, a, e);
+	BRS_TRY(span(c, a, e, BRS_MD_CODE_BLOCK, 0));
+	BRS_TRY(opaque(c, a, e));
+	uint32_t first = a, last = e;
+	while (first < e && c->s[first] != '\n' && c->s[first] != '\r')
+		first++;
+	while (last > a && c->s[last - 1] != '\n' && c->s[last - 1] != '\r')
+		last--;
+	BRS_TRY(marker(c, a, trim_end(c, a, first), true));
+	return last > first ? marker(c, last, e, true) : BRS_OK;
+}
+
+static int block_node(struct ctx *c, TSNode n, bool *descend) {
+	const struct md_bsyms *bs = &c->m->bs;
+	const uint32_t a = ts_node_start_byte(n), e = ts_node_end_byte(n);
+	*descend = true;
+	// anonymous tokens are handled by their parents: a '|' in a code block is no pipe
+	if (!ts_node_is_named(n)) {
+		*descend = false;
+		return BRS_OK;
+	}
+	const TSSymbol t = ts_node_symbol(n);
+	if (t == bs->inline_ || t == bs->table_cell) {
+		*descend = false;
+		return parse_inline(c, n);
+	}
+	if (t == bs->continuation || t == bs->quote_marker) {
+		*descend = false;
+		return quote_markers(c, a, e);
+	}
+	if (t == bs->atx_heading)
+		return atx_heading(c, n);
+	if (t == bs->setext_heading)
+		return setext_heading(c, n);
+	if (t == bs->setext_u1 || t == bs->setext_u2 || t == bs->fence_delim)
+		return marker(c, a, trim_end(c, a, e), true);
+	if (t == bs->block_quote)
+		return span(c, a, block_end(c, n), BRS_MD_QUOTE, 0);
+	if (t == bs->list_item)
+		return list_item(c, n);
+	if (is_list_marker(bs, t)) {
+		BRS_TRY(span(c, a, trim_end(c, a, e), BRS_MD_LIST_MARKER, 0));
+		return marker(c, a, trim_end(c, a, e), true);
+	}
+	if (t == bs->task_on || t == bs->task_off)
+		return task(c, a, e, t == bs->task_on);
+	if (t == bs->fenced || t == bs->indented) {
+		const uint32_t end = block_end(c, n);
+		BRS_TRY(span(c, a, end, BRS_MD_CODE_BLOCK, 0));
+		return opaque(c, a, end);
+	}
+	if (t == bs->info_string) {
+		*descend = false;
+		return marker(c, a, trim_end(c, a, e), true);
+	}
+	if (t == bs->html_block) {
+		const uint32_t end = block_end(c, n);
+		BRS_TRY(span(c, a, end, BRS_MD_HTML, 0));
+		return opaque(c, a, end);
+	}
+	if (t == bs->thematic) {
+		const uint32_t end = block_end(c, n);
+		BRS_TRY(span(c, a, end, BRS_MD_THEMATIC_BREAK, 0));
+		return marker(c, a, end, true);
+	}
+	if (t == bs->linkdef) {
+		*descend = false;
+		return linkdef(c, n);
+	}
+	if (t == bs->table)
+		return span(c, a, block_end(c, n), BRS_MD_TABLE, 0);
+	if (t == bs->table_header) {
+		BRS_TRY(span(c, a, trim_end(c, a, e), BRS_MD_TABLE_HEADER, 0));
+		return table_row(c, n);
+	}
+	if (t == bs->table_row)
+		return table_row(c, n);
+	if (t == bs->table_delim) {
+		*descend = false;
+		BRS_TRY(span(c, a, trim_end(c, a, e), BRS_MD_TABLE_DELIM, 0));
+		return marker(c, a, trim_end(c, a, e), true);
+	}
+	if (t == bs->minus_meta || t == bs->plus_meta) {
+		*descend = false;
+		return metadata(c, a, e);
+	}
+	return BRS_OK;
+}
+
+static int walk_block(struct ctx *c, TSNode root) {
+	TSTreeCursor cur = ts_tree_cursor_new(root);
+	int rc			 = BRS_OK;
+	for (;;) {
+		bool descend = true;
+		if ((rc = block_node(c, ts_tree_cursor_current_node(&cur), &descend)) < 0)
+			break;
+		if (descend && ts_tree_cursor_goto_first_child(&cur))
+			continue;
+		while (!ts_tree_cursor_goto_next_sibling(&cur))
+			if (!ts_tree_cursor_goto_parent(&cur))
+				goto done;
+	}
+done:
+	ts_tree_cursor_delete(&cur);
+	return rc;
+}
+
+int md_tree_parse(brs_md_t *m) {
+	struct ctx c = {.m = m, .s = m->text.data, .len = (uint32_t)m->text.len};
+	ts_parser_set_included_ranges(m->block, NULL, 0);
+	TSTree *tree = ts_parser_parse_string(m->block, NULL, (const char *)c.s, c.len);
+	if (!tree)
+		return BRS_ERR_NOMEM;
+	const TSNode root = ts_tree_root_node(tree);
+	c.aux			  = ts_tree_cursor_new(root);
+	c.icur			  = ts_tree_cursor_new(root);
+	int rc			  = collect_labels(&c, root);
+	if (rc >= 0)
+		rc = walk_block(&c, root);
+	ts_tree_cursor_delete(&c.aux);
+	ts_tree_cursor_delete(&c.icur);
+	ts_tree_delete(tree);
+	return rc;
+}
