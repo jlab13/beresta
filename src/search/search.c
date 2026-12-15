@@ -1,4 +1,3 @@
-#include <stdio.h>
 #include <string.h>
 
 #include <utf8proc.h>
@@ -70,11 +69,7 @@ static int schema_matches(sqlite3 *db, const char *name, const char *sql) {
 }
 
 static int create(sqlite3 *db) {
-	for (size_t i = 0; i < BRS_ARRAY_SIZE(SCHEMA); i++) {
-		char drop[64];
-		snprintf(drop, sizeof drop, "DROP TABLE IF EXISTS %s", SCHEMA[i].name);
-		BRS_TRY(exec(db, drop));
-	}
+	BRS_TRY(exec(db, "DROP TABLE IF EXISTS search_fts; DROP TABLE IF EXISTS search_note"));
 	for (size_t i = 0; i < BRS_ARRAY_SIZE(SCHEMA); i++)
 		BRS_TRY(exec(db, SCHEMA[i].sql));
 	return BRS_DONE;
@@ -134,6 +129,15 @@ static int index_note(sqlite3 *db, const char *hex, const brs_buf_t *title, cons
 			hex, title, body);
 }
 
+// NUL and the snippet markers U+0002, U+0003 become spaces: a marker in the note itself would
+// pass for a match, a NUL would cut the snippet short, and to unicode61 all three separate
+// words like a space does
+static void clear_markers(brs_buf_t *b) {
+	for (size_t i = 0; i < b->len; i++)
+		if (b->data[i] == 0 || b->data[i] == 2 || b->data[i] == 3)
+			b->data[i] = ' ';
+}
+
 int brs_search_index(sqlite3 *db, const brs_id_t *note, const char *title, size_t title_len, const char *body, size_t body_len) {
 	if (!db || !note || (!title && title_len) || (!body && body_len))
 		return BRS_ERR_INVALID;
@@ -143,6 +147,8 @@ int brs_search_index(sqlite3 *db, const brs_id_t *note, const char *title, size_
 	int rc = brs_norm_search(title, title_len, &t);
 	if (rc >= 0)
 		rc = brs_norm_search(body, body_len, &b);
+	clear_markers(&t);
+	clear_markers(&b);
 	if (rc >= 0 && (rc = begin(db)) >= 0)
 		rc = end(db, index_note(db, hex, &t, &b));
 	brs_buf_free(&t);
@@ -218,7 +224,7 @@ static utf8proc_int32_t peek(const uint8_t *s, size_t len, size_t i, size_t *n) 
 
 static void add(struct query_t *q, const uint8_t *s, size_t off, size_t end, bool neg, bool prefix) {
 	bool has_token = false;
-	for (size_t i = off, n; i < end && !has_token; i += n)
+	for (size_t i = off, n = 0; i < end && !has_token; i += n)
 		has_token = is_token_char(peek(s, end, i, &n));
 	if (!has_token || q->npos + q->nneg >= MAX_TERMS)
 		return;
@@ -227,7 +233,7 @@ static void add(struct query_t *q, const uint8_t *s, size_t off, size_t end, boo
 }
 
 static void parse(const uint8_t *s, size_t len, struct query_t *q) {
-	size_t i = 0, n;
+	size_t i = 0, n = 0;
 	while (i < len) {
 		utf8proc_int32_t c = peek(s, len, i, &n);
 		if (is_space(c)) {
@@ -264,7 +270,7 @@ static void parse(const uint8_t *s, size_t len, struct query_t *q) {
 static int put_term(brs_buf_t *out, const uint8_t *s, const struct term_t *t) {
 	BRS_TRY(brs_buf_put_u8(out, '"'));
 	size_t copied = t->off;
-	for (size_t i = t->off, n, end = t->off + t->len; i < end; i += n) {
+	for (size_t i = t->off, n = 0, end = t->off + t->len; i < end; i += n) {
 		const utf8proc_int32_t c = peek(s, end, i, &n);
 		if (c != '"' && !is_space(c))
 			continue;

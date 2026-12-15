@@ -75,10 +75,12 @@ static const char *found(sqlite3 *db, const char *q) {
 	char *r = res[slot++ % 4];
 	struct hits_t h;
 	const int rc = query(db, q, 0, &h);
-	if (rc < 0 || rc == BRS_DONE) {
-		snprintf(r, 256, rc < 0 ? "<err %d>" : "DONE", rc);
+	if (rc < 0) {
+		snprintf(r, 256, "<err %d>", rc);
 		return r;
 	}
+	if (rc == BRS_DONE)
+		return "DONE";
 	for (size_t i = 1; i < h.n; i++)
 		for (size_t j = i; j > 0 && h.note[j - 1] > h.note[j]; j--) {
 			const int t	  = h.note[j];
@@ -99,8 +101,10 @@ static const char *match(const char *q, size_t len) {
 	char *r		 = res[slot++ % 4];
 	brs_buf_t b	 = BRS_BUF_INIT;
 	const int rc = brs_search_match(q, len, &b);
-	if (rc < 0 || rc == BRS_DONE)
-		snprintf(r, 512, rc < 0 ? "<err %d>" : "DONE", rc);
+	if (rc < 0)
+		snprintf(r, 512, "<err %d>", rc);
+	else if (rc == BRS_DONE)
+		snprintf(r, 512, "DONE");
 	else
 		snprintf(r, 512, "%s", (const char *)b.data);
 	brs_buf_free(&b);
@@ -508,6 +512,15 @@ TEST(snippets) {
 	CHECK_EQ_INT(h.n, 0);
 	CHECK_EQ_INT(query(db, "м'ята", 0, &h), BRS_OK);
 	CHECK_EQ_STR(h.snippet[0], "\x02мʼята\x03");
+	// markers and NULs in the note itself are spaces
+	const brs_id_t id = note_id(4);
+	CHECK_OK(brs_search_index(db, &id, "", 0,
+			"a\x02липа\x03"
+			"b\0c",
+			14));
+	CHECK_EQ_INT(query(db, "липа", 0, &h), BRS_OK);
+	CHECK_EQ_INT(h.n, 1);
+	CHECK_EQ_STR(h.snippet[0], "a \x02липа\x03 b c");
 	sqlite3_close(db);
 }
 
