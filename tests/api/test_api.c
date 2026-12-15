@@ -429,11 +429,11 @@ TEST(attach) {
 	CHECK_OK(brs_editor_text(ed, &text, NULL));
 	const char *link = strstr(text, "![photo \\[1\\].jpg](blob:");
 	CHECK(link != NULL);
-	brs_editor_close(ed);
-
+	// the text belongs to the editor: take the id before closing it
 	char id[BRS_ID_LEN + 1] = {0};
 	if (link)
 		memcpy(id, strstr(link, "blob:") + 5, BRS_ID_LEN);
+	brs_editor_close(ed);
 	struct attachment_t got = {0};
 	CHECK_OK(brs_attachment_get(lib, id, copy_attachment, &got));
 	CHECK_EQ_STR(got.name, "photo [1].jpg");
