@@ -266,15 +266,15 @@ static int relay_open(brs_transport_t **t, const char *secret) {
 
 TEST(relay_notify_sends_the_tag) {
 	struct brs_resp_t resp;
-	struct brs_req_t r = rq(BRS_REQ_NOTIFY, "v1/d/00aa11bb22cc33dd/");
+	struct brs_req_t r = notify_req("{\"from\":\"00aa11bb22cc33dd\"}");
 	const int before   = g_relay.notifies;
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
 	CHECK_EQ_INT(g_relay.notifies, before + 1);
 	CHECK_EQ_STR(g_relay.last_from, "00aa11bb22cc33dd");
-	r = rq(BRS_REQ_NOTIFY, "deadbeef");
-	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
-	CHECK_EQ_STR(g_relay.last_from, "deadbeef");
+	// a body the relay refuses
+	r = notify_req("{\"from\":\"Not A Tag\"}");
+	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
 }
 
 TEST(relay_etags_are_the_relays) {
@@ -343,7 +343,7 @@ TEST(relay_failures) {
 	CHECK_EQ_INT(with_status(502, &put, &resp, &n), BRS_ERR_NET);
 	CHECK_EQ_INT(n, 1);
 	put.create_only		   = false;
-	struct brs_req_t notif = rq(BRS_REQ_NOTIFY, "abc");
+	struct brs_req_t notif = notify_req("{\"from\":\"abc\"}");
 	CHECK_EQ_INT(with_status(500, &notif, &resp, &n), BRS_ERR_NET);
 	CHECK_EQ_INT(n, 1);
 
@@ -498,7 +498,7 @@ TEST(relay_listen) {
 
 	// a poke reaches the listener while the same transport performs requests
 	struct brs_resp_t resp;
-	struct brs_req_t r = rq(BRS_REQ_NOTIFY, "v1/d/0011223344556677/");
+	struct brs_req_t r = notify_req("{\"from\":\"0011223344556677\"}");
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
 	CHECK(wait_for(&l, &l.pokes, 1, 5));
@@ -516,7 +516,7 @@ TEST(relay_listen) {
 	CHECK(wait_for(&l, &l.pokes, 2, 5));
 
 	// on_poke ends it with its value
-	r = rq(BRS_REQ_NOTIFY, "quit");
+	r = notify_req("{\"from\":\"quit\"}");
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	pthread_join(l.th, NULL);
 	CHECK_EQ_INT(l.rc, 7);

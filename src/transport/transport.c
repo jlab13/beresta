@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "transport/transport_int.h"
 
@@ -99,18 +100,6 @@ int brs_etag_header(brs_buf_t *out, const char *etag) {
 	etag_core(&etag, &len, &weak);
 	BRS_TRY(brs_buf_printf(out, "%s\"%.*s\"", weak ? "W/" : "", (int)len, etag));
 	return brs_buf_cstr(out);
-}
-
-
-const char *brs_notify_tag(const char *path, size_t *len) {
-	if (strncmp(path, "v1/d/", 5) == 0 && path[5])
-		path += 5;
-	const size_t n = strcspn(path, "/");
-	if (n == 0 || n > 64)
-		return NULL;
-	if (len)
-		*len = n;
-	return path;
 }
 
 
@@ -217,9 +206,10 @@ static int req_check(const struct brs_req_t *req) {
 	case BRS_REQ_LIST:
 		return brs_path_valid(req->path, true) ? BRS_OK : BRS_ERR_INVALID;
 	case BRS_REQ_NOTIFY:
-		if (!brs_path_valid(req->path, false) && !(brs_path_valid(req->path, true) && req->path[0]))
+		// the relay's limit on the body; checked everywhere, so a bad request shows on any storage
+		if ((req->path && req->path[0]) || req->body_path || !req->body || req->body_len == 0 || req->body_len > BRS_NOTIFY_MAX)
 			return BRS_ERR_INVALID;
-		return brs_notify_tag(req->path, NULL) ? BRS_OK : BRS_ERR_INVALID;
+		return BRS_OK;
 	}
 	return BRS_ERR_INVALID;
 }
@@ -240,6 +230,10 @@ int brs_transport_exec(brs_transport_t *t, const struct brs_req_t *req, struct b
 		rc = BRS_ERR_NET;
 	if (rc == BRS_OK && req->kind == BRS_REQ_LIST && resp->status == 200)
 		rc = tr_finish_list(t, resp);
+	// the engine counts on it: no file but after a 200 (the storages never make one otherwise,
+	// but one may be left from before)
+	if (req->kind == BRS_REQ_GET && req->save_path && (rc < 0 || resp->status != 200))
+		unlink(req->save_path);
 	if (rc < 0) {
 		tr_reset(t);
 		memset(resp, 0, sizeof *resp);

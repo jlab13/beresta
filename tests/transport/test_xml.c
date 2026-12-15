@@ -292,19 +292,6 @@ TEST(paths) {
 	CHECK(!brs_path_valid(".", false));
 	CHECK(!brs_path_valid("/", true));
 	CHECK(!brs_path_valid(NULL, false));
-	size_t len		= 0;
-	const char *tag = brs_notify_tag("v1/d/0123abcd/", &len);
-	CHECK_EQ_MEM(tag, len, "0123abcd");
-	tag = brs_notify_tag("v1/d/0123abcd/manifest", &len);
-	CHECK_EQ_MEM(tag, len, "0123abcd");
-	tag = brs_notify_tag("deadbeef", &len);
-	CHECK_EQ_MEM(tag, len, "deadbeef");
-	char long_tag[80];
-	memset(long_tag, 'a', 65);
-	long_tag[65] = 0;
-	CHECK(brs_notify_tag(long_tag, NULL) == NULL);
-	long_tag[64] = 0;
-	CHECK(brs_notify_tag(long_tag, NULL) != NULL);
 }
 
 TEST(percent_decoding) {

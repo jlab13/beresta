@@ -225,12 +225,14 @@ TEST(suite_stream) {
 	CHECK(resp.body_len == n && memcmp(resp.body, data, n) == 0);
 	free(data);
 
-	// nothing is written for 404 and 304
+	// no file but after a 200, even one that was there before
+	CHECK(write_file(none, "stale", 5) == 0);
 	r			= rq(BRS_REQ_GET, "st/missing");
 	r.save_path = none;
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 404);
 	CHECK(!file_exists(none));
+	CHECK(write_file(none, "stale", 5) == 0);
 	r				= rq(BRS_REQ_GET, "st/blob");
 	r.save_path		= none;
 	r.if_none_match = etag;
@@ -305,20 +307,34 @@ TEST(suite_invalid) {
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, NULL), BRS_ERR_INVALID);
 }
 
+// a NOTIFY as the engine makes it (req.h)
+static inline struct brs_req_t notify_req(const char *json) {
+	struct brs_req_t r = rq(BRS_REQ_NOTIFY, "");
+	r.body			   = (const uint8_t *)json;
+	r.body_len		   = json ? strlen(json) : 0;
+	return r;
+}
+
 TEST(suite_notify) {
 	struct brs_resp_t resp;
-	struct brs_req_t r = rq(BRS_REQ_NOTIFY, "v1/d/0123456789abcdef/");
+	struct brs_req_t r = notify_req("{\"from\":\"0123456789abcdef\"}");
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
-	r = rq(BRS_REQ_NOTIFY, "0123456789abcdef");
+	r.path = NULL;
 	CHECK_OK(brs_transport_exec(g_t, &r, &resp));
 	CHECK_EQ_INT(resp.status, 204);
-	// the relay needs to say who it was
-	r = rq(BRS_REQ_NOTIFY, NULL);
+	// what the relay would refuse is refused everywhere
+	r.path = "v1/d/0123456789abcdef/";
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
-	r = rq(BRS_REQ_NOTIFY, "");
+	r = notify_req(NULL);
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
-	r = rq(BRS_REQ_NOTIFY, "../x");
+	char big[BRS_NOTIFY_MAX + 2];
+	memset(big, ' ', sizeof big - 1);
+	big[sizeof big - 1] = 0;
+	r					= notify_req(big);
+	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
+	r.body_path = tmp_path("up.bin");
+	r.body_len	= 2;
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
 }
 

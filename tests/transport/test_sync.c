@@ -102,14 +102,14 @@ static brs_transport_t *g_t;
 static const struct step_t round_steps[] = {
 		PUT_STEP("v1/keycheck", "kc", true, 200),
 		PUT_STEP("v1/keycheck", "other", true, 412),
-		{{.kind = BRS_REQ_LIST, .path = "v1/"},				   200, NULL},
-		{{.kind = BRS_REQ_GET, .path = "v1/keycheck"},		   200, "kc"},
+		{{.kind = BRS_REQ_LIST, .path = "v1/"},																 200, NULL},
+		{{.kind = BRS_REQ_GET, .path = "v1/keycheck"},														 200, "kc"},
 		PUT_STEP("v1/d/aa/manifest", "m1", false, 200),
-		{{.kind = BRS_REQ_GET, .path = "v1/missing"},		   404, NULL},
-		{{.kind = BRS_REQ_DELETE, .path = "v1/d/aa/manifest"}, 204, NULL},
-		{{.kind = BRS_REQ_NOTIFY, .path = "v1/d/aa/"},		   204, NULL},
+		{{.kind = BRS_REQ_GET, .path = "v1/missing"},														 404, NULL},
+		{{.kind = BRS_REQ_DELETE, .path = "v1/d/aa/manifest"},												 204, NULL},
+		{{.kind = BRS_REQ_NOTIFY, .path = "", .body = (const uint8_t *)"{\"from\":\"aa\"}", .body_len = 13}, 204, NULL},
 		// a request the engine got wrong still completes, with the error in the response
-		{{.kind = BRS_REQ_GET, .path = "../x"},				   0,	NULL},
+		{{.kind = BRS_REQ_GET, .path = "../x"},																 0,	  NULL},
 };
 
 TEST(round_runs_to_the_end) {

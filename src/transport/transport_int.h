@@ -51,9 +51,8 @@ void brs_tr_release(brs_transport_t *t);
 bool brs_path_valid(const char *path, bool dir);
 // one segment of a path (a name in a list)
 bool brs_seg_valid(const char *s, size_t len);
-// the tag in the path of a NOTIFY (v1/d/<tag>/... or <tag>...), NULL if it is not 1 to 64
-// characters; its length in *len if not NULL
-const char *brs_notify_tag(const char *path, size_t *len);
+// the longest body of a NOTIFY (the relay's limit)
+#define BRS_NOTIFY_MAX 1024
 
 // the ETag of the response from its raw form (HTTP quotes are dropped)
 int brs_tr_etag(brs_transport_t *t, const char *raw, size_t len);

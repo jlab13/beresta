@@ -223,21 +223,13 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 
 static int relay_notify(struct brs_relay_t *r, const struct brs_req_t *req, struct brs_resp_t *resp) {
 	BRS_TRY(relay_url(r, "notify", ""));
-	size_t tl		= 0;
-	const char *tag = brs_notify_tag(req->path, &tl);
-	if (!tag)
-		return BRS_ERR_INVALID;
-	// the tag is of [a-z0-9._-] (the path was checked): nothing to escape in JSON
-	brs_buf_reset(&r->scratch);
-	BRS_TRY(brs_buf_printf(&r->scratch, "{\"from\":\"%.*s\"}", (int)tl, tag));
-	brs_buf_t out			 = BRS_BUF_INIT;
 	struct brs_http_call_t c = {
 			.method	  = "POST",
 			.url	  = (const char *)r->urlbuf.data,
 			.has_body = true,
-			.body	  = r->scratch.data,
-			.body_len = r->scratch.len,
-			.out	  = &out,
+			.body	  = req->body,
+			.body_len = req->body_len,
+			.out	  = &r->scratch,
 	};
 	int rc = brs_http_header(&c.headers, "%s", r->auth);
 	if (rc == BRS_OK)
@@ -251,7 +243,6 @@ static int relay_notify(struct brs_relay_t *r, const struct brs_req_t *req, stru
 			rc = c.status == 400 ? BRS_ERR_INVALID : BRS_ERR_NET;
 	}
 	brs_http_call_free(&c);
-	brs_buf_free(&out);
 	return rc;
 }
 

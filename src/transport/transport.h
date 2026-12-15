@@ -25,14 +25,14 @@
  *   emptied directory may still be listed.
  * - ETags are opaque and reported without the quotes of HTTP; if_none_match takes them back
  *   in that form. The dir storage makes them from the mtime (ns), size and inode of the file.
- * - NOTIFY: path is the notifying device's directory (v1/d/<tag>/) or its tag (1 to 64
- *   characters); the relay sends the tag as "from". The other storages answer 204 at once.
+ * - NOTIFY, as req.h has it: path "" (or NULL), body the JSON {"from":"<tag>"} (1 to 1024
+ *   bytes), which the relay gets as it is. The other storages answer 204 at once.
  * - Failures: 401/403 are status 0 + BRS_ERR_AUTH; connection errors, timeouts and 5xx are
  *   status 0 + BRS_ERR_NET (idempotent requests are retried once first); other unexpected
  *   statuses are BRS_ERR_NET; 413 (a body over the storage's limit, 100 MB on the relay) is
  *   BRS_ERR_RANGE; local file errors (body_path, save_path, dir) BRS_ERR_IO.
- * - GET with save_path writes the file only on 200 (304 and 404 leave it alone) and removes
- *   what it wrote if the transfer fails.
+ * - GET with save_path writes the file only on 200; after any other outcome (304, 404, an
+ *   error) the file does not exist.
  *
  * A transport is used by one thread at a time; brs_transport_listen() may run in another
  * thread alongside, as it has its own connection.
@@ -91,7 +91,8 @@ int brs_transport_sync(brs_transport_t *t, brs_sync_t *s, unsigned flags);
 // the realtime listener of a relay: blocks, keeps a WebSocket to the relay and calls
 // on_poke(arg, from) for every poke (from is the tag of the device that wrote; ignore your
 // own), and on_poke(arg, NULL) after every (re)connect, as pokes may have been missed while
-// disconnected. Reconnects with a backoff (1 s doubling up to 60 s) after network errors.
+// disconnected. Sends "ping" every 30 s; a connection that fails or answers no "pong" within
+// 10 s is made again after a backoff (1 s doubling up to 60 s).
 // Returns BRS_OK once *stop is non-zero (checked about twice a second), the non-zero value
 // on_poke returned, BRS_ERR_AUTH if the relay rejects the secret, or BRS_ERR_STATE if t is not
 // a relay or libcurl has no WebSocket support (it needs curl >= 7.86 built with ws)
