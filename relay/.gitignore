@@ -1,0 +1,2 @@
+# the local settings of deploy.sh (the account, the domain)
+deploy.env
