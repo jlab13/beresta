@@ -164,6 +164,16 @@ TEST(dir_listen_state) {
 	CHECK_EQ_INT(brs_transport_listen(g_t, no_poke, NULL, &stop), BRS_ERR_STATE);
 }
 
+TEST(network_storages_without_curl) {
+#ifndef BRS_TRANSPORT_CURL
+	brs_transport_t *t = NULL;
+	CHECK_EQ_INT(brs_transport_open(&t, "relays://secret-0123456789abcdef@relay.example"), BRS_ERR_STATE);
+	CHECK_EQ_INT(brs_transport_open(&t, "webdavs://u:p@cloud.example/dav"), BRS_ERR_STATE);
+	CHECK_EQ_INT(brs_transport_open(&t, "s3://a:b@bkt/x?endpoint=https://s3.example"), BRS_ERR_STATE);
+	CHECK(t == NULL);
+#endif
+}
+
 int main(void) {
 	g_root	  = temp_dir("dir");
 	char *tmp = temp_dir("dirtmp");
@@ -181,6 +191,7 @@ int main(void) {
 	RUN(dir_open);
 	RUN(dir_listen_is_not_there);
 	RUN(dir_listen_state);
+	RUN(network_storages_without_curl);
 	brs_transport_free(g_t);
 	rm_rf(g_root);
 	rm_rf(tmp);

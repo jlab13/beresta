@@ -76,13 +76,40 @@ static int dav_simple(struct brs_dav_t *d, const char *method, long *status) {
 	return rc;
 }
 
-// MKCOL every directory of path, from the top: one that exists answers 405 (or 201 again)
+// one MKCOL: BRS_OK for made, there already, or 409 (its parent is missing)
+static int mkcol(struct brs_dav_t *d, const char *path, size_t len, long *status) {
+	BRS_TRY(dav_url(d, path, len));
+	BRS_TRY(dav_simple(d, "MKCOL", status));
+	// 405: it exists; 301: it exists and wants a trailing slash (we send one)
+	return brs_http_ok(*status) || *status == 405 || *status == 301 || *status == 409 ? BRS_OK : BRS_ERR_NET;
+}
+
+// MKCOL every directory of path, from the top: one that exists answers 405 (or 201 again).
+// A 409 for the first one means the root itself is missing: it is made once too, as a folder
+// named in the URI may well not exist yet (its own parent must)
 static int make_parents(struct brs_dav_t *d, const char *path) {
-	for (const char *p = path; (p = strchr(p, '/')); p++) {
-		BRS_TRY(dav_url(d, path, (size_t)(p - path + 1)));
-		long status;
-		BRS_TRY(dav_simple(d, "MKCOL", &status));
-		if (!brs_http_ok(status) && status != 405 && status != 301)
+	long status;
+	bool root_made = false;
+	for (size_t i = 0; path[i]; i++) {
+		if (path[i] != '/')
+			continue;
+		BRS_TRY(mkcol(d, path, i + 1, &status));
+		if (status != 409)
+			continue;
+		// only the first directory can miss its parent: the root
+		if (root_made || strchr(path, '/') != path + i)
+			return BRS_ERR_NET;
+		root_made = true;
+		BRS_TRY(mkcol(d, "", 0, &status));
+		if (status == 409)
+			return BRS_ERR_NET;
+		BRS_TRY(mkcol(d, path, i + 1, &status));
+		if (status == 409)
+			return BRS_ERR_NET;
+	}
+	if (!strchr(path, '/')) {
+		BRS_TRY(mkcol(d, "", 0, &status));
+		if (status == 409)
 			return BRS_ERR_NET;
 	}
 	return BRS_OK;
@@ -122,7 +149,7 @@ static int dav_put(struct brs_dav_t *d, const struct brs_req_t *req, struct brs_
 			rc = brs_tr_etag(&d->net.base, (const char *)c.etag.data, c.etag.len);
 		brs_http_call_free(&c);
 		BRS_TRY(rc);
-		if ((status == 409 || status == 404) && attempt == 0 && strchr(req->path, '/')) {
+		if ((status == 409 || status == 404) && attempt == 0) {
 			BRS_TRY(make_parents(d, req->path));
 			continue;
 		}

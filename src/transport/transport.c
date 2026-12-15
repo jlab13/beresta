@@ -319,6 +319,8 @@ static void uri_split(const char *p, struct uri_t *u) {
 static char *dup_dec(const char *s, size_t len, int *rc) {
 	brs_buf_t b = BRS_BUF_INIT;
 	*rc			= brs_pct_decode(&b, s, len);
+	if (*rc == BRS_ERR_CORRUPT)
+		*rc = BRS_ERR_INVALID; // a bad escape in a URI is a bad argument
 	if (*rc < 0) {
 		brs_buf_free(&b);
 		return NULL;
