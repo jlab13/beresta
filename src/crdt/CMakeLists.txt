@@ -1,4 +1,4 @@
 brs_module(crdt
-    SOURCES placeholder.c
+    SOURCES text.c
     DEPS brs_util
 )
