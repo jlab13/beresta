@@ -1,0 +1,73 @@
+# Beresta
+
+Apple Notes–like notes for Linux, macOS, iOS and iPadOS. This repo is the core: a C11 library
+(storage, text CRDT, Markdown, search, E2EE sync) plus the desktop transports, a CLI and the
+relay Worker. No UI here. Talk to the user in Ukrainian; docs/ and README.md are in Ukrainian,
+code and comments in English.
+
+- `docs/design.md`: the architecture and every decision (the user's marked **(К)**: don't
+  change those unless asked). `docs/format.md`: the binary formats (ops, CRDT, storage objects,
+  blobs, the local database). `docs/relay.md`: the relay protocol.
+- The user put Claude in charge of everything but the UI (2026-12-16). Decisions made on the way
+  go into docs/design.md §11 with the reason.
+
+## Layout
+```
+include/beresta/   public headers (errors.h; beresta.h: the public API, src/api)
+src/util/          buffers, varint reader, ids, HLC, UTF-8/UTF-16 offsets, version vectors
+src/crypto/        libsodium: subkeys, XChaCha20-Poly1305 seal/open, keyed BLAKE2b
+src/crdt/          text CRDT (YjsMod/FugueMax) of a note
+src/md/            Markdown (tree-sitter-markdown) -> style spans, title, tags, tasks, blob links
+src/search/        utf8proc normalization, FTS5 index and query language
+src/blob/          attachment encryption (secretstream), the recovery key
+src/store/         SQLite model: notes, folders, tags, blobs, the op stream, undo, sync host
+src/sync/          sans-IO sync engine: segments, manifests, snapshots on a dumb storage
+src/transport/     desktop storages: dir, S3 (SigV4), WebDAV, relay (libcurl)
+src/api/           libberesta: the public API over store + sync
+tools/cli/         `beresta`, the command line client
+relay/             Cloudflare Worker + Durable Object (storage in R2, realtime pokes)
+tests/<module>/    one test directory per module; tests/test.h is the harness
+third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
+```
+Each module is a static library `brs_<module>` made with `brs_module()` in its own
+`src/<module>/CMakeLists.txt`; modules include each other as `"util/buf.h"`.
+
+## Build and test
+```
+cmake -S . -B build -G Ninja -DBRS_SANITIZE=ON     # ASan + UBSan; -DBRS_WERROR=ON in checks
+cmake --build build
+ctest --test-dir build --output-on-failure        # -R <name> for one
+```
+System libraries via pkg-config (Homebrew here): libsodium, zstd, libcurl. Linux:
+`scripts/linux-test.sh` builds and runs ctest in Apple's `container` (Ubuntu 24.04, gcc). On
+2026-12-16 the containers had no outbound network (vmnet NAT broken, no bridge interface; a
+`container system stop/start` did not help), so the image could not be built yet.
+
+## Code conventions
+- Style: `.clang-format` (the user's, from orion-sw/cored: LLVM, tabs, 140 columns). Run
+  `clang-format -i` on every changed `.c`/`.h` (never on third_party/) before committing.
+- Names: functions `brs_<module>_<verb>` (util and crypto have short ones: `brs_buf_*`,
+  `brs_seal`). Opaque handles `typedef struct brs_x_t brs_x_t;`; other structs and enums are used
+  as `struct brs_x_t` / `enum brs_x_t` (as in cored); constants `BRS_*`.
+- Every function that can fail returns `int`: `BRS_OK` (0), a positive status (`BRS_DONE`) or a
+  negative `enum brs_err_t` (include/beresta/errors.h). `BRS_TRY(expr)` propagates. Out
+  parameters come last.
+- Memory: check every allocation, free on every path; the tests run under ASan/UBSan.
+- Decoding: everything from disk or the network goes through `brs_reader_t` (bounds-checked,
+  sticky errors) and is authenticated (decrypted) before it is parsed. A malformed input is
+  `BRS_ERR_CORRUPT`, never a crash or an assert.
+- No printing from the library (tests and tools only), no global state beyond libsodium's init.
+- Comments say why, lower-case start, as in cored; sections separated by
+  `/* ==== title ==== */` blocks and two blank lines.
+- Header guards `BRS_<DIR>_<FILE>_H`; system includes first, then ours.
+
+## Tests
+`tests/<module>/CMakeLists.txt` with `brs_test(<name> <source> DEPS ...)`; `tests/test.h` gives
+TEST/CHECK/RUN. Randomized tests take their seed from `BRS_TEST_SEED` and print it on failure.
+
+## Git
+- Branch `main`. Parallel agents work in worktrees `~/src/c/beresta-wt/<name>` on branches
+  `agent/<name>`, each touching only its own module, its tests and its part of the docs; the lead
+  merges them into main.
+- Commit messages: an imperative English summary line, a body if needed. **Never** a
+  `Co-authored-by` trailer (the user's rule). clang-format before every commit.

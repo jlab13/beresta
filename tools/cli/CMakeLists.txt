@@ -1,0 +1,5 @@
+# beresta: the command line client, for development and tests (no UI)
+add_executable(beresta-cli main.c)
+target_compile_options(beresta-cli PRIVATE ${BRS_WARNINGS})
+target_link_libraries(beresta-cli PRIVATE brs_api brs_transport)
+set_target_properties(beresta-cli PROPERTIES OUTPUT_NAME beresta)
