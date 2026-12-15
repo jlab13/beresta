@@ -277,8 +277,10 @@ function workersResponse(Native) {
 }
 
 // The globals of the Workers runtime that Node lacks; idempotent
-export function installWorkersGlobals() {
+export async function installWorkersGlobals() {
 	if (globalThis.WebSocketPair === MockWebSocketPair) return;
+	// Node 18 (Ubuntu 24.04's) has Web Crypto only as a module
+	if (!globalThis.crypto?.subtle) globalThis.crypto = (await import("node:crypto")).webcrypto;
 	globalThis.WebSocketPair = MockWebSocketPair;
 	globalThis.WebSocketRequestResponsePair = MockWebSocketRequestResponsePair;
 	globalThis.Response = workersResponse(globalThis.Response);

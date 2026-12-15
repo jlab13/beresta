@@ -1,0 +1,9 @@
+{
+	"name": "beresta-relay",
+	"private": true,
+	"description": "The Beresta relay Worker: no dependencies; this file only makes worker.js an ES module for node --test",
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

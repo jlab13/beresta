@@ -156,5 +156,5 @@ design.md §8):
   WebSocket приймає через Hibernation API (`ctx.acceptWebSocket`, `ctx.getWebSockets`,
   `ctx.setWebSocketAutoResponse` для `ping`/`pong`): без подій об'єкт вивантажується з
   пам'яті, а з'єднання лишаються відкритими, тож слухачі не коштують тривалості (duration).
-- Тести: `cd relay && node --test` (Node ≥ 22), моки R2 і Durable Object — у
+- Тести: `cd relay && node --test` (Node ≥ 18), моки R2 і Durable Object — у
   `relay/test/mock.mjs`.

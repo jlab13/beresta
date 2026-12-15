@@ -164,7 +164,7 @@ R2: ≈ 1 900 операцій класу A на добу, тобто ≈ 57 000
 ## Тести
 
 ```bash
-cd relay && node --test          # Node ≥ 22
+cd relay && node --test          # Node ≥ 18
 ```
 
 Тести запускають `worker.js` проти моків R2 і Durable Object у пам'яті (`test/mock.mjs`):

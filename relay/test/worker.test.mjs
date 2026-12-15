@@ -1,4 +1,4 @@
-// The relay Worker against in-memory R2 and Durable Object mocks: `node --test` in relay/ (Node 22
+// The relay Worker against in-memory R2 and Durable Object mocks: `node --test` in relay/ (Node 18
 // or newer). Covers docs/relay.md: auth, paths, conditional GET and PUT, DELETE, LIST and its
 // pages, notify and the WebSockets.
 
@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installWorkersGlobals, MockBucket, MockNamespace, MockSocket } from "./mock.mjs";
 
-installWorkersGlobals();
+await installWorkersGlobals();
 const { default: worker, Hub } = await import("../worker.js");
 
 const SECRET = "Zm9vYmFyLXNlY3JldC1mb3ItdGVzdHMtMDEyMzQ1Ng";
@@ -37,7 +37,7 @@ async function listAll(call, dir, limit) {
 		const q = new URLSearchParams();
 		if (limit) q.set("limit", String(limit));
 		if (cursor) q.set("cursor", cursor);
-		const res = await call("GET", `/v1/l/${dir}${q.size ? `?${q}` : ""}`);
+		const res = await call("GET", `/v1/l/${dir}${String(q) ? `?${q}` : ""}`);
 		assert.equal(res.status, 200);
 		lines.push(...(await res.text()).split("\n").filter(Boolean));
 		cursor = res.headers.get("relay-cursor");
