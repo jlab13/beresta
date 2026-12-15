@@ -193,6 +193,8 @@ struct brs_sync_t {
 	// own recovery
 	int own_next;
 	bool own_objects; // own segments or snapshots exist
+	bool own_found;	  // and the own manifest
+	bool own_absent;  // a round already found objects without a manifest
 	// pull
 	struct skipseg_t *skipsegs;
 	size_t n_skipsegs, cap_skipsegs;
@@ -794,6 +796,7 @@ static int done_own_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_
 		return BRS_OK;
 	if (resp->status != 200)
 		return unexpected(resp);
+	s->own_found = true;
 	struct brs_sync_manifest_t m;
 	brs_sync_manifest_init(&m);
 	brs_buf_t pt = BRS_BUF_INIT;
@@ -978,6 +981,12 @@ static int issue_own(brs_sync_t *s, struct slot_t *sl) {
 	}
 	if (s->inflight)
 		return ST_WAIT;
+	// own objects but no manifest: rather a read that came too early than a manifest never
+	// written; this round leaves the own objects alone, the next one believes it
+	if (s->own_objects && !s->own_found && !s->own_absent) {
+		s->own_absent = true;
+		return ST_DONE;
+	}
 	// whatever was found, the state now stands on the storage; unlisted leftovers of the lost
 	// state may exist
 	s->own_known = true;
@@ -1799,7 +1808,9 @@ static int issue_compact(brs_sync_t *s, struct slot_t *sl) {
 		s->step = CS_ORPHANS;
 		// fall through
 	case CS_ORPHANS:
-		if (s->orphans) {
+		// only against a manifest of ours that the storage is known to hold: an object it lists
+		// is never an orphan, even if this state does not know it
+		if (s->orphans && s->manifest_ms && !s->manifest_dirty) {
 			if (s->orph_next < 2) {
 				sl->kind = s->orph_next++ == 0 ? 's' : 'p';
 				brs_buf_reset(&sl->path);
@@ -1892,6 +1903,7 @@ static int enter(brs_sync_t *s) {
 		s->active	   = !s->own_known && (s->flags & (BRS_SYNC_PUSH | BRS_SYNC_COMPACT));
 		s->own_next	   = 0;
 		s->own_objects = false;
+		s->own_found   = false;
 		break;
 	case PH_LIST:
 		s->active = s->flags & (BRS_SYNC_PULL | BRS_SYNC_COMPACT);

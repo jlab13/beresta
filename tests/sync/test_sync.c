@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "crypto/crypto.h"
+#include "sync/obj.h"
 #include "sync/sync.h"
 #include "test.h"
 #include "util/buf.h"
@@ -684,6 +685,38 @@ static bool check_host(struct dev_t *d) {
 
 static uint64_t seed;
 
+// what the storage holds for each device (BRS_TEST_VERBOSE)
+static void dump_storage(struct world_t *w) {
+	uint8_t key[BRS_KEY_BYTES];
+	brs_subkey(w->dev[0].key, BRS_SUBKEY_SEGMENT, key);
+	for (size_t i = 0; i < w->n_dev; i++) {
+		char prefix[64], path[96];
+		dev_tag(&w->dev[i], prefix, sizeof prefix);
+		snprintf(path, sizeof path, "%smanifest", prefix);
+		struct sobj_t *o = store_find(&w->st, path);
+		fprintf(stderr, "  dev %zu %s objects %zu:", i, prefix, store_count(&w->st, prefix));
+		for (size_t k = 0; k < w->st.n; k++)
+			if (strncmp(w->st.o[k].path, prefix, strlen(prefix)) == 0)
+				fprintf(stderr, " %s", w->st.o[k].path + strlen(prefix));
+		fputc('\n', stderr);
+		if (!o)
+			continue;
+		brs_buf_t pt = BRS_BUF_INIT;
+		struct brs_sync_manifest_t m;
+		brs_sync_manifest_init(&m);
+		if (brs_sync_open(key, BRS_OBJ_MANIFEST, path, o->data.data, o->data.len, &pt) == BRS_OK &&
+				brs_sync_manifest_decode(&m, pt.data, pt.len) == BRS_OK) {
+			fprintf(stderr, "    gen %llu segs:", (unsigned long long)m.gen);
+			for (size_t k = 0; k < m.n_segs; k++)
+				fprintf(stderr, " %llu[%llu-%llu]", (unsigned long long)m.segs[k].n, (unsigned long long)m.segs[k].first,
+						(unsigned long long)m.segs[k].last);
+			fprintf(stderr, " snap %llu\n", (unsigned long long)m.snap.n);
+		}
+		brs_sync_manifest_free(&m);
+		brs_buf_free(&pt);
+	}
+}
+
 // 2-5 devices, random ops and random rounds (with failures) in random order; then clean rounds:
 // everything converges
 static bool converge_run(uint64_t s, int steps, bool reorder) {
@@ -746,6 +779,8 @@ static bool converge_run(uint64_t s, int steps, bool reorder) {
 						(unsigned long long)w->dev[i].h.applied.e[k].seq);
 			fputc('\n', stderr);
 		}
+	if (getenv("BRS_TEST_VERBOSE"))
+		dump_storage(w);
 	if (getenv("BRS_TEST_VERBOSE"))
 		for (size_t i = 0; i < w->n_dev; i++)
 			fprintf(stderr, "  dev %zu: ops %zu applied %llu imports %u objects %zu\n", i, w->dev[i].h.applied.n,
