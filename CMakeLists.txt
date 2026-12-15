@@ -34,7 +34,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd>=1.4)
 if(BRS_TRANSPORT)
-  pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl>=7.75)
+  pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl>=7.87)
 endif()
 
 # vendored sources, built before our warnings are set

@@ -3,4 +3,13 @@
 | Модуль | Стан |
 |---|---|
 | util, crypto | готово, тести |
-| crdt, md, search, blob, store, sync, transport, api, cli, relay | у роботі |
+| blob | готово: формат вкладень, ключ відновлення; 17 тестів, зокрема підробки й вектори з Python |
+| search | готово: нормалізація, FTS5, мова запитів; 27 тестів і фаз-тест запитів |
+| relay | готово, не розгорнуто: Worker + DO + R2, `deploy.sh`; 35 тестів `node --test` на моках (Node з VS Code) |
+| crdt | готово: YjsMod/FugueMax на RLE-серіях; 11 тестів, 3000 сценаріїв збіжності за прогін, фаз-тест 20 000 операцій |
+| store | готово: схема SQLite, потік операцій, LWW, папки, нотатки, документи з undo, блоби, хост синхронізації, знімки; 16 тестів + синхронізація 3 баз через рушій (вмикаються, коли md і sync будуть у main) |
+| transport | готово: dir, S3 (SigV4), WebDAV, relay (HTTP + WebSocket), розбір URI; ~80 тестів, зокрема проти `rclone serve s3/webdav` і мок-relay |
+| md, sync | у роботі |
+| api, cli | чернетка `include/beresta/beresta.h` і `tools/cli/beresta.c`; реалізація після store і sync |
+
+Linux: ще не перевірено (у контейнерів немає виходу в інтернет, образ не збирається).
