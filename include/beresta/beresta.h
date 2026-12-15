@@ -65,10 +65,13 @@ struct brs_lib_cfg_t {
 	uint64_t (*clock)(void); // wall clock for tests; NULL = the system's
 };
 
-int brs_lib_open(brs_lib_t **lib, const struct brs_lib_cfg_t *cfg);
+int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t **lib);
 void brs_lib_close(brs_lib_t *lib);
 // daily housekeeping: purges notes that have been in the trash for 30 days
 int brs_lib_maintain(brs_lib_t *lib);
+// the derived data of open notes (title, snippet, tags, search) is written lazily while the user
+// types: call this ~1 s after typing stops and before the app goes to the background
+int brs_lib_flush(brs_lib_t *lib);
 
 // what changed, for the UI to refresh its lists; id is the note or folder (NULL for TAGS)
 enum brs_change_t {
@@ -119,6 +122,7 @@ struct brs_note_t {
 	int64_t updated;
 	bool pinned;
 	bool trashed;
+	int64_t trashed_at; // when it went to the trash (purged 30 days later), 0 if not trashed
 	uint32_t tasks_total;
 	uint32_t tasks_done;
 	uint32_t attachments;
@@ -211,8 +215,9 @@ struct brs_span_t {
 	unsigned level;
 };
 
-// a change made on another device, applied to the open note: replace del units at pos with
-// ins (UTF-8, ins_len bytes). The UI applies it to its text view as it is
+// a change the UI did not type itself (another device's edit, undo, redo, toggle_task, attach),
+// already made in the note: replace del units at pos with ins (UTF-8, ins_len bytes). The UI
+// applies it to its text view as it is, in order, without calling brs_editor_replace
 typedef void (*brs_remote_edit_cb)(void *arg, size_t pos, size_t del, const char *ins, size_t ins_len);
 
 int brs_editor_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, brs_editor_t **ed);
@@ -242,8 +247,8 @@ int brs_editor_toggle_task(brs_editor_t *ed, size_t pos);
 int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *thumb,
 		size_t thumb_len, uint32_t width, uint32_t height);
 
-// a cursor or selection end that follows the text through remote edits: save it before applying
-// remote changes yourself, or keep it while the editor is open
+// a cursor or selection end that follows the text through the changes of brs_remote_edit_cb:
+// save it before they come (e.g. at each selection change), read it after
 typedef struct brs_cursor_t {
 	uint64_t opaque[3];
 } brs_cursor_t;
