@@ -1,6 +1,12 @@
 # the directory storage needs nothing; the network ones need libcurl (BRS_TRANSPORT)
+set(BRS_TRANSPORT_SOURCES transport.c dir.c xml.c)
+if(BRS_TRANSPORT)
+  list(APPEND BRS_TRANSPORT_SOURCES http.c s3.c webdav.c relay.c)
+else()
+  list(APPEND BRS_TRANSPORT_SOURCES nocurl.c)
+endif()
 brs_module(transport
-    SOURCES placeholder.c
+    SOURCES ${BRS_TRANSPORT_SOURCES}
     DEPS brs_util brs_sync
 )
 if(BRS_TRANSPORT)
