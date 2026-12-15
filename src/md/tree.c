@@ -383,17 +383,35 @@ static TSPoint point_at(const struct ctx *c, uint32_t a, TSPoint p, uint32_t b) 
 }
 
 // where to end a piece of inline content that must not pass lim: after the last line break in
-// its second half, else after the last space there, else at a code point before lim
+// its second half, else after the last space there outside code spans and brackets (counted from
+// a: an even number of backticks, as many '[' as ']'), else after any space there, else at a
+// code point before lim
 static uint32_t cut_at(const struct ctx *c, uint32_t a, uint32_t lim) {
+	const uint8_t *s	= c->s;
 	const uint32_t half = a + (lim - a) / 2;
 	for (uint32_t i = lim; i > half; i--)
-		if (c->s[i - 1] == '\n')
+		if (s[i - 1] == '\n')
 			return i;
-	for (uint32_t i = lim; i > half; i--)
-		if (c->s[i - 1] == ' ' || c->s[i - 1] == '\t')
+	uint32_t ticks = 0;
+	int32_t depth  = 0;
+	for (uint32_t i = a; i < lim; i++) {
+		ticks += s[i] == '`';
+		depth += (s[i] == '[') - (s[i] == ']');
+	}
+	uint32_t any = 0;
+	for (uint32_t i = lim; i > half; i--) {
+		const uint8_t x = s[i - 1];
+		if ((x == ' ' || x == '\t') && !any)
+			any = i;
+		if ((x == ' ' || x == '\t') && ticks % 2 == 0 && depth == 0)
 			return i;
+		ticks -= x == '`';
+		depth -= (x == '[') - (x == ']');
+	}
+	if (any)
+		return any;
 	uint32_t i = lim;
-	while (i > a + 1 && (c->s[i] & 0xc0) == 0x80)
+	while (i > a + 1 && (s[i] & 0xc0) == 0x80)
 		i--;
 	return i;
 }

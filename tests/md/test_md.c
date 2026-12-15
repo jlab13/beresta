@@ -35,6 +35,7 @@ static const char *invariants(void) {
 	size_t n;
 	const struct brs_md_span_t *s = brs_md_spans(M, &n);
 	uint32_t stack[512];
+	uint16_t kinds[512];
 	size_t depth = 0;
 	for (size_t i = 0; i < n; i++) {
 		if (s[i].start >= s[i].end || s[i].end > ncp)
@@ -47,8 +48,18 @@ static const char *invariants(void) {
 			depth--;
 		if (depth && s[i].end > stack[depth - 1])
 			return "spans overlap";
-		if (depth < BRS_ARRAY_SIZE(stack))
+		// no tag in code, URLs or HTML; a tag starts with '#'
+		if (s[i].kind == BRS_MD_TAG) {
+			if (T[brs_utf8_offset(T, TLEN, s[i].start)] != '#')
+				return "tag without #";
+			for (size_t k = 0; k < depth; k++)
+				if (kinds[k] == BRS_MD_CODE || kinds[k] == BRS_MD_CODE_BLOCK || kinds[k] == BRS_MD_URL || kinds[k] == BRS_MD_HTML)
+					return "tag in code, URL or HTML";
+		}
+		if (depth < BRS_ARRAY_SIZE(stack)) {
+			kinds[depth]   = s[i].kind;
 			stack[depth++] = s[i].end;
+		}
 	}
 	const struct brs_md_task_t *t = brs_md_tasks(M, &n);
 	for (size_t i = 0; i < n; i++) {
@@ -445,6 +456,15 @@ TEST(test_thematic_breaks) {
 	CHECK_EQ_STR(title(), "Title");
 }
 
+TEST(test_front_matter) {
+	CHECK_OK(parse("---\ntitle: x #no\n---\n\nText #yes\n"));
+	HAS(BRS_MD_CODE_BLOCK, "---\ntitle: x #no\n---");
+	HAS_N(BRS_MD_MARKER, "---", 0);
+	HAS_N(BRS_MD_MARKER, "---", 1);
+	CHECK_EQ_STR(tags(), "yes");
+	CHECK_EQ_STR(title(), "title: x #no");
+}
+
 TEST(test_html) {
 	CHECK_OK(parse("a <b>bold</b> <!-- #c --> <span class=\"#d\">x</span> #e\n\n<div>\n#f\n</div>\n"));
 	HAS(BRS_MD_HTML, "<b>");
@@ -778,6 +798,31 @@ TEST(test_long_line) {
 	CHECK_EQ_INT(count(BRS_MD_CODE), reps / 2);
 	CHECK_EQ_STR(tags(), "tag");
 	free(s);
+	// a long paragraph is parsed in pieces cut at line breaks: nothing is lost
+	brs_buf_t para = BRS_BUF_INIT;
+	for (int i = 0; i < 200; i++)
+		CHECK_OK(brs_buf_printf(&para, "line %d with *emphasis* and [a link](http://x.y/%d) #t%d\n", i, i, i));
+	CHECK(para.len > 4 * 2048);
+	CHECK_OK(parse_len((const char *)para.data, para.len));
+	CHECK_EQ_INT(count(BRS_MD_EMPHASIS), 200);
+	CHECK_EQ_INT(count(BRS_MD_LINK), 200);
+	CHECK_EQ_INT(count(BRS_MD_TAG), 200);
+	// one long line: cut at spaces
+	para.len = 0;
+	for (int i = 0; i < 300; i++)
+		CHECK_OK(brs_buf_printf(&para, "word *em* #t "));
+	CHECK_OK(parse_len((const char *)para.data, para.len));
+	CHECK(count(BRS_MD_EMPHASIS) >= 297);
+	CHECK_EQ_INT(count(BRS_MD_TAG), 300);
+	// the cuts avoid code spans and link texts
+	para.len = 0;
+	for (int i = 0; i < 300; i++)
+		CHECK_OK(brs_buf_printf(&para, "`a b c #no d e f` [x y z](u) "));
+	CHECK_OK(parse_len((const char *)para.data, para.len));
+	CHECK_EQ_INT(count(BRS_MD_CODE), 300);
+	CHECK_EQ_INT(count(BRS_MD_LINK), 300);
+	CHECK_EQ_INT(count(BRS_MD_TAG), 0);
+	brs_buf_free(&para);
 	// a very long word; long runs of delimiters (parsed in pieces, see parse_inline())
 	const size_t big = 300000;
 	s				 = malloc(big + 1);
@@ -947,6 +992,7 @@ int main(void) {
 	RUN(test_tasks);
 	RUN(test_tables);
 	RUN(test_thematic_breaks);
+	RUN(test_front_matter);
 	RUN(test_html);
 	RUN(test_emphasis);
 	RUN(test_inline_code);
