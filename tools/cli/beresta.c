@@ -123,7 +123,7 @@ static int open_lib(brs_lib_t **lib) {
 	char host[256] = "cli";
 	gethostname(host, sizeof host);
 	const struct brs_lib_cfg_t cfg = {.path = lib_path, .key = key, .device_name = host};
-	rc							   = brs_lib_open(lib, &cfg);
+	rc							   = brs_lib_open(&cfg, lib);
 	memset(key, 0, sizeof key);
 	return rc;
 }
@@ -161,7 +161,7 @@ static int cmd_init(void) {
 	close(fd);
 	brs_lib_t *lib;
 	const struct brs_lib_cfg_t cfg = {.path = lib_path, .key = key};
-	rc							   = brs_lib_open(&lib, &cfg);
+	rc							   = brs_lib_open(&cfg, &lib);
 	memset(key, 0, sizeof key);
 	if (rc < 0)
 		return fail("open", rc);
