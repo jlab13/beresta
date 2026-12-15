@@ -66,13 +66,6 @@ static void transfer(brs_lib_t *from, brs_lib_t *to, uint64_t *after) {
 	free(o.offsets);
 }
 
-static void get_text(void *arg, const char *text, size_t len) {
-	brs_buf_t *b = arg;
-	brs_buf_reset(b);
-	brs_buf_append(b, text, len);
-	brs_buf_cstr(b);
-}
-
 static int copy_note(void *arg, const struct brs_note_t *n) {
 	struct brs_note_t *out = arg;
 	free((char *)out->title);
