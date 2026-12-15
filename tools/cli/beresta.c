@@ -1,0 +1,557 @@
+/* =========================================================
+ * beresta: the command line client of the core, for development, tests and scripts
+ *
+ *   beresta [-l <library.db>] <command> [arguments]
+ *
+ * The library defaults to $BERESTA_LIBRARY or ./beresta.db. Its key is read from the recovery
+ * key text in $BERESTA_KEY, else from <library.db>.key (made by `init`, mode 0600): a key file
+ * next to the database is fine for a development tool, not for the apps (they use the Keychain
+ * and libsecret).
+ * ========================================================= */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <beresta/beresta.h>
+
+
+static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments]\n"
+							"\n"
+							"library\n"
+							"  init                       create the library and its key file, print the recovery key\n"
+							"  key                        print the recovery key\n"
+							"  maintain                   purge what has been in the trash for 30 days\n"
+							"folders\n"
+							"  folders                    list the folders\n"
+							"  folder-add <name>          create a folder, print its id\n"
+							"  folder-rename <id> <name>\n"
+							"  folder-rm <id>             delete a folder, its notes go to the trash\n"
+							"notes\n"
+							"  ls [-f folder] [-t tag] [-T]   list notes (-T: the trash)\n"
+							"  new [-f folder] [text]     create a note from text or stdin, print its id\n"
+							"  cat <id>                   print the note's Markdown\n"
+							"  append <id> <text>         add a line at the end\n"
+							"  replace <id> <pos> <del> <text>  edit in code points\n"
+							"  edit <id>                  edit in $EDITOR\n"
+							"  spans <id>                 print the style spans\n"
+							"  toggle <id> <pos>          tick or untick the task at pos\n"
+							"  mv <id> <folder>           move (\"\" = the default folder)\n"
+							"  pin <id> | unpin <id> | trash <id> | restore <id> | purge <id>\n"
+							"  attach <id> <file> [mime]  attach a file at the end of the note\n"
+							"  tags                       list the tags\n"
+							"  search <query>             full-text search\n"
+							"sync\n"
+							"  sync <uri> [pull|push|blobs|compact|all]   one round (default all but compact)\n"
+							"      dir:/path  s3://bucket/prefix?endpoint=https://...&region=auto\n"
+							"      webdav(s)://host/path  relay(s)://host   credentials: see docs/design.md\n";
+
+static const char *lib_path = NULL;
+
+
+/* =========================================================
+ * helpers
+ * ========================================================= */
+
+static int fail(const char *what, int rc) {
+	fprintf(stderr, "beresta: %s: %s\n", what, brs_strerror(rc));
+	return 1;
+}
+
+static char *key_path(void) {
+	static char path[4096];
+	snprintf(path, sizeof path, "%s.key", lib_path);
+	return path;
+}
+
+// the whole of a file (or stdin for "-") into a NUL-terminated buffer
+static char *slurp(FILE *f, size_t *len) {
+	size_t cap = 4096, n = 0;
+	char *buf = malloc(cap);
+	while (buf) {
+		const size_t got = fread(buf + n, 1, cap - n - 1, f);
+		n += got;
+		if (got == 0)
+			break;
+		if (cap - n - 1 == 0) {
+			char *more = realloc(buf, cap * 2);
+			if (!more) {
+				free(buf);
+				return NULL;
+			}
+			buf = more;
+			cap *= 2;
+		}
+	}
+	if (buf) {
+		buf[n] = 0;
+		*len   = n;
+	}
+	return buf;
+}
+
+static int read_key(uint8_t key[BRS_KEY_LEN]) {
+	const char *env = getenv("BERESTA_KEY");
+	if (env && *env)
+		return brs_key_from_recovery(env, key);
+	FILE *f = fopen(key_path(), "r");
+	if (!f) {
+		fprintf(stderr, "beresta: no key: set BERESTA_KEY or run `beresta init` (%s)\n", key_path());
+		return BRS_ERR_NOTFOUND;
+	}
+	size_t len;
+	char *text = slurp(f, &len);
+	fclose(f);
+	if (!text)
+		return BRS_ERR_NOMEM;
+	const int rc = brs_key_from_recovery(text, key);
+	free(text);
+	return rc;
+}
+
+static int open_lib(brs_lib_t **lib) {
+	uint8_t key[BRS_KEY_LEN];
+	int rc = read_key(key);
+	if (rc < 0)
+		return rc;
+	char host[256] = "cli";
+	gethostname(host, sizeof host);
+	const struct brs_lib_cfg_t cfg = {.path = lib_path, .key = key, .device_name = host};
+	rc							   = brs_lib_open(lib, &cfg);
+	memset(key, 0, sizeof key);
+	return rc;
+}
+
+static void print_time(int64_t ms) {
+	const time_t t = (time_t)(ms / 1000);
+	struct tm tm;
+	localtime_r(&t, &tm);
+	char buf[32];
+	strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
+	fputs(buf, stdout);
+}
+
+
+/* =========================================================
+ * library
+ * ========================================================= */
+
+static int cmd_init(void) {
+	if (access(key_path(), F_OK) == 0 || access(lib_path, F_OK) == 0) {
+		fprintf(stderr, "beresta: %s or its key exists already\n", lib_path);
+		return 1;
+	}
+	uint8_t key[BRS_KEY_LEN];
+	brs_key_generate(key);
+	char text[80];
+	int rc = brs_key_to_recovery(key, text, sizeof text);
+	if (rc < 0)
+		return fail("recovery key", rc);
+	const int fd = open(key_path(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0 || dprintf(fd, "%s\n", text) < 0) {
+		fprintf(stderr, "beresta: %s: %s\n", key_path(), strerror(errno));
+		return 1;
+	}
+	close(fd);
+	brs_lib_t *lib;
+	const struct brs_lib_cfg_t cfg = {.path = lib_path, .key = key};
+	rc							   = brs_lib_open(&lib, &cfg);
+	memset(key, 0, sizeof key);
+	if (rc < 0)
+		return fail("open", rc);
+	brs_lib_close(lib);
+	printf("%s\n", text);
+	fprintf(stderr, "beresta: library %s, key in %s; keep the recovery key above safe\n", lib_path, key_path());
+	return 0;
+}
+
+static int cmd_key(void) {
+	uint8_t key[BRS_KEY_LEN];
+	int rc = read_key(key);
+	if (rc < 0)
+		return fail("key", rc);
+	char text[80];
+	rc = brs_key_to_recovery(key, text, sizeof text);
+	memset(key, 0, sizeof key);
+	if (rc < 0)
+		return fail("recovery key", rc);
+	printf("%s\n", text);
+	return 0;
+}
+
+
+/* =========================================================
+ * listing callbacks
+ * ========================================================= */
+
+static int print_folder(void *arg, const struct brs_folder_t *f) {
+	printf("%-32s  %4u  %s\n", *f->id ? f->id : "-", f->notes, *f->id ? f->name : "(Нотатки)");
+	return 0;
+}
+
+static int print_note(void *arg, const struct brs_note_t *n) {
+	printf("%s  ", n->id);
+	print_time(n->updated);
+	printf("  %s%s", n->pinned ? "📌 " : "", *n->title ? n->title : "(без назви)");
+	if (n->tasks_total)
+		printf("  [%u/%u]", n->tasks_done, n->tasks_total);
+	if (arg && n->snippet && *n->snippet) {
+		// search: show the snippet with the matches in brackets
+		fputs("\n    ", stdout);
+		for (const char *p = n->snippet; *p; p++)
+			putchar(*p == '\x02' ? '[' : *p == '\x03' ? ']' : *p);
+	}
+	putchar('\n');
+	return 0;
+}
+
+static int print_tag(void *arg, const struct brs_tag_t *t) {
+	printf("#%s  %u\n", t->name, t->notes);
+	return 0;
+}
+
+static void print_text(void *arg, const char *text, size_t len) { fwrite(text, 1, len, stdout); }
+
+
+/* =========================================================
+ * editing
+ * ========================================================= */
+
+// replace the whole text of a note by new_text with the smallest single edit: the common prefix
+// and suffix stay, so the CRDT sees what really changed (and merges with other devices' edits)
+static int set_text(brs_editor_t *ed, const char *new_text, size_t new_len) {
+	const char *old;
+	size_t old_len;
+	int rc = brs_editor_text(ed, &old, &old_len);
+	if (rc < 0)
+		return rc;
+	size_t pre = 0;
+	while (pre < old_len && pre < new_len && old[pre] == new_text[pre])
+		pre++;
+	// back to a code point boundary
+	while (pre > 0 && ((unsigned char)old[pre] & 0xc0) == 0x80)
+		pre--;
+	size_t suf = 0;
+	while (suf < old_len - pre && suf < new_len - pre && old[old_len - 1 - suf] == new_text[new_len - 1 - suf])
+		suf++;
+	while (suf > 0 && ((unsigned char)old[old_len - suf] & 0xc0) == 0x80)
+		suf--;
+	// byte offsets to code points
+	size_t pos = 0, del = 0;
+	for (size_t i = 0; i < pre; i++)
+		pos += ((unsigned char)old[i] & 0xc0) != 0x80;
+	for (size_t i = pre; i < old_len - suf; i++)
+		del += ((unsigned char)old[i] & 0xc0) != 0x80;
+	return brs_editor_replace(ed, pos, del, new_text + pre, new_len - suf - pre);
+}
+
+static int with_editor(brs_lib_t *lib, const char *id, brs_editor_t **ed) {
+	const int rc = brs_editor_open(lib, id, BRS_UNIT_CODEPOINT, ed);
+	return rc < 0 ? fail(id, rc) : 0;
+}
+
+static int cmd_edit(brs_lib_t *lib, const char *id) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const char *text;
+	size_t len;
+	brs_editor_text(ed, &text, &len);
+	char tmp[]	 = "/tmp/beresta-XXXXXX.md";
+	const int fd = mkstemps(tmp, 3);
+	if (fd < 0 || write(fd, text, len) != (ssize_t)len) {
+		brs_editor_close(ed);
+		fprintf(stderr, "beresta: %s: %s\n", tmp, strerror(errno));
+		return 1;
+	}
+	close(fd);
+	const char *editor = getenv("EDITOR");
+	char cmd[4200];
+	snprintf(cmd, sizeof cmd, "%s '%s'", editor && *editor ? editor : "vi", tmp);
+	int rc		   = system(cmd);
+	FILE *f		   = fopen(tmp, "r");
+	size_t new_len = 0;
+	char *new_text = f ? slurp(f, &new_len) : NULL;
+	if (f)
+		fclose(f);
+	unlink(tmp);
+	if (rc != 0 || !new_text) {
+		free(new_text);
+		brs_editor_close(ed);
+		fprintf(stderr, "beresta: the editor failed, nothing changed\n");
+		return 1;
+	}
+	rc = set_text(ed, new_text, new_len);
+	free(new_text);
+	brs_editor_close(ed);
+	return rc < 0 ? fail("edit", rc) : 0;
+}
+
+static int cmd_spans(brs_lib_t *lib, const char *id) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const struct brs_span_t *spans;
+	size_t n;
+	int rc = brs_editor_spans(ed, &spans, &n);
+	for (size_t i = 0; rc >= 0 && i < n; i++)
+		printf("%zu %zu %d %u\n", spans[i].start, spans[i].end, spans[i].style, spans[i].level);
+	brs_editor_close(ed);
+	return rc < 0 ? fail("spans", rc) : 0;
+}
+
+static int cmd_replace(brs_lib_t *lib, const char *id, const char *pos, const char *del, const char *text) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const int rc = brs_editor_replace(ed, strtoul(pos, NULL, 10), strtoul(del, NULL, 10), text, strlen(text));
+	brs_editor_close(ed);
+	return rc < 0 ? fail("replace", rc) : 0;
+}
+
+static int cmd_append(brs_lib_t *lib, const char *id, const char *line) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const size_t end = brs_editor_length(ed);
+	int rc			 = 0;
+	if (end > 0)
+		rc = brs_editor_replace(ed, end, 0, "\n", 1);
+	if (rc >= 0)
+		rc = brs_editor_replace(ed, brs_editor_length(ed), 0, line, strlen(line));
+	brs_editor_close(ed);
+	return rc < 0 ? fail("append", rc) : 0;
+}
+
+static int cmd_toggle(brs_lib_t *lib, const char *id, const char *pos) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const int rc = brs_editor_toggle_task(ed, strtoul(pos, NULL, 10));
+	brs_editor_close(ed);
+	return rc < 0 ? fail("toggle", rc) : 0;
+}
+
+static int cmd_attach(brs_lib_t *lib, const char *id, const char *file, const char *mime) {
+	brs_editor_t *ed;
+	if (with_editor(lib, id, &ed))
+		return 1;
+	const char *name = strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+	const size_t end = brs_editor_length(ed);
+	int rc			 = end > 0 ? brs_editor_replace(ed, end, 0, "\n", 1) : 0;
+	if (rc >= 0)
+		rc = brs_editor_attach(ed, brs_editor_length(ed), file, name, mime ? mime : "application/octet-stream", NULL, 0, 0, 0);
+	brs_editor_close(ed);
+	return rc < 0 ? fail("attach", rc) : 0;
+}
+
+
+/* =========================================================
+ * sync
+ * ========================================================= */
+
+static int cmd_sync(brs_lib_t *lib, const char *uri, const char *mode) {
+	unsigned modes = BRS_SYNC_MODE_PULL | BRS_SYNC_MODE_PUSH | BRS_SYNC_MODE_BLOBS;
+	if (mode) {
+		if (!strcmp(mode, "pull"))
+			modes = BRS_SYNC_MODE_PULL;
+		else if (!strcmp(mode, "push"))
+			modes = BRS_SYNC_MODE_PUSH;
+		else if (!strcmp(mode, "blobs"))
+			modes = BRS_SYNC_MODE_BLOBS;
+		else if (!strcmp(mode, "compact"))
+			modes = BRS_SYNC_MODE_COMPACT;
+		else if (!strcmp(mode, "all"))
+			modes = BRS_SYNC_MODE_ALL;
+		else {
+			fputs(USAGE, stderr);
+			return 2;
+		}
+	}
+	struct brs_sync_report_t r = {0};
+	const int rc			   = brs_sync_run(lib, uri, modes, &r);
+	if (rc < 0)
+		return fail("sync", rc);
+	printf("sent %llu ops, received %llu, up %llu B, down %llu B, %u other devices, %u pending\n", (unsigned long long)r.ops_sent,
+			(unsigned long long)r.ops_received, (unsigned long long)r.bytes_up, (unsigned long long)r.bytes_down, r.devices, r.pending);
+	return 0;
+}
+
+
+/* =========================================================
+ * main
+ * ========================================================= */
+
+int main(int argc, char **argv) {
+	lib_path = getenv("BERESTA_LIBRARY");
+	if (!lib_path || !*lib_path)
+		lib_path = "beresta.db";
+	// options before the command only: the rest belongs to the command
+	int opt;
+	while ((opt = getopt(argc, argv, "+l:h")) != -1) {
+		switch (opt) {
+		case 'l':
+			lib_path = optarg;
+			break;
+		case 'h':
+			fputs(USAGE, stdout);
+			return 0;
+		default:
+			fputs(USAGE, stderr);
+			return 2;
+		}
+	}
+	argc -= optind;
+	argv += optind;
+	if (argc < 1) {
+		fputs(USAGE, stderr);
+		return 2;
+	}
+	const char *cmd = argv[0];
+	if (!strcmp(cmd, "init"))
+		return cmd_init();
+	if (!strcmp(cmd, "key"))
+		return cmd_key();
+
+	brs_lib_t *lib;
+	int rc = open_lib(&lib);
+	if (rc < 0)
+		return fail(lib_path, rc);
+	int ret = 0;
+#define NEED(n)                                                                                                                            \
+	if (argc < (n) + 1) {                                                                                                                  \
+		fputs(USAGE, stderr);                                                                                                              \
+		ret = 2;                                                                                                                           \
+		goto out;                                                                                                                          \
+	}
+#define CHECK_RC(what)                                                                                                                     \
+	if (rc < 0)                                                                                                                            \
+	ret = fail(what, rc)
+
+	if (!strcmp(cmd, "maintain")) {
+		rc = brs_lib_maintain(lib);
+		CHECK_RC("maintain");
+	} else if (!strcmp(cmd, "folders")) {
+		rc = brs_folders(lib, print_folder, NULL);
+		CHECK_RC("folders");
+	} else if (!strcmp(cmd, "folder-add")) {
+		NEED(1);
+		char id[BRS_ID_LEN + 1];
+		rc = brs_folder_create(lib, argv[1], id);
+		if (rc >= 0)
+			printf("%s\n", id);
+		CHECK_RC("folder-add");
+	} else if (!strcmp(cmd, "folder-rename")) {
+		NEED(2);
+		rc = brs_folder_rename(lib, argv[1], argv[2]);
+		CHECK_RC("folder-rename");
+	} else if (!strcmp(cmd, "folder-rm")) {
+		NEED(1);
+		rc = brs_folder_delete(lib, argv[1]);
+		CHECK_RC("folder-rm");
+	} else if (!strcmp(cmd, "ls")) {
+		struct brs_note_query_t q = {0};
+		optind					  = 1;
+		while ((opt = getopt(argc, argv, "f:t:T")) != -1) {
+			if (opt == 'f')
+				q.folder = optarg;
+			else if (opt == 't')
+				q.tag = optarg[0] == '#' ? optarg + 1 : optarg;
+			else if (opt == 'T')
+				q.trash = true;
+			else {
+				ret = 2;
+				goto out;
+			}
+		}
+		rc = brs_notes(lib, &q, print_note, NULL);
+		CHECK_RC("ls");
+	} else if (!strcmp(cmd, "new")) {
+		const char *folder = NULL;
+		optind			   = 1;
+		while ((opt = getopt(argc, argv, "f:")) != -1) {
+			if (opt == 'f')
+				folder = optarg;
+			else {
+				ret = 2;
+				goto out;
+			}
+		}
+		char *text = NULL;
+		size_t len = 0;
+		if (optind < argc)
+			text = strdup(argv[optind]);
+		else
+			text = slurp(stdin, &len);
+		char id[BRS_ID_LEN + 1];
+		rc = text ? brs_note_create(lib, folder, text, id) : BRS_ERR_NOMEM;
+		free(text);
+		if (rc >= 0)
+			printf("%s\n", id);
+		CHECK_RC("new");
+	} else if (!strcmp(cmd, "cat")) {
+		NEED(1);
+		rc = brs_note_text(lib, argv[1], print_text, NULL);
+		CHECK_RC(argv[1]);
+	} else if (!strcmp(cmd, "append")) {
+		NEED(2);
+		ret = cmd_append(lib, argv[1], argv[2]);
+	} else if (!strcmp(cmd, "replace")) {
+		NEED(4);
+		ret = cmd_replace(lib, argv[1], argv[2], argv[3], argv[4]);
+	} else if (!strcmp(cmd, "edit")) {
+		NEED(1);
+		ret = cmd_edit(lib, argv[1]);
+	} else if (!strcmp(cmd, "spans")) {
+		NEED(1);
+		ret = cmd_spans(lib, argv[1]);
+	} else if (!strcmp(cmd, "toggle")) {
+		NEED(2);
+		ret = cmd_toggle(lib, argv[1], argv[2]);
+	} else if (!strcmp(cmd, "mv")) {
+		NEED(2);
+		rc = brs_note_move(lib, argv[1], argv[2]);
+		CHECK_RC("mv");
+	} else if (!strcmp(cmd, "pin") || !strcmp(cmd, "unpin")) {
+		NEED(1);
+		rc = brs_note_pin(lib, argv[1], cmd[0] == 'p');
+		CHECK_RC(cmd);
+	} else if (!strcmp(cmd, "trash")) {
+		NEED(1);
+		rc = brs_note_trash(lib, argv[1]);
+		CHECK_RC("trash");
+	} else if (!strcmp(cmd, "restore")) {
+		NEED(1);
+		rc = brs_note_restore(lib, argv[1]);
+		CHECK_RC("restore");
+	} else if (!strcmp(cmd, "purge")) {
+		NEED(1);
+		rc = brs_note_purge(lib, argv[1]);
+		CHECK_RC("purge");
+	} else if (!strcmp(cmd, "attach")) {
+		NEED(2);
+		ret = cmd_attach(lib, argv[1], argv[2], argc > 3 ? argv[3] : NULL);
+	} else if (!strcmp(cmd, "tags")) {
+		rc = brs_tags(lib, print_tag, NULL);
+		CHECK_RC("tags");
+	} else if (!strcmp(cmd, "search")) {
+		NEED(1);
+		rc = brs_search(lib, argv[1], 50, print_note, (void *)1);
+		CHECK_RC("search");
+	} else if (!strcmp(cmd, "sync")) {
+		NEED(1);
+		ret = cmd_sync(lib, argv[1], argc > 2 ? argv[2] : NULL);
+	} else {
+		fputs(USAGE, stderr);
+		ret = 2;
+	}
+out:
+	brs_lib_close(lib);
+	return ret;
+}
