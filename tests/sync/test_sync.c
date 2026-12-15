@@ -57,8 +57,9 @@ struct store_t {
 	struct sobj_t *o;
 	size_t n, cap;
 	uint64_t etag_ctr;
-	// per mille: status 0 before acting, status 500, status 0 after acting (a lost response)
-	unsigned p_net, p_500, p_lost;
+	// per mille: status 0 before acting, status 500, status 0 after acting (a lost response),
+	// 404 to a GET of an object that is there (an eventually consistent storage)
+	unsigned p_net, p_500, p_lost, p_404;
 	unsigned notifies;
 };
 
@@ -160,7 +161,7 @@ static void store_exec(struct store_t *st, const struct brs_req_t *req, struct h
 	switch (req->kind) {
 	case BRS_REQ_GET:
 		o = store_find(st, req->path);
-		if (!o)
+		if (!o || rnd_n(1000) < st->p_404)
 			h->resp.status = 404;
 		else {
 			snprintf(h->etag, sizeof h->etag, "e%llu", (unsigned long long)o->etag);
@@ -685,13 +686,18 @@ static uint64_t seed;
 
 // 2-5 devices, random ops and random rounds (with failures) in random order; then clean rounds:
 // everything converges
-static bool converge_run(uint64_t s, int steps) {
+static bool converge_run(uint64_t s, int steps, bool reorder) {
 	rng				  = s ? s : 1;
 	struct world_t *w = malloc(sizeof *w);
 	world_init(w, 2 + rnd_n(4));
-	w->st.p_net							 = 15;
-	w->st.p_500							 = 5;
-	w->st.p_lost						 = 10;
+	w->reorder = reorder;
+	// BRS_TEST_NOFAIL: a storage that never fails
+	if (!getenv("BRS_TEST_NOFAIL")) {
+		w->st.p_net	 = 15;
+		w->st.p_500	 = 5;
+		w->st.p_lost = 10;
+		w->st.p_404	 = 10;
+	}
 	static const unsigned flag_choices[] = {BRS_SYNC_PULL, BRS_SYNC_PUSH, BRS_SYNC_PULL | BRS_SYNC_PUSH, BRS_SYNC_ALL,
 			BRS_SYNC_PULL | BRS_SYNC_COMPACT, BRS_SYNC_PUSH | BRS_SYNC_COMPACT, BRS_SYNC_COMPACT};
 	bool ok								 = true;
@@ -714,7 +720,7 @@ static bool converge_run(uint64_t s, int steps) {
 			dev_restart(d);
 		ok = ok && check_host(d);
 	}
-	w->st.p_net = w->st.p_500 = w->st.p_lost = 0;
+	w->st.p_net = w->st.p_500 = w->st.p_lost = w->st.p_404 = 0;
 	for (int pass = 0; pass < 3 && ok; pass++)
 		for (size_t i = 0; i < w->n_dev && ok; i++) {
 			const int rc = drive(w, &w->dev[i], BRS_SYNC_ALL, NULL);
@@ -749,15 +755,19 @@ static bool converge_run(uint64_t s, int steps) {
 	return ok;
 }
 
+// every seed twice: responses completed in the order of the requests (a synchronous
+// transport) and shuffled
 TEST(converge_random) {
-	const int runs = getenv("BRS_TEST_SEED") ? 1 : 24;
-	for (int i = 0; i < runs; i++) {
-		const uint64_t s = seed + (uint64_t)i;
-		if (!converge_run(s, 400)) {
-			fprintf(stderr, "  BRS_TEST_SEED=%llu\n", (unsigned long long)s);
-			CHECK(false);
+	const int runs	  = getenv("BRS_TEST_SEED") ? 1 : 24;
+	const char *steps = getenv("BRS_TEST_STEPS");
+	for (int i = 0; i < runs; i++)
+		for (int order = 0; order < 2; order++) {
+			const uint64_t s = seed + (uint64_t)i;
+			if (!converge_run(s, steps ? atoi(steps) : 400, order == 1)) {
+				fprintf(stderr, "  BRS_TEST_SEED=%llu, %s\n", (unsigned long long)s, order ? "shuffled" : "in order");
+				CHECK(false);
+			}
 		}
-	}
 }
 
 TEST(wrong_key) {
@@ -1095,14 +1105,17 @@ int main(void) {
 		perror("mkdtemp");
 		return EXIT_FAILURE;
 	}
-	RUN(wrong_key);
-	RUN(tampered_object_skipped);
-	RUN(compaction_reader_sees_404);
-	RUN(snapshot_bootstrap_after_gc);
-	RUN(blobs_up_and_down);
-	RUN(state_lost_and_recovered);
-	RUN(large_ops_and_bounded_queue);
-	RUN(transport_errors);
+	// BRS_TEST_SWEEP: only the random convergence, for sweeps over many seeds
+	if (!getenv("BRS_TEST_SWEEP")) {
+		RUN(wrong_key);
+		RUN(tampered_object_skipped);
+		RUN(compaction_reader_sees_404);
+		RUN(snapshot_bootstrap_after_gc);
+		RUN(blobs_up_and_down);
+		RUN(state_lost_and_recovered);
+		RUN(large_ops_and_bounded_queue);
+		RUN(transport_errors);
+	}
 	RUN(converge_random);
 	rmdir(tmp_dir);
 	if (test_failed_)

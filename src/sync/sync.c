@@ -192,6 +192,7 @@ struct brs_sync_t {
 	unsigned conflicts;
 	// own recovery
 	int own_next;
+	bool own_objects; // own segments or snapshots exist
 	// pull
 	struct skipseg_t *skipsegs;
 	size_t n_skipsegs, cap_skipsegs;
@@ -818,7 +819,9 @@ static int done_own_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_
 static int issue_manifest_put(brs_sync_t *s, struct slot_t *sl) {
 	BRS_TRY(refresh_applied(s));
 	s->own.device = s->device;
-	s->own.gen++;
+	// at least the wall clock: after a lost state the generation still grows past what the
+	// others hold
+	s->own.gen	= MAX(s->own.gen + 1, s->now);
 	s->own.time = s->now;
 	BRS_TRY(brs_vv_copy(&s->own.applied, &s->applied));
 	brs_buf_reset(&s->own.name);
@@ -878,7 +881,10 @@ static void storage_reset(brs_sync_t *s) {
 	s->garbage.n	  = 0;
 	s->deletes.n	  = 0;
 	s->key_ok		  = false;
-	s->dirty		  = true;
+	// the ops go up again with today's deps, which may tie readers that are behind in a knot:
+	// a snapshot (due at once) unties it
+	s->snap_from = 0;
+	s->dirty	 = true;
 }
 
 
@@ -976,8 +982,10 @@ static int issue_own(brs_sync_t *s, struct slot_t *sl) {
 	// state may exist
 	s->own_known = true;
 	s->orphans	 = true;
-	if (!s->snap_from)
-		s->snap_from = s->now;
+	// objects but no manifest: the ops go up again (with today's deps), a snapshot is due at
+	// once (see storage_reset)
+	if (!s->own_objects || s->own.gen)
+		s->snap_from = s->snap_from ? s->snap_from : s->now;
 	s->dirty = true;
 	return ST_DONE;
 }
@@ -992,6 +1000,7 @@ static int done_own_list(brs_sync_t *s, struct slot_t *sl, const struct brs_resp
 		if (!parse_n(resp->entries[i].name, &n))
 			continue;
 		if (s->phase == PH_OWN) {
+			s->own_objects = true;
 			// numbers in use, listed or not, are never taken again
 			if (sl->kind == 's')
 				s->next_seg = MAX(s->next_seg, n + 1);
@@ -1157,8 +1166,9 @@ static int done_manifest_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
  * ========================================================= */
 
 // a snapshot to import before the segments: when segments the host needs are gone, or
-// fetching them would cost more than the snapshot. The one that covers most wins
-static bool pick_bootstrap(brs_sync_t *s, size_t *out) {
+// fetching them would cost more than the snapshot, or (stuck) nothing fetched can be applied
+// and nothing more can be fetched. The one that covers most wins
+static bool pick_bootstrap(brs_sync_t *s, bool stuck, size_t *out) {
 	if (!s->host.snapshot_import)
 		return false;
 	uint64_t need = 0;
@@ -1179,7 +1189,7 @@ static bool pick_bootstrap(brs_sync_t *s, size_t *out) {
 		if (!cand->have || cand->skip || cand->busy || cand->want || cand->snap_bad || !cand->m.snap.n ||
 				brs_vv_covers(&s->applied, covers))
 			continue;
-		bool useful = need > cand->m.snap.size;
+		bool useful = stuck || need > cand->m.snap.size;
 		for (size_t k = 0; !useful && k < covers->n; k++) {
 			const uint64_t d = covers->e[k].device;
 			if (d == s->device || covers->e[k].seq <= brs_vv_get(&s->applied, d))
@@ -1263,6 +1273,35 @@ static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 	return best != SIZE_MAX;
 }
 
+static int issue_segment_get(brs_sync_t *s, struct slot_t *sl, size_t pi, size_t si) {
+	const struct peer_t *p		   = &s->peers[pi];
+	const struct brs_sync_seg_t *g = &p->m.segs[si];
+	BRS_TRY(dev_path(&sl->path, p->tag, 's', g->n));
+	sl->type	 = RQ_SEGMENT_GET;
+	sl->req.kind = BRS_REQ_GET;
+	sl->peer	 = pi;
+	sl->device	 = p->m.device;
+	sl->n		 = g->n;
+	sl->first	 = g->first;
+	sl->last	 = g->last;
+	sl->count	 = g->size;
+	s->seg_bytes += g->size;
+	s->seg_busy++;
+	return ST_ISSUED;
+}
+
+static int issue_snapshot_get(brs_sync_t *s, struct slot_t *sl, size_t pi) {
+	const struct peer_t *p = &s->peers[pi];
+	BRS_TRY(dev_path(&sl->path, p->tag, 'p', p->m.snap.n));
+	sl->type	 = RQ_SNAPSHOT_GET;
+	sl->req.kind = BRS_REQ_GET;
+	sl->peer	 = pi;
+	sl->device	 = p->m.device;
+	sl->n		 = p->m.snap.n;
+	s->snap_busy = true;
+	return ST_ISSUED;
+}
+
 static int issue_pull(brs_sync_t *s, struct slot_t *sl) {
 	// manifests to read again after a 404, without the ETag
 	for (size_t i = 0; i < s->n_peers; i++)
@@ -1271,34 +1310,18 @@ static int issue_pull(brs_sync_t *s, struct slot_t *sl) {
 	if (s->snap_busy)
 		return ST_WAIT;
 	size_t pi, si;
-	if (pick_bootstrap(s, &pi)) {
-		const struct peer_t *p = &s->peers[pi];
-		BRS_TRY(dev_path(&sl->path, p->tag, 'p', p->m.snap.n));
-		sl->type	 = RQ_SNAPSHOT_GET;
-		sl->req.kind = BRS_REQ_GET;
-		sl->peer	 = pi;
-		sl->device	 = p->m.device;
-		sl->n		 = p->m.snap.n;
-		s->snap_busy = true;
-		return ST_ISSUED;
+	if (!pick_bootstrap(s, false, &pi)) {
+		if (pick_segment(s, &pi, &si))
+			return issue_segment_get(s, sl, pi, si);
+		if (s->inflight)
+			return ST_WAIT;
+		// what waits in the queue cannot go and nothing more can be fetched: a snapshot that
+		// covers more unties the knot (left by ops uploaded again after a storage reset, or by
+		// a device skipped for bad data)
+		if (!s->n_queue || !pick_bootstrap(s, true, &pi))
+			return ST_DONE;
 	}
-	if (pick_segment(s, &pi, &si)) {
-		const struct peer_t *p		   = &s->peers[pi];
-		const struct brs_sync_seg_t *g = &p->m.segs[si];
-		BRS_TRY(dev_path(&sl->path, p->tag, 's', g->n));
-		sl->type	 = RQ_SEGMENT_GET;
-		sl->req.kind = BRS_REQ_GET;
-		sl->peer	 = pi;
-		sl->device	 = p->m.device;
-		sl->n		 = g->n;
-		sl->first	 = g->first;
-		sl->last	 = g->last;
-		sl->count	 = g->size;
-		s->seg_bytes += g->size;
-		s->seg_busy++;
-		return ST_ISSUED;
-	}
-	return s->inflight ? ST_WAIT : ST_DONE;
+	return issue_snapshot_get(s, sl, pi);
 }
 
 static int done_segment_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *resp) {
@@ -1866,8 +1889,9 @@ static int enter(brs_sync_t *s) {
 		s->active = !s->key_ok;
 		break;
 	case PH_OWN:
-		s->active	= !s->own_known && (s->flags & (BRS_SYNC_PUSH | BRS_SYNC_COMPACT));
-		s->own_next = 0;
+		s->active	   = !s->own_known && (s->flags & (BRS_SYNC_PUSH | BRS_SYNC_COMPACT));
+		s->own_next	   = 0;
+		s->own_objects = false;
 		break;
 	case PH_LIST:
 		s->active = s->flags & (BRS_SYNC_PULL | BRS_SYNC_COMPACT);
