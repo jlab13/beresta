@@ -353,9 +353,11 @@ static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 static int walk_inline(struct ctx *c, TSNode root) {
 	ts_tree_cursor_reset(&c->icur, root);
 	for (;;) {
-		bool descend = true;
-		BRS_TRY(inline_node(c, ts_tree_cursor_current_node(&c->icur), &descend));
-		if (descend && ts_tree_cursor_goto_first_child(&c->icur))
+		bool descend   = true;
+		const TSNode n = ts_tree_cursor_current_node(&c->icur);
+		BRS_TRY(inline_node(c, n, &descend));
+		// only named nodes are handled here: no need to visit the punctuation of plain text
+		if (descend && ts_node_named_child_count(n) && ts_tree_cursor_goto_first_child(&c->icur))
 			continue;
 		while (!ts_tree_cursor_goto_next_sibling(&c->icur))
 			if (!ts_tree_cursor_goto_parent(&c->icur))
@@ -768,10 +770,11 @@ static int walk_block(struct ctx *c, TSNode root) {
 	TSTreeCursor cur = ts_tree_cursor_new(root);
 	int rc			 = BRS_OK;
 	for (;;) {
-		bool descend = true;
-		if ((rc = block_node(c, ts_tree_cursor_current_node(&cur), &descend)) < 0)
+		bool descend   = true;
+		const TSNode n = ts_tree_cursor_current_node(&cur);
+		if ((rc = block_node(c, n, &descend)) < 0)
 			break;
-		if (descend && ts_tree_cursor_goto_first_child(&cur))
+		if (descend && ts_node_named_child_count(n) && ts_tree_cursor_goto_first_child(&cur))
 			continue;
 		while (!ts_tree_cursor_goto_next_sibling(&cur))
 			if (!ts_tree_cursor_goto_parent(&cur))
