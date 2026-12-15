@@ -408,7 +408,7 @@ int brs_store_folder_delete(brs_store_t *s, const brs_id_t *id) {
 	return store_txn_end(s, rc);
 }
 
-int brs_store_folders(brs_store_t *s, brs_folder_cb cb, void *arg) {
+int brs_store_folders(brs_store_t *s, brs_store_folder_cb cb, void *arg) {
 	// a statement of its own: the callback may call the store
 	sqlite3_stmt *st;
 	int rc = sqlite3_prepare_v2(s->db,

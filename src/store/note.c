@@ -207,7 +207,7 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
 	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total"
 
 // tags and blob links of one note into bufs, then the callback
-static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf_t *blobs, brs_note_cb cb, void *arg) {
+static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf_t *blobs, brs_store_note_cb cb, void *arg) {
 	struct brs_note_info_t n = {
 			.created	 = store_col_u64(row, 2),
 			.updated	 = store_col_u64(row, 3),
@@ -294,7 +294,7 @@ static int notes_query(brs_store_t *s, const struct brs_note_filter_t *f, bool c
 	return BRS_OK;
 }
 
-int brs_store_notes(brs_store_t *s, const struct brs_note_filter_t *f, brs_note_cb cb, void *arg) {
+int brs_store_notes(brs_store_t *s, const struct brs_note_filter_t *f, brs_store_note_cb cb, void *arg) {
 	brs_buf_t fold = BRS_BUF_INIT, tags = BRS_BUF_INIT, blobs = BRS_BUF_INIT;
 	sqlite3_stmt *st;
 	int rc = notes_query(s, f, false, &st, &fold);
@@ -326,7 +326,7 @@ int brs_store_note_count(brs_store_t *s, const struct brs_note_filter_t *f, size
 	return rc;
 }
 
-int brs_store_note_get(brs_store_t *s, const brs_id_t *id, brs_note_cb cb, void *arg) {
+int brs_store_note_get(brs_store_t *s, const brs_id_t *id, brs_store_note_cb cb, void *arg) {
 	sqlite3_stmt *st;
 	if (sqlite3_prepare_v2(s->db, "SELECT " NOTE_COLS " FROM notes n WHERE n.id = ? AND n.purged = 0", -1, &st, NULL) != SQLITE_OK)
 		return BRS_ERR_DB;
@@ -364,7 +364,7 @@ int brs_store_note_text(brs_store_t *s, const brs_id_t *id, brs_buf_t *out) {
  * tags and search
  * ========================================================= */
 
-int brs_store_tags(brs_store_t *s, brs_tag_cb cb, void *arg) {
+int brs_store_tags(brs_store_t *s, brs_store_tag_cb cb, void *arg) {
 	BRS_TRY(store_doc_flush_all(s));
 	sqlite3_stmt *st;
 	if (sqlite3_prepare_v2(s->db,

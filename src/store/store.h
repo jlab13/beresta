@@ -44,7 +44,8 @@ struct brs_store_cfg_t {
 };
 
 // open or create; a new database gets a random device id (brs_device_new). BRS_ERR_VERSION if
-// the database was written by a newer version
+// the database was written by a newer version, BRS_ERR_CRYPTO if it was made with another
+// master key (a keyed check value is kept in it)
 int brs_store_open(const struct brs_store_cfg_t *cfg, brs_store_t **out);
 // flushes open documents (brs_store_flush) and closes them
 void brs_store_close(brs_store_t *s);
@@ -108,11 +109,11 @@ struct brs_folder_info_t {
 	uint32_t notes;	  // notes in it, not counting the trash
 };
 
-typedef int (*brs_folder_cb)(void *arg, const struct brs_folder_info_t *f);
+typedef int (*brs_store_folder_cb)(void *arg, const struct brs_folder_info_t *f);
 
 // the default folder first, then the live folders by (order, id); cb returning non-zero stops
 // (that value is returned)
-int brs_store_folders(brs_store_t *s, brs_folder_cb cb, void *arg);
+int brs_store_folders(brs_store_t *s, brs_store_folder_cb cb, void *arg);
 // BRS_ERR_CONFLICT if a live folder has this name (folded); BRS_ERR_INVALID for an empty name
 // or bad UTF-8. The new folder goes to the end
 int brs_store_folder_create(brs_store_t *s, const char *name, brs_id_t *out);
@@ -145,7 +146,7 @@ struct brs_note_info_t {
 	size_t n_blobs;
 };
 
-typedef int (*brs_note_cb)(void *arg, const struct brs_note_info_t *n);
+typedef int (*brs_store_note_cb)(void *arg, const struct brs_note_info_t *n);
 
 struct brs_note_filter_t {
 	bool by_folder;		  // only the notes of folder (zero: the default folder)
@@ -157,10 +158,10 @@ struct brs_note_filter_t {
 };
 
 // notes by updated descending (pinned first if asked); f may be NULL (all live notes)
-int brs_store_notes(brs_store_t *s, const struct brs_note_filter_t *f, brs_note_cb cb, void *arg);
+int brs_store_notes(brs_store_t *s, const struct brs_note_filter_t *f, brs_store_note_cb cb, void *arg);
 int brs_store_note_count(brs_store_t *s, const struct brs_note_filter_t *f, size_t *n);
 // one note, trashed ones too; BRS_ERR_NOTFOUND if unknown or purged
-int brs_store_note_get(brs_store_t *s, const brs_id_t *id, brs_note_cb cb, void *arg);
+int brs_store_note_get(brs_store_t *s, const brs_id_t *id, brs_store_note_cb cb, void *arg);
 // a new note in folder (NULL or zero: the default folder) with text (may be empty)
 int brs_store_note_create(brs_store_t *s, const brs_id_t *folder, const char *text, size_t len, brs_id_t *out);
 // the whole text (the open document's if it is open)
@@ -180,8 +181,8 @@ int brs_store_note_purge(brs_store_t *s, const brs_id_t *id);
 
 // tags of the live notes, sorted by their folded form; each is shown as first written (in the
 // oldest note that has it)
-typedef int (*brs_tag_cb)(void *arg, const char *tag, uint32_t notes);
-int brs_store_tags(brs_store_t *s, brs_tag_cb cb, void *arg);
+typedef int (*brs_store_tag_cb)(void *arg, const char *tag, uint32_t notes);
+int brs_store_tags(brs_store_t *s, brs_store_tag_cb cb, void *arg);
 
 // the query language of src/search/search.h; best hits first, at most limit (0: 50). The trash
 // is searched only if with_trash; hit->snippet marks matches with U+0002 ... U+0003
@@ -194,7 +195,9 @@ int brs_store_search(brs_store_t *s, const char *query, size_t len, size_t limit
  * At most one document per note. Local edits are ops of this device; remote ops for the note
  * (sync) change the text too and are reported to the document's listener as deltas, as are
  * the changes made by undo, redo and toggle_task. brs_doc_edit() changes are not reported:
- * the caller made them.
+ * the caller made them. The deltas come after the document's text has changed, in order; the
+ * positions of each are in the text as the deltas before it left it, so a mirror of the text
+ * that applies them one by one ends equal to brs_doc_text().
  *
  * Undo and redo take back own edits only; edits of other devices stay. Edits are grouped: a
  * group ends at brs_doc_undo_boundary() or after a pause of 1 s between edits.
@@ -258,8 +261,8 @@ struct brs_blob_info_t {
 	bool uploaded; // it is on the storage (uploaded or downloaded from there)
 };
 
-typedef int (*brs_blob_cb)(void *arg, const struct brs_blob_info_t *b);
-typedef void (*brs_id_fn)(void *arg, const brs_id_t *id);
+typedef int (*brs_store_blob_cb)(void *arg, const struct brs_blob_info_t *b);
+typedef void (*brs_store_id_fn)(void *arg, const brs_id_t *id);
 
 // encrypt the file at path into the blob directory and record it (a BLOB_ADD op); the same
 // content twice gives the same id and BRS_DONE. thumb (another blob, may be NULL), width and
@@ -270,14 +273,14 @@ int brs_store_blob_add(brs_store_t *s, const char *path, const char *mime, const
 int brs_store_blob_add_mem(brs_store_t *s, const void *data, size_t len, const char *mime, const char *name, const brs_id_t *thumb,
 		uint32_t width, uint32_t height, brs_id_t *out);
 // metadata; BRS_ERR_NOTFOUND if no BLOB_ADD is known
-int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_blob_cb cb, void *arg);
+int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_store_blob_cb cb, void *arg);
 // the path of the decrypted file (made in the cache on first use); BRS_ERR_MISSING if the
 // encrypted file has not been downloaded yet
 int brs_store_blob_open(brs_store_t *s, const brs_id_t *id, brs_buf_t *path);
 // linked from a note (or the thumbnail of one that is) and not here
-int brs_store_blobs_wanted(brs_store_t *s, brs_id_fn fn, void *arg);
+int brs_store_blobs_wanted(brs_store_t *s, brs_store_id_fn fn, void *arg);
 // here and not uploaded yet
-int brs_store_blobs_to_upload(brs_store_t *s, brs_id_fn fn, void *arg);
+int brs_store_blobs_to_upload(brs_store_t *s, brs_store_id_fn fn, void *arg);
 // drop the decrypted copies
 int brs_store_blob_cache_clear(brs_store_t *s);
 

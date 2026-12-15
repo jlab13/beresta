@@ -379,7 +379,33 @@ static int migrate(brs_store_t *s) {
 	return rc;
 }
 
+// a keyed hash of a constant under the master key: a database opened with another key is
+// refused before anything is written with it
+static int key_check(brs_store_t *s) {
+	static const char what[] = "beresta local database";
+	uint8_t sub[BRS_KEY_BYTES], mac[16];
+	BRS_TRY(brs_subkey(s->key, BRS_SUBKEY_KEYCHECK, sub));
+	const int krc = brs_keyed_hash(sub, what, sizeof what - 1, mac, sizeof mac);
+	brs_wipe(sub, sizeof sub);
+	BRS_TRY(krc);
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT value FROM meta WHERE key = 'keycheck'", &st));
+	int rc = sqlite3_step(st);
+	if (rc == SQLITE_ROW) {
+		const bool same = sqlite3_column_bytes(st, 0) == (int)sizeof mac && memcmp(sqlite3_column_blob(st, 0), mac, sizeof mac) == 0;
+		sqlite3_reset(st);
+		return same ? BRS_OK : BRS_ERR_CRYPTO;
+	}
+	sqlite3_reset(st);
+	if (rc != SQLITE_DONE)
+		return BRS_ERR_DB;
+	BRS_TRY(store_sql(s, "INSERT INTO meta (key, value) VALUES ('keycheck', ?)", &st));
+	sqlite3_bind_blob(st, 1, mac, sizeof mac, SQLITE_TRANSIENT);
+	return store_exec_step(s, st);
+}
+
 static int load_identity(brs_store_t *s) {
+	BRS_TRY(key_check(s));
 	int64_t v;
 	int rc = store_meta_get_int(s, "device", &v);
 	if (rc == BRS_ERR_NOTFOUND) {

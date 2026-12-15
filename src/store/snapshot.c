@@ -339,7 +339,7 @@ static int host_import(void *ctx, const uint8_t *data, size_t len, const brs_vv_
 	return brs_store_snapshot_import(ctx, data, len, covers);
 }
 
-// the host's blob callbacks take a void fn; the store's take brs_id_fn: the same shape
+// the host's blob callbacks take a void fn; the store's take brs_store_id_fn: the same shape
 static int host_to_upload(void *ctx, void (*fn)(void *arg, const brs_id_t *id), void *arg) {
 	return brs_store_blobs_to_upload(ctx, fn, arg);
 }

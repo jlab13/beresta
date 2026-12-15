@@ -63,6 +63,7 @@ struct brs_doc_t {
 	void *cb_arg;
 	struct change_t *changes;
 	size_t n_changes, cap_changes;
+	bool changes_lost;
 
 	struct undo_stack_t undo, redo;
 	bool group_open;
@@ -479,17 +480,28 @@ size_t brs_doc_length(brs_doc_t *d) { return brs_text_length(d->t); }
  * remote changes
  * ========================================================= */
 
-static void forward_change(void *arg, const struct brs_text_change_t *c) {
+static void collect_change(void *arg, const struct brs_text_change_t *c) {
 	brs_doc_t *d = arg;
-	doc_changed(d);
-	if (d->cb)
-		d->cb(d->cb_arg, c);
+	if (change_add(d, c->pos, c->del, c->ins, c->ins_len) < 0)
+		d->changes_lost = true;
 }
 
 int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
-	// t holds everything d has (the own ops are in the database) and the new ops on top
-	const int rc = brs_text_merge(d->t, t, forward_change, d);
+	// t holds everything d has (the own ops are in the database) and the new ops on top. The
+	// listener hears the changes once the text has them all, as for undo
+	const size_t before = brs_text_length(d->t);
+	d->changes_lost		= false;
+	int rc				= brs_text_merge(d->t, t, collect_change, d);
 	doc_changed(d);
+	if (rc >= 0 && d->changes_lost) {
+		// out of memory for the deltas: the whole text is one
+		changes_end(d, false);
+		if (doc_text(d) >= 0 && d->cb) {
+			const struct brs_text_change_t all = {0, before, (const char *)d->text.data, d->text.len};
+			d->cb(d->cb_arg, &all);
+		}
+	} else
+		changes_end(d, rc >= 0);
 	if (upto > d->upto)
 		d->upto = upto;
 	// the transaction wrote the state and the derived data

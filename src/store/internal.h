@@ -17,11 +17,12 @@
 #define STORE_DAY_MS (24ull * 3600 * 1000)
 // a pause between edits that ends an undo group
 #define STORE_UNDO_PAUSE_MS 1000
-// derived data of an open document is rewritten at most this often while the user types
-#define STORE_DERIVE_MS 1000
-// ... but at once for a note shorter than this (code points): parsing it costs less than the
-// SQLite writes around it
+// derived data of an open document: at once after each edit of a note shorter than this (code
+// points; parsing it takes ~2 ms), else at brs_store_flush() when typing pauses, and at most
+// this often while the typing goes on (a 100 KB note takes ~30 ms to parse, ~34 ms with the
+// SQLite and FTS writes, measured on an M-series Mac in a release build)
 #define STORE_DERIVE_SMALL 4096
+#define STORE_DERIVE_MS 5000
 // the CRDT state of an open document is written after this many own ops (on load, the ops
 // after the stored state are replayed)
 #define STORE_SAVE_OPS 256

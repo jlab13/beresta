@@ -194,7 +194,7 @@ int brs_store_blob_add_mem(brs_store_t *s, const void *data, size_t len, const c
  * reading
  * ========================================================= */
 
-int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_blob_cb cb, void *arg) {
+int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_store_blob_cb cb, void *arg) {
 	sqlite3_stmt *st;
 	if (sqlite3_prepare_v2(s->db, "SELECT size, mime, name, thumb, width, height, local, uploaded FROM blobs WHERE id = ? AND hlc != 0", -1,
 				&st, NULL) != SQLITE_OK)
@@ -258,7 +258,7 @@ int brs_store_blob_open(brs_store_t *s, const brs_id_t *id, brs_buf_t *path) {
 	return rc;
 }
 
-static int each_id(brs_store_t *s, const char *sql, brs_id_fn fn, void *arg) {
+static int each_id(brs_store_t *s, const char *sql, brs_store_id_fn fn, void *arg) {
 	sqlite3_stmt *st;
 	if (sqlite3_prepare_v2(s->db, sql, -1, &st, NULL) != SQLITE_OK)
 		return BRS_ERR_DB;
@@ -272,7 +272,7 @@ static int each_id(brs_store_t *s, const char *sql, brs_id_fn fn, void *arg) {
 	return rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
 }
 
-int brs_store_blobs_wanted(brs_store_t *s, brs_id_fn fn, void *arg) {
+int brs_store_blobs_wanted(brs_store_t *s, brs_store_id_fn fn, void *arg) {
 	return each_id(s,
 			"WITH linked (id) AS ("
 			"  SELECT nb.blob FROM note_blobs nb JOIN notes n ON n.id = nb.note WHERE n.purged = 0 "
@@ -282,7 +282,7 @@ int brs_store_blobs_wanted(brs_store_t *s, brs_id_fn fn, void *arg) {
 			fn, arg);
 }
 
-int brs_store_blobs_to_upload(brs_store_t *s, brs_id_fn fn, void *arg) {
+int brs_store_blobs_to_upload(brs_store_t *s, brs_store_id_fn fn, void *arg) {
 	return each_id(s, "SELECT id FROM blobs WHERE local = 1 AND uploaded = 0 ORDER BY id", fn, arg);
 }
 
