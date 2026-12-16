@@ -103,6 +103,70 @@ TEST(keys) {
 	CHECK_EQ_INT(brs_key_from_recovery(text, back), BRS_ERR_INVALID);
 }
 
+// the QR code of a second device: key and storage, no credentials
+TEST(pairing) {
+	uint8_t k[BRS_KEY_LEN], back[BRS_KEY_LEN];
+	brs_key_generate(k);
+	char text[512], uri[256];
+	CHECK_OK(brs_pairing_encode(k, "s3://AKIA:s3cr%2Ft@bucket/notes?endpoint=https://x.r2.cloudflarestorage.com&region=auto", text,
+			sizeof text));
+	CHECK(!strncmp(text, "beresta:1:", 10));
+	CHECK(strstr(text, "AKIA") == NULL && strstr(text, "s3cr") == NULL);
+	CHECK_EQ_INT((int)strcspn(text + 10, ":"), 55);
+	CHECK_OK(brs_pairing_decode(text, back, uri, sizeof uri));
+	CHECK(!memcmp(k, back, sizeof k));
+	CHECK_EQ_STR(uri, "s3://bucket/notes?endpoint=https://x.r2.cloudflarestorage.com&region=auto");
+
+	// a path in Cyrillic, an '@' after the authority, a scanner's newline, any case of the prefix
+	const char *webdav = "webdavs://cloud.example.org/remote.php/dav/files/я@дім/Нотатки";
+	CHECK_OK(brs_pairing_encode(k, webdav, text, sizeof text));
+	for (const char *p = text; *p; p++)
+		CHECK((unsigned char)*p < 0x80 && *p != ' ' && *p != '?' && *p != '#');
+	char loud[520];
+	snprintf(loud, sizeof loud, "  BERESTA%s\n", text + 7);
+	memset(back, 0, sizeof back);
+	CHECK_OK(brs_pairing_decode(loud, back, uri, sizeof uri));
+	CHECK_EQ_STR(uri, webdav);
+	CHECK(!memcmp(k, back, sizeof k));
+
+	// the key alone
+	CHECK_OK(brs_pairing_encode(k, NULL, text, sizeof text));
+	CHECK_EQ_INT((int)strlen(text), 10 + 55);
+	strcpy(uri, "x");
+	CHECK_OK(brs_pairing_decode(text, back, uri, sizeof uri));
+	CHECK_EQ_STR(uri, "");
+	CHECK_OK(brs_pairing_decode(text, back, NULL, 0));
+
+	// damaged, newer, too small, not one at all
+	CHECK_OK(brs_pairing_encode(k, "dir:/x", text, sizeof text));
+	const char was = text[20];
+	text[20]	   = was == '0' ? '1' : '0';
+	CHECK_EQ_INT(brs_pairing_decode(text, back, uri, sizeof uri), BRS_ERR_INVALID);
+	text[20] = was;
+	CHECK_OK(brs_pairing_decode(text, back, uri, sizeof uri));
+	text[8] = '2';
+	CHECK_EQ_INT(brs_pairing_decode(text, back, uri, sizeof uri), BRS_ERR_VERSION);
+	text[8] = '1';
+	CHECK_EQ_INT(brs_pairing_decode(text, back, uri, 6), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_pairing_encode(k, "dir:/x", text, 66), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_pairing_decode("https://example.org", back, uri, sizeof uri), BRS_ERR_INVALID);
+	char bad[512];
+	snprintf(bad, sizeof bad, "%.*s:dir%%2", 65, text);
+	CHECK_EQ_INT(brs_pairing_decode(bad, back, uri, sizeof uri), BRS_ERR_INVALID);
+	snprintf(bad, sizeof bad, "%.*s:dir%%00", 65, text);
+	CHECK_EQ_INT(brs_pairing_decode(bad, back, uri, sizeof uri), BRS_ERR_INVALID);
+	snprintf(bad, sizeof bad, "%.*s:%%FF", 65, text);
+	CHECK_EQ_INT(brs_pairing_decode(bad, back, uri, sizeof uri), BRS_ERR_INVALID);
+	// the longest URI fits the documented size
+	char long_uri[200];
+	memset(long_uri, ' ', sizeof long_uri - 1);
+	long_uri[sizeof long_uri - 1] = 0;
+	char longest[67 + 3 * sizeof long_uri];
+	CHECK_OK(brs_pairing_encode(k, long_uri, longest, 67 + 3 * strlen(long_uri)));
+	CHECK_OK(brs_pairing_decode(longest, back, uri, sizeof uri));
+	CHECK_EQ_STR(uri, long_uri);
+}
+
 TEST(wrong_key) {
 	brs_lib_t *lib = open_lib("wrongkey");
 	CHECK(lib);
@@ -805,6 +869,16 @@ static void copy_attachment(void *arg, const struct brs_attachment_t *a) {
 	got->has_thumb = a->thumb != NULL;
 }
 
+static int thumb_of(void *arg, const struct brs_blob_info_t *b) {
+	*(brs_id_t *)arg = b->thumb;
+	return 0;
+}
+
+static int name_of(void *arg, const struct brs_blob_info_t *b) {
+	snprintf(arg, 64, "%s", b->name);
+	return 0;
+}
+
 TEST(attach) {
 	brs_lib_t *lib = open_lib("attach");
 	CHECK(lib);
@@ -842,6 +916,13 @@ TEST(attach) {
 	CHECK_EQ_U64(got.size, 100000);
 	CHECK_EQ_INT((int)got.width, 640);
 	CHECK(got.has_thumb);
+	// the thumbnail has a name of its own
+	brs_id_t bid, tid;
+	CHECK_OK(brs_id_from_hex(&bid, id));
+	CHECK_OK(brs_store_blob_get(lib->store, &bid, thumb_of, &tid));
+	char thumb_name[64] = "";
+	CHECK_OK(brs_store_blob_get(lib->store, &tid, name_of, thumb_name));
+	CHECK_EQ_STR(thumb_name, "photo [1].jpg.thumb.png");
 	// the decrypted copy is the file
 	FILE *in = got.path[0] ? fopen(got.path, "rb") : NULL;
 	CHECK(in != NULL);
@@ -1000,6 +1081,7 @@ int main(void) {
 	}
 	brs_key_generate(key);
 	RUN(keys);
+	RUN(pairing);
 	RUN(wrong_key);
 	RUN(folders_and_notes);
 	RUN(editor_units);

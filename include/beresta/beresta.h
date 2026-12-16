@@ -45,8 +45,8 @@ BRS_ASSUME_NONNULL_BEGIN
  * keys
  *
  * One random master key per library. The platform keeps it (Keychain, libsecret) and passes it
- * to brs_lib_open(); the core never stores it. Another device gets it as a QR code (the UI) or
- * as the recovery key text.
+ * to brs_lib_open(); the core never stores it. Another device gets it as a QR code of the
+ * pairing text (with the storage's URI) or as the recovery key text.
  * ========================================================= */
 
 void brs_key_generate(uint8_t key[BRS_NONNULL BRS_KEY_LEN]);
@@ -57,6 +57,17 @@ int brs_key_to_recovery(const uint8_t key[BRS_NONNULL BRS_KEY_LEN], char *out, s
 // BRS_ERR_INVALID for a typo (the text has a checksum); spaces, line breaks and dashes are
 // ignored, O reads as 0 and I, L as 1
 int brs_key_from_recovery(const char *text, uint8_t key[BRS_NONNULL BRS_KEY_LEN]);
+
+// pairing a second device: the key and the storage as one text for a QR code,
+// "beresta:1:<the recovery key without dashes>:<the storage URI, percent-encoded>". The user part
+// of the URI is left out (credentials are typed in on the new device; the relay's secret derives
+// from the key); storage_uri may be NULL (the key only). cap: 67 + 3 * strlen(storage_uri) is
+// always enough, else BRS_ERR_RANGE
+int brs_pairing_encode(const uint8_t key[BRS_NONNULL BRS_KEY_LEN], const char *BRS_NULLABLE storage_uri, char *out, size_t cap);
+// the key and the URI ("" if none) of a pairing text; uri may be NULL with cap 0. BRS_ERR_INVALID
+// if it is not one or is damaged (the key's check), BRS_ERR_VERSION for a newer format,
+// BRS_ERR_RANGE if the URI does not fit cap. key is written only on success
+int brs_pairing_decode(const char *text, uint8_t key[BRS_NONNULL BRS_KEY_LEN], char *BRS_NULLABLE uri, size_t cap);
 
 
 /* =========================================================

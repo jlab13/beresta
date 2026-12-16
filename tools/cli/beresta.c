@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +30,8 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"library\n"
 							"  init                       create the library and its key file, print the recovery key\n"
 							"  key                        print the recovery key\n"
+							"  pair [uri]                 print the pairing text (QR code) of the key and the storage uri\n"
+							"  join <text>                create the library of a pairing text or recovery key, print its uri\n"
 							"  maintain                   purge what has been in the trash for 30 days\n"
 							"folders\n"
 							"  folders                    list the folders\n"
@@ -149,14 +152,13 @@ static void print_time(int64_t ms) {
  * library
  * ========================================================= */
 
-static int cmd_init(void) {
+// a new library of key, its recovery key in the key file (printed if print)
+static int make_library(const uint8_t key[BRS_KEY_LEN], bool print) {
 	if (access(key_path(), F_OK) == 0 || access(lib_path, F_OK) == 0) {
 		fprintf(stderr, "beresta: %s or its key exists already\n", lib_path);
 		return 1;
 	}
-	uint8_t key[BRS_KEY_LEN];
-	brs_key_generate(key);
-	char text[80];
+	char text[BRS_RECOVERY_LEN + 1];
 	int rc = brs_key_to_recovery(key, text, sizeof text);
 	if (rc < 0)
 		return fail("recovery key", rc);
@@ -169,13 +171,57 @@ static int cmd_init(void) {
 	brs_lib_t *lib;
 	const struct brs_lib_cfg_t cfg = {.path = lib_path, .key = key};
 	rc							   = brs_lib_open(&cfg, &lib);
-	memset(key, 0, sizeof key);
 	if (rc < 0)
 		return fail("open", rc);
 	brs_lib_close(lib);
-	printf("%s\n", text);
-	fprintf(stderr, "beresta: library %s, key in %s; keep the recovery key above safe\n", lib_path, key_path());
+	if (print)
+		printf("%s\n", text);
+	memset(text, 0, sizeof text);
+	fprintf(stderr, "beresta: library %s, key in %s%s\n", lib_path, key_path(), print ? "; keep the recovery key above safe" : "");
 	return 0;
+}
+
+static int cmd_init(void) {
+	uint8_t key[BRS_KEY_LEN];
+	brs_key_generate(key);
+	const int ret = make_library(key, true);
+	memset(key, 0, sizeof key);
+	return ret;
+}
+
+// another device of a library: from its pairing text (the QR code) or its recovery key
+static int cmd_join(const char *text) {
+	uint8_t key[BRS_KEY_LEN];
+	char uri[4096];
+	int rc = brs_pairing_decode(text, key, uri, sizeof uri);
+	if (rc == BRS_ERR_INVALID && strncasecmp(text, "beresta:", 8)) {
+		uri[0] = 0;
+		rc	   = brs_key_from_recovery(text, key);
+	}
+	if (rc < 0)
+		return fail("join", rc);
+	const int ret = make_library(key, false);
+	memset(key, 0, sizeof key);
+	// the storage to sync with, for the caller
+	if (!ret && *uri)
+		printf("%s\n", uri);
+	return ret;
+}
+
+// the pairing text of this library (for a QR code), with the storage to sync with
+static int cmd_pair(const char *uri) {
+	uint8_t key[BRS_KEY_LEN];
+	int rc = read_key(key);
+	if (rc < 0)
+		return fail("key", rc);
+	const size_t cap = 67 + 3 * (uri ? strlen(uri) : 0);
+	char *text		 = malloc(cap);
+	rc				 = text ? brs_pairing_encode(key, uri, text, cap) : BRS_ERR_NOMEM;
+	memset(key, 0, sizeof key);
+	if (rc >= 0)
+		printf("%s\n", text);
+	free(text);
+	return rc < 0 ? fail("pair", rc) : 0;
 }
 
 static int cmd_key(void) {
@@ -651,6 +697,15 @@ int main(int argc, char **argv) {
 		return cmd_init();
 	if (!strcmp(cmd, "key"))
 		return cmd_key();
+	if (!strcmp(cmd, "pair"))
+		return cmd_pair(argc > 1 ? argv[1] : NULL);
+	if (!strcmp(cmd, "join")) {
+		if (argc < 2) {
+			fputs(USAGE, stderr);
+			return 2;
+		}
+		return cmd_join(argv[1]);
+	}
 
 	brs_lib_t *lib;
 	int rc = open_lib(&lib);
