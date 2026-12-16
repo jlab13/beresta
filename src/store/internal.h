@@ -159,6 +159,8 @@ int store_title_key(const char *title, size_t len, brs_buf_t *out);
 
 // the CRDT of a note: its stored state and the text ops after it
 int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int64_t *upto);
+// merge a snapshot's state of a note into its base (text.c)
+int store_text_base_add(brs_store_t *s, const brs_id_t *note, const brs_text_t *t);
 int store_text_save(brs_store_t *s, const brs_id_t *note, const brs_text_t *t, int64_t upto);
 // the text of a note in this transaction (loaded once)
 int store_txn_text(brs_store_t *s, const brs_id_t *note, struct store_text_t **out);

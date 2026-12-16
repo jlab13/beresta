@@ -287,6 +287,9 @@ static int import_note(struct import_t *im) {
 	rc = store_txn_text(s, &id, &x);
 	if (rc >= 0)
 		rc = brs_text_merge(x->t, remote, NULL, NULL);
+	// the ops it covers will not come: it stays as the base a rebuild starts from
+	if (rc >= 0)
+		rc = store_text_base_add(s, &id, remote);
 	brs_text_free(remote);
 	BRS_TRY(rc);
 	x->changed = true;

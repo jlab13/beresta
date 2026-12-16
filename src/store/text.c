@@ -14,7 +14,48 @@
  * in the order they were applied here (a causal order). So the state may be written lazily
  * (an open document saves it every few hundred ops), and a state that is missing is rebuilt
  * from all the ops. ops.n is AUTOINCREMENT: numbers are never reused, so upto stays exact.
+ *
+ * Ops covered by a snapshot never come here: what a snapshot brought is kept as the note's
+ * base (note_base, the merge of every snapshot state imported), and a rebuild starts from it.
+ * The truth is base + ops.
  * ========================================================= */
+
+// the base of a note (an empty text if no snapshot brought one)
+static int base_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out) {
+	*out = NULL;
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT state FROM note_base WHERE note = ?", &st));
+	store_bind_id(st, 1, note);
+	int rc = sqlite3_step(st);
+	if (rc == SQLITE_ROW)
+		rc = brs_text_decode(out, sqlite3_column_blob(st, 0), (size_t)sqlite3_column_bytes(st, 0));
+	else if (rc == SQLITE_DONE)
+		rc = (*out = brs_text_new()) ? BRS_OK : BRS_ERR_NOMEM;
+	else
+		rc = store_dberr(s, rc);
+	sqlite3_reset(st);
+	return rc;
+}
+
+int store_text_base_add(brs_store_t *s, const brs_id_t *note, const brs_text_t *t) {
+	brs_text_t *base;
+	BRS_TRY(base_load(s, note, &base));
+	brs_buf_t state = BRS_BUF_INIT;
+	int rc			= brs_text_merge(base, t, NULL, NULL);
+	if (rc >= 0)
+		rc = brs_text_encode(base, &state);
+	brs_text_free(base);
+	sqlite3_stmt *st;
+	if (rc >= 0)
+		rc = store_sql(s, "INSERT OR REPLACE INTO note_base (note, state) VALUES (?, ?)", &st);
+	if (rc >= 0) {
+		store_bind_id(st, 1, note);
+		sqlite3_bind_blob(st, 2, state.data ? (const void *)state.data : "", (int)state.len, SQLITE_STATIC);
+		rc = store_exec_step(s, st);
+	}
+	brs_buf_free(&state);
+	return rc;
+}
 
 static int replay(brs_store_t *s, const brs_id_t *note, brs_text_t *t, int64_t *upto) {
 	sqlite3_stmt *st;
@@ -52,7 +93,7 @@ int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int6
 		if (rc >= 0)
 			*upto = sqlite3_column_int64(st, 1);
 		else if (rc == BRS_ERR_VERSION || rc == BRS_ERR_CORRUPT) {
-			// a state this build cannot read: rebuild it from the ops
+			// a state this build cannot read: rebuild it from the base and the ops
 			t  = NULL;
 			rc = BRS_OK;
 		}
@@ -60,8 +101,8 @@ int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int6
 		rc = rc == SQLITE_DONE ? BRS_OK : store_dberr(s, rc);
 	sqlite3_reset(st);
 	BRS_TRY(rc);
-	if (!t && !(t = brs_text_new()))
-		return BRS_ERR_NOMEM;
+	if (!t)
+		BRS_TRY(base_load(s, note, &t));
 	if ((rc = replay(s, note, t, upto)) < 0) {
 		brs_text_free(t);
 		return rc;
@@ -356,6 +397,9 @@ int store_note_hide(brs_store_t *s, const brs_id_t *note) {
 int store_note_erase(brs_store_t *s, const brs_id_t *note) {
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "DELETE FROM note_text WHERE note = ?", &st));
+	store_bind_id(st, 1, note);
+	BRS_TRY(store_exec_step(s, st));
+	BRS_TRY(store_sql(s, "DELETE FROM note_base WHERE note = ?", &st));
 	store_bind_id(st, 1, note);
 	BRS_TRY(store_exec_step(s, st));
 	// the text ops of other devices are not needed any more (the own ones stay: they are the

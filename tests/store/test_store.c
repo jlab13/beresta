@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "store/op.h"
 #include "store/store.h"
 #include "test.h"
 #include "util/utf8.h"
@@ -1761,7 +1762,7 @@ TEST(migrate_from_1) {
 						 "UPDATE notes SET updated = changed; ALTER TABLE notes DROP COLUMN changed; "
 						 "ALTER TABLE notes DROP COLUMN title_key; ALTER TABLE notes DROP COLUMN purge_base; "
 						 "ALTER TABLE notes DROP COLUMN erased; ALTER TABLE notes DROP COLUMN purge_seen_ms; "
-						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; PRAGMA user_version = 1",
+						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; DROP TABLE note_base; PRAGMA user_version = 1",
 						 NULL, NULL, NULL),
 			SQLITE_OK);
 	char path[300];
@@ -2177,6 +2178,80 @@ TEST(far_clock) {
 		peer_close(&peers[k]);
 }
 
+TEST(rebuild_after_snapshot) {
+	// b joins from a's snapshot, then edits: a state it cannot read is rebuilt from the
+	// snapshot's text and the ops after it
+	struct peer_t a, b;
+	CHECK_OK(peer_open(&a, NULL));
+	CHECK_OK(peer_open(&b, "lib.db"));
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "з знімка", strlen("з знімка"), &n));
+	CHECK_OK(edit_doc(a.s, &n, 0, 0, "текст "));
+	brs_buf_t snap	= BRS_BUF_INIT;
+	brs_vv_t covers = BRS_VV_INIT;
+	CHECK_OK(brs_store_snapshot_export(a.s, &snap, &covers));
+	CHECK_OK(brs_store_snapshot_import(b.s, snap.data, snap.len, &covers));
+	CHECK_OK(edit_doc(b.s, &n, 0, 0, "ще "));
+	brs_store_close(b.s);
+	char db[300];
+	snprintf(db, sizeof db, "%s/lib.db", b.dir);
+	sqlite3 *raw;
+	CHECK_EQ_INT(sqlite3_open(db, &raw), SQLITE_OK);
+	CHECK_EQ_INT(sqlite3_exec(raw, "UPDATE note_text SET state = x'ff00'", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(raw);
+	CHECK_OK(reopen_at(&b, db));
+	char t[64];
+	CHECK_OK(text_of(b.s, &n, t, sizeof t));
+	CHECK_EQ_STR(t, "ще текст з знімка");
+	brs_buf_free(&snap);
+	brs_vv_free(&covers);
+	peer_close(&a);
+	peer_close(&b);
+}
+
+static int blob_name(void *arg, const struct brs_blob_info_t *b) {
+	snprintf(arg, 32, "%s", b->name);
+	return 0;
+}
+
+TEST(blob_tie_unsigned) {
+	// one file described by two devices with the same stamp: the smaller device (unsigned) wins
+	// on every replica, in either order; one device has the top bit set
+	const brs_id_t blob = {
+			{9, 9, 9}
+	 };
+	const uint64_t devs[2]	   = {0x8000000000000001ull, 0x0000000000000002ull};
+	const char *const names[2] = {"high.png", "low.png"};
+	brs_buf_t enc[2]		   = {BRS_BUF_INIT, BRS_BUF_INIT};
+	struct brs_op_t ops[2];
+	for (int i = 0; i < 2; i++) {
+		const struct brs_opdata_t d = {
+				.kind	  = BRS_OP_BLOB_ADD,
+				.hlc	  = (T0 - 1000) << 16,
+				.id		  = blob,
+				.str	  = "image/png",
+				.str_len  = 9,
+				.size	  = 3,
+				.name	  = names[i],
+				.name_len = strlen(names[i]),
+		};
+		CHECK_OK(brs_op_encode(&d, &enc[i]));
+		ops[i] = (struct brs_op_t){.device = devs[i], .seq = 1, .span = 1, .data = enc[i].data, .len = enc[i].len};
+	}
+	for (int order = 0; order < 2; order++) {
+		struct peer_t a;
+		CHECK_OK(peer_open(&a, NULL));
+		CHECK_OK(brs_store_apply(a.s, &ops[order], 1));
+		CHECK_OK(brs_store_apply(a.s, &ops[1 - order], 1));
+		char name[32];
+		CHECK_OK(brs_store_blob_get(a.s, &blob, blob_name, name));
+		CHECK_EQ_STR(name, "low.png");
+		peer_close(&a);
+	}
+	brs_buf_free(&enc[0]);
+	brs_buf_free(&enc[1]);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -2209,5 +2284,7 @@ int main(void) {
 	RUN(restored_backup);
 	RUN(search_index_rebuilt);
 	RUN(far_clock);
+	RUN(rebuild_after_snapshot);
+	RUN(blob_tie_unsigned);
 	return test_summary();
 }

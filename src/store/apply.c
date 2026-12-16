@@ -315,11 +315,26 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 		const brs_id_t *thumb, uint32_t width, uint32_t height, brs_hlc_t hlc, uint64_t dev) {
 	sqlite3_stmt *st;
 	// a blob is immutable, but the same file added on two devices comes with two descriptions:
-	// the first (hlc, device) is kept, on every device alike
+	// the first (hlc, device) is kept, on every device alike. Compared here, not in SQL: SQLite
+	// integers are signed, stamps and devices are not
+	BRS_TRY(store_sql(s, "SELECT hlc, dev FROM blobs WHERE id = ?", &st));
+	store_bind_id(st, 1, id);
+	int rc = sqlite3_step(st);
+	bool take;
+	if (rc == SQLITE_ROW) {
+		const brs_hlc_t cur_hlc = store_col_u64(st, 0);
+		const uint64_t cur_dev	= store_col_u64(st, 1);
+		take					= cur_hlc == 0 || (hlc && (hlc < cur_hlc || (hlc == cur_hlc && dev < cur_dev)));
+	} else
+		take = rc == SQLITE_DONE;
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+		return store_dberr(s, rc);
+	if (!take)
+		return store_event(s, BRS_OBJ_BLOB, id);
 	BRS_TRY(store_sql(s,
 			"INSERT INTO blobs (id, size, mime, name, thumb, width, height, hlc, dev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
-			"ON CONFLICT (id) DO UPDATE SET size = ?2, mime = ?3, name = ?4, thumb = ?5, width = ?6, height = ?7, hlc = ?8, dev = ?9 "
-			"WHERE blobs.hlc = 0 OR (?8 > 0 AND (?8 < blobs.hlc OR (?8 = blobs.hlc AND ?9 < blobs.dev)))",
+			"ON CONFLICT (id) DO UPDATE SET size = ?2, mime = ?3, name = ?4, thumb = ?5, width = ?6, height = ?7, hlc = ?8, dev = ?9",
 			&st));
 	store_bind_id(st, 1, id);
 	store_bind_u64(st, 2, size);
@@ -331,13 +346,13 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 	store_bind_u64(st, 8, hlc);
 	store_bind_u64(st, 9, dev);
 	BRS_TRY(store_exec_step(s, st));
-	if (hlc && sqlite3_changes(s->db) > 0) {
+	if (hlc) {
 		// the notes that link it may show it now (brs_note_info_t.first_image)
 		BRS_TRY(store_sql(s, "SELECT note FROM note_blobs WHERE blob = ?", &st));
 		store_bind_id(st, 1, id);
 		brs_id_t *notes = NULL;
 		size_t n		= 0;
-		int rc			= store_collect_ids(s, st, &notes, &n);
+		rc				= store_collect_ids(s, st, &notes, &n);
 		for (size_t i = 0; rc >= 0 && i < n; i++)
 			rc = store_event(s, BRS_OBJ_NOTE, &notes[i]);
 		free(notes);

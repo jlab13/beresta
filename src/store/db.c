@@ -78,6 +78,7 @@ static const char *const migrations[] = {
 		"ALTER TABLE notes ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN purge_seen_ms INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN trash_seen_ms INTEGER NOT NULL DEFAULT 0;"
+		"CREATE TABLE note_base (note BLOB PRIMARY KEY, state BLOB NOT NULL);"
 		"UPDATE notes SET changed = updated, title_key = brs_title_key(title), trash_seen_ms = trash_ms;"
 		"UPDATE notes SET purge_base = purged_hlc, erased = 1 WHERE purged != 0;"
 		"UPDATE notes SET updated = (SELECT max(hlc) FROM ops WHERE obj = notes.id AND kind IN (1, 2)) "
