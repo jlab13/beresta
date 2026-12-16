@@ -376,6 +376,14 @@ static int host_uploaded(void *ctx, const brs_id_t *id) { return store_blob_uplo
 
 static int host_downloaded(void *ctx, const brs_id_t *id, const char *path) { return store_blob_downloaded(ctx, id, path); }
 
+static int size_of(void *arg, const struct brs_blob_info_t *b) {
+	*(uint64_t *)arg = b->size;
+	return BRS_OK;
+}
+
+// the plaintext size from the blob's metadata: it bounds the download
+static int host_blob_size(void *ctx, const brs_id_t *id, uint64_t *size) { return brs_store_blob_get(ctx, id, size_of, size); }
+
 static int host_temp_path(void *ctx, brs_buf_t *path) { return store_temp_path(ctx, path); }
 
 static int host_state_load(void *ctx, brs_buf_t *out) {
@@ -412,6 +420,7 @@ void brs_store_host(brs_store_t *s, struct brs_sync_host_t *out) {
 			.blob_uploaded	 = host_uploaded,
 			.blobs_wanted	 = host_wanted,
 			.blob_downloaded = host_downloaded,
+			.blob_size		 = host_blob_size,
 			.temp_path		 = host_temp_path,
 			.state_load		 = host_state_load,
 			.state_save		 = host_state_save,

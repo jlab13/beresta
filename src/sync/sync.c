@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "blob/blob.h"
 #include "sync/obj.h"
 #include "sync/sync.h"
 #include "util/hlc.h"
@@ -33,7 +34,15 @@
 #define QUEUE_SEGS 256
 // 412 answers to own create-only PUTs taken in one round
 #define MAX_CONFLICTS 4
-#define STATE_VERSION 1
+// own object numbers in a listing beyond the next own number by this much were not written here
+#define NUM_WINDOW ((uint64_t)1 << 24)
+// requests in one round: far more than any real round, so a bug ends it rather than spins
+#define MAX_ROUND_REQUESTS ((uint32_t)1 << 20)
+// rounds in a row that must find the own manifest missing before it is written again
+#define OWN_MISSING_ROUNDS 3
+// 2: the highest manifest generation of every device. A state of another version is a lost one
+// (the storage has the truth)
+#define STATE_VERSION 2
 
 #define KEYCHECK_PATH "v1/keycheck"
 #define DEVICES_PATH "v1/d/"
@@ -80,8 +89,10 @@ enum { ST_ISSUED = 10, ST_WAIT, ST_DONE };
 enum push_step_t { PS_SEGS, PS_MANIFEST, PS_MANIFEST_WAIT, PS_NOTIFY, PS_DONE };
 enum compact_step_t { CS_MERGE, CS_SNAP, CS_MANIFEST, CS_MANIFEST_WAIT, CS_ORPHANS, CS_DELETE, CS_DONE };
 
-// one request handed out, with everything its brs_req_t points to
+// one request handed out, with everything its brs_req_t points to: alive until it is
+// completed, also after its round ended (the platform may still be performing it)
 struct slot_t {
+	struct slot_t *next_late; // in brs_sync_t.late, once its round ended
 	bool used;
 	uint32_t id;
 	enum rq_t type;
@@ -98,6 +109,9 @@ struct slot_t {
 // another device, by its directory
 struct peer_t {
 	char tag[BRS_SYNC_TAG_LEN + 1];
+	// the highest manifest generation read: an older one is refused even when the manifest or
+	// the directory went away in between (a storage replaying old objects)
+	uint64_t gen;
 	bool have; // m holds its manifest
 	bool has_etag;
 	brs_buf_t etag;
@@ -159,6 +173,7 @@ struct brs_sync_t {
 	bool manifest_dirty; // own differs from the own manifest confirmed on the storage
 	bool unannounced;	 // new segments not yet announced with a NOTIFY
 	struct brs_sync_manifest_t own;
+	brs_buf_t own_etag;	   // of the own manifest on the storage, "" if unknown
 	uint64_t uploaded;	   // the last own seq in a confirmed segment
 	uint64_t next_seg;	   // number of the next own segment
 	uint64_t next_snap;	   // and snapshot
@@ -183,8 +198,9 @@ struct brs_sync_t {
 	int step;
 	int err;
 	uint64_t now;
-	struct slot_t *slots;
+	struct slot_t **slots; // max_inflight, NULL until needed
 	unsigned inflight;
+	struct slot_t *late; // out when their round ended: freed when completed
 	uint32_t next_id;
 	struct brs_sync_stats_t stats;
 	brs_vv_t applied; // the host's, refreshed after every change
@@ -195,7 +211,13 @@ struct brs_sync_t {
 	bool own_objects; // own segments or snapshots exist
 	bool own_found;	  // and the own manifest
 	bool own_absent;  // a round already found objects without a manifest
+	// the own manifest on the storage was read (or written) this round: only then may it be
+	// written, else a state behind it (a restored backup) would overwrite a newer one
+	bool own_checked;
+	unsigned own_missing; // rounds in a row whose read of it was a 404
 	// pull
+	bool own_bad;	   // an own segment was malformed: no catching up this round
+	bool own_snap_bad; // the own snapshot was tried this round
 	struct skipseg_t *skipsegs;
 	size_t n_skipsegs, cap_skipsegs;
 	uint64_t seg_bytes; // of the segment GETs out
@@ -207,7 +229,8 @@ struct brs_sync_t {
 	unsigned blob_busy;
 	int blob_err;
 	bool seg_put;
-	int reread; // own manifest after a 412: 0 no, 1 to send, 2 out
+	int reread;			 // after a 412, to read again: 1 the own manifest (then 2), 2 s/
+	unsigned reread_out; // of those requests
 	// compact
 	struct merge_t *merges;
 	size_t n_merges, merge_next;
@@ -226,6 +249,9 @@ struct brs_sync_t {
  * ========================================================= */
 
 static bool is_2xx(int status) { return status >= 200 && status < 300; }
+
+// the bound of a GET of an object whose size a manifest gives
+static uint64_t object_bound(uint64_t size) { return size && size < BRS_OBJ_MAX_LEN ? size : BRS_OBJ_MAX_LEN; }
 
 // a status the request does not expect: the round ends
 static int unexpected(const struct brs_resp_t *resp) {
@@ -268,7 +294,7 @@ static bool is_tag(const char *name, size_t len) {
 	return true;
 }
 
-// a decimal object number: no sign, no leading zero, no overflow
+// a decimal object number: no sign, no leading zero, at most BRS_OBJ_MAX_NUM
 static bool parse_n(const char *name, uint64_t *n) {
 	if (!name || name[0] < '1' || name[0] > '9')
 		return false;
@@ -276,10 +302,9 @@ static bool parse_n(const char *name, uint64_t *n) {
 	for (const char *p = name; *p; p++) {
 		if (*p < '0' || *p > '9')
 			return false;
-		const unsigned d = (unsigned)(*p - '0');
-		if (v > (UINT64_MAX - d) / 10)
+		v = v * 10 + (unsigned)(*p - '0');
+		if (v > BRS_OBJ_MAX_NUM)
 			return false;
-		v = v * 10 + d;
 	}
 	*n = v;
 	return true;
@@ -287,6 +312,10 @@ static bool parse_n(const char *name, uint64_t *n) {
 
 // v1/d/<tag>/manifest (kind 'm'), v1/d/<tag>/s/<n>, v1/d/<tag>/p/<n>
 static int dev_path(brs_buf_t *p, const char *tag, uint8_t kind, uint64_t n) {
+	// (2^53 own objects: never in practice; planted names cannot push the numbers there, see
+	// done_own_list)
+	if (kind != 'm' && (n == 0 || n > BRS_OBJ_MAX_NUM))
+		return BRS_ERR_RANGE;
 	brs_buf_reset(p);
 	if (kind == 'm')
 		BRS_TRY(brs_buf_printf(p, DEVICES_PATH "%s/manifest", tag));
@@ -298,6 +327,13 @@ static int dev_path(brs_buf_t *p, const char *tag, uint8_t kind, uint64_t n) {
 static int set_path(brs_buf_t *p, const char *path) {
 	brs_buf_reset(p);
 	BRS_TRY(brs_buf_append(p, path, strlen(path)));
+	return brs_buf_cstr(p);
+}
+
+// a NUL-terminated copy of len bytes
+static int set_bytes(brs_buf_t *p, const void *data, size_t len) {
+	brs_buf_reset(p);
+	BRS_TRY(brs_buf_append(p, data, len));
 	return brs_buf_cstr(p);
 }
 
@@ -397,8 +433,8 @@ static void peer_bad(brs_sync_t *s, struct peer_t *p) {
  * persistent state of the engine (opaque to the host)
  *
  * u8 version, u64le device, varint flags, varint uploaded, next_seg, next_snap, snap_from,
- * manifest_ms, bytes own manifest, refs garbage, refs deletes, varint peers, per peer: bytes
- * tag, u8 has_etag, bytes etag, u8 have, bytes manifest if have
+ * manifest_ms, bytes own manifest, bytes its ETag, refs garbage, refs deletes, varint peers, per peer: bytes
+ * tag, varint gen, u8 has_etag, bytes etag, u8 have, bytes manifest if have
  * ========================================================= */
 
 enum { SF_OWN_KNOWN = 1, SF_ORPHANS = 2, SF_MANIFEST_DIRTY = 4, SF_UNANNOUNCED = 8 };
@@ -445,6 +481,8 @@ static int state_encode(const brs_sync_t *s, brs_buf_t *out) {
 	if (rc == BRS_OK)
 		rc = manifest_bytes(&s->own, &tmp, out);
 	if (rc == BRS_OK)
+		rc = brs_buf_put_bytes(out, s->own_etag.data, s->own_etag.len);
+	if (rc == BRS_OK)
 		rc = refs_encode(&s->garbage, out);
 	if (rc == BRS_OK)
 		rc = refs_encode(&s->deletes, out);
@@ -453,6 +491,8 @@ static int state_encode(const brs_sync_t *s, brs_buf_t *out) {
 	for (size_t i = 0; rc == BRS_OK && i < s->n_peers; i++) {
 		const struct peer_t *p = &s->peers[i];
 		rc					   = brs_buf_put_bytes(out, p->tag, BRS_SYNC_TAG_LEN);
+		if (rc == BRS_OK)
+			rc = brs_buf_put_varint(out, p->gen);
 		if (rc == BRS_OK)
 			rc = brs_buf_put_u8(out, p->has_etag);
 		if (rc == BRS_OK)
@@ -479,7 +519,8 @@ static int state_decode(brs_sync_t *s, const uint8_t *data, size_t len) {
 	s->manifest_ms		  = brs_get_varint(&r);
 	size_t mlen;
 	const uint8_t *m = brs_get_bytes(&r, &mlen);
-	if (!brs_reader_ok(&r) || version != STATE_VERSION || device != s->device || s->next_seg == 0 || s->next_snap == 0)
+	if (!brs_reader_ok(&r) || version != STATE_VERSION || device != s->device || s->next_seg == 0 || s->next_snap == 0 ||
+			s->next_seg > BRS_OBJ_MAX_NUM + 1 || s->next_snap > BRS_OBJ_MAX_NUM + 1)
 		return BRS_ERR_CORRUPT;
 	s->own_known	  = flags & SF_OWN_KNOWN;
 	s->orphans		  = flags & SF_ORPHANS;
@@ -488,6 +529,11 @@ static int state_decode(brs_sync_t *s, const uint8_t *data, size_t len) {
 	BRS_TRY(brs_sync_manifest_decode(&s->own, m, mlen));
 	if (s->own.device != s->device)
 		return BRS_ERR_CORRUPT;
+	size_t own_elen;
+	const uint8_t *own_etag = brs_get_bytes(&r, &own_elen);
+	if (!brs_reader_ok(&r))
+		return BRS_ERR_CORRUPT;
+	BRS_TRY(set_bytes(&s->own_etag, own_etag, own_elen));
 	BRS_TRY(refs_decode(&s->garbage, &r));
 	BRS_TRY(refs_decode(&s->deletes, &r));
 	const uint64_t n = brs_get_varint(&r);
@@ -496,6 +542,7 @@ static int state_decode(brs_sync_t *s, const uint8_t *data, size_t len) {
 	for (uint64_t i = 0; i < n; i++) {
 		size_t tlen, elen;
 		const uint8_t *tag	   = brs_get_bytes(&r, &tlen);
+		const uint64_t gen	   = brs_get_varint(&r);
 		const uint8_t has_etag = brs_get_u8(&r);
 		const uint8_t *etag	   = brs_get_bytes(&r, &elen);
 		const uint8_t have	   = brs_get_u8(&r);
@@ -506,6 +553,7 @@ static int state_decode(brs_sync_t *s, const uint8_t *data, size_t len) {
 		size_t at;
 		BRS_TRY(peer_add(s, t, &at));
 		struct peer_t *p = &s->peers[at];
+		p->gen			 = gen;
 		p->has_etag		 = has_etag;
 		BRS_TRY(brs_buf_append(&p->etag, etag, elen));
 		BRS_TRY(brs_buf_cstr(&p->etag));
@@ -515,6 +563,7 @@ static int state_decode(brs_sync_t *s, const uint8_t *data, size_t len) {
 				return BRS_ERR_CORRUPT;
 			BRS_TRY(brs_sync_manifest_decode(&p->m, m, mlen));
 			p->have = true;
+			p->gen	= MAX(p->gen, p->m.gen);
 		}
 	}
 	return brs_reader_finish(&r);
@@ -526,6 +575,7 @@ static void persistent_reset(brs_sync_t *s) {
 	s->n_peers = 0;
 	brs_sync_manifest_free(&s->own);
 	s->own.device = s->device;
+	brs_buf_reset(&s->own_etag);
 	refs_free(&s->garbage);
 	refs_free(&s->deletes);
 	s->own_known	  = false;
@@ -652,7 +702,11 @@ static int apply_ready(brs_sync_t *s) {
 			}
 			if (rc == BRS_ERR_CORRUPT || rc == BRS_ERR_VERSION) {
 				struct peer_t *p = peer_of_device(s, g->device);
-				if (p && !p->skip)
+				if (g->device == s->device) {
+					// no more catching up this round (it would fetch the same again)
+					s->stats.skipped += !s->own_bad;
+					s->own_bad = true;
+				} else if (p && !p->skip)
 					peer_bad(s, p);
 				else if (!p)
 					s->stats.skipped++;
@@ -802,13 +856,28 @@ static int adopt_own(brs_sync_t *s, const struct brs_sync_manifest_t *m) {
 }
 
 static int done_own_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *resp) {
-	if (s->phase == PH_PUSH)
-		s->reread = 0;
-	if (resp->status == 404)
+	if (s->phase == PH_PUSH && s->reread_out)
+		s->reread_out--;
+	if (resp->status == 404) {
+		// gone, though this state wrote or read it: a read too early, or a storage that lost
+		// it; believed after a few rounds (a storage emptied whole is seen in the listing)
+		if (s->phase == PH_OWN && s->own_known && s->own.gen)
+			s->own_checked = ++s->own_missing >= OWN_MISSING_ROUNDS;
+		else
+			s->own_checked = true;
+		return BRS_OK;
+	}
+	if (resp->status == 304 || resp->status == 200) {
+		s->own_checked = true;
+		s->own_missing = 0;
+	}
+	if (resp->status == 304)
 		return BRS_OK;
 	if (resp->status != 200)
 		return unexpected(resp);
 	s->own_found = true;
+	BRS_TRY(set_path(&s->own_etag, resp->etag ? resp->etag : ""));
+	s->dirty = true;
 	struct brs_sync_manifest_t m;
 	brs_sync_manifest_init(&m);
 	brs_buf_t pt = BRS_BUF_INIT;
@@ -863,8 +932,10 @@ static int done_manifest_put(brs_sync_t *s, struct slot_t *sl, const struct brs_
 	if (!is_2xx(resp->status))
 		return unexpected(resp);
 	s->stats.bytes_up += sl->body.len;
-	s->manifest_dirty  = false;
-	s->manifest_ms	   = s->own.time;
+	s->manifest_dirty = false;
+	s->manifest_ms	  = s->own.time;
+	s->own_checked	  = true;
+	BRS_TRY(set_path(&s->own_etag, resp->etag ? resp->etag : ""));
 	const size_t moved = MIN((size_t)sl->count, s->garbage.n);
 	for (size_t i = 0; i < moved; i++)
 		BRS_TRY(refs_add(&s->deletes, s->garbage.e[i].kind, s->garbage.e[i].n));
@@ -889,7 +960,9 @@ static bool manifest_due(const brs_sync_t *s) {
 static void storage_reset(brs_sync_t *s) {
 	brs_sync_manifest_remove(&s->own, 0, s->own.n_segs);
 	brs_vv_free(&s->own.snap.covers);
-	s->own.snap		  = (struct brs_sync_snap_t){0};
+	s->own.snap = (struct brs_sync_snap_t){0};
+	brs_buf_reset(&s->own_etag);
+	s->own_checked	  = true;
 	s->uploaded		  = 0;
 	s->manifest_ms	  = 0;
 	s->manifest_dirty = true;
@@ -976,12 +1049,18 @@ static int done_keycheck_put(brs_sync_t *s, const struct brs_resp_t *resp) {
  * ========================================================= */
 
 static int issue_own(brs_sync_t *s, struct slot_t *sl) {
-	if (s->own_next < 3) {
+	// with a known state only the manifest: is the storage ahead of this state (a database
+	// restored from a backup, or one that lost its last commits)?
+	if (s->own_next < (s->own_known ? 1 : 3)) {
 		const int which = s->own_next++;
 		if (which == 0) {
 			BRS_TRY(dev_path(&sl->path, s->tag, 'm', 0));
 			sl->type	 = RQ_OWN_GET;
 			sl->req.kind = BRS_REQ_GET;
+			if (s->own_known && s->own_etag.len) {
+				BRS_TRY(set_path(&sl->aux, (const char *)s->own_etag.data));
+				sl->req.if_none_match = (const char *)sl->aux.data;
+			}
 		} else {
 			sl->kind = which == 1 ? 's' : 'p';
 			brs_buf_reset(&sl->path);
@@ -994,6 +1073,8 @@ static int issue_own(brs_sync_t *s, struct slot_t *sl) {
 	}
 	if (s->inflight)
 		return ST_WAIT;
+	if (s->own_known)
+		return ST_DONE;
 	// own objects but no manifest: rather a read that came too early than a manifest never
 	// written; this round leaves the own objects alone, the next one believes it
 	if (s->own_objects && !s->own_found && !s->own_absent) {
@@ -1013,22 +1094,27 @@ static int issue_own(brs_sync_t *s, struct slot_t *sl) {
 }
 
 static int done_own_list(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *resp) {
+	if (s->phase == PH_PUSH && s->reread_out)
+		s->reread_out--;
 	if (resp->status == 404)
 		return BRS_OK;
 	if (resp->status != 200)
 		return unexpected(resp);
+	uint64_t *next = sl->kind == 's' ? &s->next_seg : &s->next_snap;
 	for (size_t i = 0; i < resp->n_entries; i++) {
 		uint64_t n;
 		if (!parse_n(resp->entries[i].name, &n))
 			continue;
-		// numbers in use, listed or not, are never taken again
-		if (sl->kind == 's')
-			s->next_seg = MAX(s->next_seg, n + 1);
-		else
-			s->next_snap = MAX(s->next_snap, n + 1);
-		s->dirty = true;
-		if (s->phase == PH_OWN) {
-			s->own_objects = true;
+		// numbers in use, listed or not, are never taken again. The own ones grow one by one
+		// from what this device knows (a lost state knows less, but never millions less): a
+		// number far past them was planted, and must not use the numbers up
+		const bool ours = n < *next + NUM_WINDOW;
+		if (ours && n >= *next) {
+			*next	 = n + 1;
+			s->dirty = true;
+		}
+		if (s->phase != PH_COMPACT) {
+			s->own_objects = s->own_objects || ours;
 			continue;
 		}
 		// compaction: delete what no manifest lists
@@ -1090,17 +1176,28 @@ static int done_list(brs_sync_t *s, const struct brs_resp_t *resp) {
 		}
 		s->peers[at].listed = true;
 	}
-	// devices whose directory is gone are forgotten
+	// devices whose directory is gone: nothing to fetch; those whose manifest was read stay
+	// known by their generation (bounded by the devices that had the key)
+	s->stats.devices = 0;
 	for (size_t i = 0; i < s->n_peers;) {
-		if (s->peers[i].listed) {
+		struct peer_t *p = &s->peers[i];
+		if (p->listed) {
+			s->stats.devices++;
 			i++;
 			continue;
 		}
-		peer_free(&s->peers[i]);
+		s->dirty = s->dirty || p->have || p->has_etag || !p->gen;
+		if (p->gen) {
+			brs_sync_manifest_free(&p->m);
+			p->have		= false;
+			p->has_etag = false;
+			brs_buf_reset(&p->etag);
+			i++;
+			continue;
+		}
+		peer_free(p);
 		s->peers[i] = s->peers[--s->n_peers];
-		s->dirty	= true;
 	}
-	s->stats.devices = (uint32_t)s->n_peers;
 	if (!own_listed && s->own_known && (s->manifest_ms || s->own.n_segs || s->own.snap.n))
 		storage_reset(s);
 	s->list_ok = true;
@@ -1160,9 +1257,11 @@ static int done_manifest_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
 		if (m.device == s->device || memcmp(tag, p->tag, BRS_SYNC_TAG_LEN) != 0)
 			rc = BRS_ERR_CORRUPT;
 	}
-	if (rc == BRS_OK && !(p->have && m.gen < p->m.gen)) {
-		// (an older generation is a stale read of an eventually consistent storage: kept out)
+	// an older generation is a stale read of an eventually consistent storage or a replay: kept
+	// out, also when the manifest went away in between
+	if (rc == BRS_OK && m.gen >= p->gen) {
 		brs_sync_manifest_free(&p->m);
+		p->gen	= m.gen;
 		p->m	= m;
 		p->have = true;
 		brs_sync_manifest_init(&m);
@@ -1187,6 +1286,26 @@ static int done_manifest_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
  * pull: snapshots, segments, apply
  * ========================================================= */
 
+// the host lacks own ops that are in own segments on the storage (its database lost its last
+// commits or came back from a backup): they are pulled like another device's, before anything
+// new goes up
+static bool own_behind(const brs_sync_t *s) { return s->own_known && brs_vv_get(&s->applied, s->device) < s->uploaded; }
+
+// the chains of segments to pull: peer i, or SELF for the own one
+#define SELF (SIZE_MAX - 1)
+
+static const struct brs_sync_manifest_t *chain_m(const brs_sync_t *s, size_t i) { return i == SELF ? &s->own : &s->peers[i].m; }
+
+static const char *chain_tag(const brs_sync_t *s, size_t i) { return i == SELF ? s->tag : s->peers[i].tag; }
+
+// its segments may be fetched now
+static bool chain_open(const brs_sync_t *s, size_t i) {
+	if (i == SELF)
+		return own_behind(s) && !s->own_bad;
+	const struct peer_t *p = &s->peers[i];
+	return p->have && !p->skip && !p->busy && !p->want;
+}
+
 // a snapshot to import before the segments: when segments the host needs are gone, or
 // fetching them would cost more than the snapshot, or (stuck) nothing fetched can be applied
 // and nothing more can be fetched. The one that covers most wins
@@ -1194,58 +1313,66 @@ static bool pick_bootstrap(brs_sync_t *s, bool stuck, size_t *out) {
 	if (!s->host.snapshot_import)
 		return false;
 	uint64_t need = 0;
-	for (size_t i = 0; i < s->n_peers; i++) {
-		const struct peer_t *p = &s->peers[i];
-		if (!p->have || p->skip || p->busy || p->want)
+	for (size_t k = 0; k <= s->n_peers; k++) {
+		const size_t i = k < s->n_peers ? k : SELF;
+		if (!chain_open(s, i))
 			continue;
-		const uint64_t c = covered_upto(s, p->m.device);
-		for (size_t j = 0; j < p->m.n_segs; j++)
-			if (p->m.segs[j].last > c)
-				need += p->m.segs[j].size;
+		const struct brs_sync_manifest_t *m = chain_m(s, i);
+		const uint64_t c					= covered_upto(s, m->device);
+		for (size_t j = 0; j < m->n_segs; j++)
+			if (m->segs[j].last > c)
+				need += m->segs[j].size;
 	}
-	size_t best		  = SIZE_MAX;
+	bool found		  = false;
 	uint64_t best_sum = 0;
-	for (size_t i = 0; i < s->n_peers; i++) {
-		const struct peer_t *cand = &s->peers[i];
-		const brs_vv_t *covers	  = &cand->m.snap.covers;
-		if (!cand->have || cand->skip || cand->busy || cand->want || cand->snap_bad || !cand->m.snap.n ||
-				brs_vv_covers(&s->applied, covers))
+	for (size_t k = 0; k <= s->n_peers; k++) {
+		const size_t i = k < s->n_peers ? k : SELF;
+		if (i == SELF ? !own_behind(s) || s->own_snap_bad : !chain_open(s, i) || s->peers[i].snap_bad)
 			continue;
-		bool useful = stuck || need > cand->m.snap.size;
-		for (size_t k = 0; !useful && k < covers->n; k++) {
-			const uint64_t d = covers->e[k].device;
-			if (d == s->device || covers->e[k].seq <= brs_vv_get(&s->applied, d))
+		const struct brs_sync_snap_t *snap = &chain_m(s, i)->snap;
+		const brs_vv_t *covers			   = &snap->covers;
+		if (!snap->n || brs_vv_covers(&s->applied, covers))
+			continue;
+		bool useful = stuck || need > snap->size;
+		for (size_t e = 0; !useful && e < covers->n; e++) {
+			const uint64_t d = covers->e[e].device;
+			if (covers->e[e].seq <= brs_vv_get(&s->applied, d))
 				continue;
-			const struct peer_t *p = peer_of_device(s, d);
-			if (!p) {
-				// a device whose ops only snapshots still have
-				useful = true;
-				continue;
+			size_t ci = SELF;
+			if (d != s->device) {
+				const struct peer_t *p = peer_of_device(s, d);
+				if (!p) {
+					// a device whose ops only snapshots still have
+					useful = true;
+					continue;
+				}
+				ci = (size_t)(p - s->peers);
 			}
-			if (p->skip || p->busy || p->want)
+			if (!chain_open(s, ci))
 				continue;
 			// its segments start past what the host has: they were collected
-			const uint64_t c = covered_upto(s, d);
-			for (size_t j = 0; j < p->m.n_segs; j++)
-				if (p->m.segs[j].last > c) {
-					useful = p->m.segs[j].first > c + 1 && covers->e[k].seq > c;
+			const struct brs_sync_manifest_t *m = chain_m(s, ci);
+			const uint64_t c					= covered_upto(s, d);
+			for (size_t j = 0; j < m->n_segs; j++)
+				if (m->segs[j].last > c) {
+					useful = m->segs[j].first > c + 1 && covers->e[e].seq > c;
 					break;
 				}
 		}
 		const uint64_t sum = vv_sum(covers);
-		if (useful && (best == SIZE_MAX || sum > best_sum)) {
-			best	 = i;
+		if (useful && (!found || sum > best_sum)) {
+			found	 = true;
+			*out	 = i;
 			best_sum = sum;
 		}
 	}
-	*out = best;
-	return best != SIZE_MAX;
+	return found;
 }
 
 static bool fetching(const brs_sync_t *s, uint64_t device, uint64_t n) {
 	for (unsigned i = 0; i < s->max_inflight; i++) {
-		const struct slot_t *sl = &s->slots[i];
-		if (sl->used && sl->type == RQ_SEGMENT_GET && sl->device == device && sl->n == n)
+		const struct slot_t *sl = s->slots[i];
+		if (sl && sl->used && sl->type == RQ_SEGMENT_GET && sl->device == device && sl->n == n)
 			return true;
 	}
 	return false;
@@ -1258,17 +1385,18 @@ static bool fetching(const brs_sync_t *s, uint64_t device, uint64_t n) {
 static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 	const bool room = s->queue_bytes + s->seg_bytes < QUEUE_BYTES / 2 && s->n_queue + s->seg_busy < QUEUE_SEGS / 2;
 	size_t best		= SIZE_MAX;
-	for (size_t i = 0; i < s->n_peers; i++) {
-		const struct peer_t *p = &s->peers[i];
-		if (!p->have || p->skip || p->busy || p->want)
+	for (size_t c_i = 0; c_i <= s->n_peers; c_i++) {
+		const size_t i = c_i < s->n_peers ? c_i : SELF;
+		if (!chain_open(s, i))
 			continue;
-		const uint64_t dev = p->m.device;
-		const uint64_t c   = covered_upto(s, dev);
+		const struct brs_sync_manifest_t *m = chain_m(s, i);
+		const uint64_t dev					= m->device;
+		const uint64_t c					= covered_upto(s, dev);
 		// a queued head counts as the first level
 		size_t level = c > brs_vv_get(&s->applied, dev);
 		bool first	 = true;
-		for (size_t j = 0; j < p->m.n_segs; j++) {
-			const struct brs_sync_seg_t *g = &p->m.segs[j];
+		for (size_t j = 0; j < m->n_segs; j++) {
+			const struct brs_sync_seg_t *g = &m->segs[j];
 			if (g->last <= c)
 				continue;
 			// a gap: those segments were collected, only a snapshot helps
@@ -1296,31 +1424,34 @@ static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 }
 
 static int issue_segment_get(brs_sync_t *s, struct slot_t *sl, size_t pi, size_t si) {
-	const struct peer_t *p		   = &s->peers[pi];
-	const struct brs_sync_seg_t *g = &p->m.segs[si];
-	BRS_TRY(dev_path(&sl->path, p->tag, 's', g->n));
+	const struct brs_sync_manifest_t *m = chain_m(s, pi);
+	const struct brs_sync_seg_t *g		= &m->segs[si];
+	BRS_TRY(dev_path(&sl->path, chain_tag(s, pi), 's', g->n));
 	sl->type	 = RQ_SEGMENT_GET;
 	sl->req.kind = BRS_REQ_GET;
-	sl->peer	 = pi;
-	sl->device	 = p->m.device;
-	sl->n		 = g->n;
-	sl->first	 = g->first;
-	sl->last	 = g->last;
-	sl->count	 = g->size;
+	// the manifest says how long it is: the queue counts on that
+	sl->req.max_len = object_bound(g->size);
+	sl->peer		= pi;
+	sl->device		= m->device;
+	sl->n			= g->n;
+	sl->first		= g->first;
+	sl->last		= g->last;
+	sl->count		= g->size;
 	s->seg_bytes += g->size;
 	s->seg_busy++;
 	return ST_ISSUED;
 }
 
 static int issue_snapshot_get(brs_sync_t *s, struct slot_t *sl, size_t pi) {
-	const struct peer_t *p = &s->peers[pi];
-	BRS_TRY(dev_path(&sl->path, p->tag, 'p', p->m.snap.n));
-	sl->type	 = RQ_SNAPSHOT_GET;
-	sl->req.kind = BRS_REQ_GET;
-	sl->peer	 = pi;
-	sl->device	 = p->m.device;
-	sl->n		 = p->m.snap.n;
-	s->snap_busy = true;
+	const struct brs_sync_manifest_t *m = chain_m(s, pi);
+	BRS_TRY(dev_path(&sl->path, chain_tag(s, pi), 'p', m->snap.n));
+	sl->type		= RQ_SNAPSHOT_GET;
+	sl->req.kind	= BRS_REQ_GET;
+	sl->req.max_len = object_bound(m->snap.size);
+	sl->peer		= pi;
+	sl->device		= m->device;
+	sl->n			= m->snap.n;
+	s->snap_busy	= true;
 	return ST_ISSUED;
 }
 
@@ -1349,10 +1480,10 @@ static int issue_pull(brs_sync_t *s, struct slot_t *sl) {
 static int done_segment_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *resp) {
 	s->seg_bytes -= MIN(s->seg_bytes, sl->count);
 	s->seg_busy--;
-	struct peer_t *p = &s->peers[sl->peer];
+	struct peer_t *p = sl->peer == SELF ? NULL : &s->peers[sl->peer];
 	if (resp->status == 404) {
 		// compacted away: the manifest says where the ops went (once per round)
-		if (!p->refetched) {
+		if (p && !p->refetched) {
 			p->refetched = true;
 			p->want		 = true;
 		}
@@ -1373,8 +1504,12 @@ static int done_segment_get(brs_sync_t *s, struct slot_t *sl, const struct brs_r
 		qseg_free(q);
 		if (rc == BRS_ERR_NOMEM)
 			return rc;
-		if (!p->skip)
+		if (p && !p->skip)
 			peer_bad(s, p);
+		else if (!p && !s->own_bad) {
+			s->own_bad = true;
+			s->stats.skipped++;
+		}
 		return BRS_OK;
 	}
 	if (q->seg.last <= brs_vv_get(&s->applied, q->seg.device)) {
@@ -1392,7 +1527,11 @@ static int done_segment_get(brs_sync_t *s, struct slot_t *sl, const struct brs_r
 
 static int done_snapshot_get(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *resp) {
 	s->snap_busy	 = false;
-	struct peer_t *p = &s->peers[sl->peer];
+	struct peer_t *p = sl->peer == SELF ? NULL : &s->peers[sl->peer];
+	if (resp->status == 404 && !p) {
+		s->own_snap_bad = true;
+		return BRS_OK;
+	}
 	if (resp->status == 404) {
 		// superseded: the manifest names the new one
 		if (!p->refetched) {
@@ -1419,9 +1558,15 @@ static int done_snapshot_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
 	brs_buf_free(&pt);
 	brs_vv_free(&covers);
 	// one import of it per round, whatever the host made of it: never a loop
-	p->snap_bad = true;
+	if (p)
+		p->snap_bad = true;
+	else
+		s->own_snap_bad = true;
 	if (rc == BRS_ERR_CORRUPT || rc == BRS_ERR_CRYPTO || rc == BRS_ERR_VERSION) {
-		peer_bad(s, p);
+		if (p)
+			peer_bad(s, p);
+		else
+			s->stats.skipped++;
 		return BRS_OK;
 	}
 	BRS_TRY(rc);
@@ -1477,13 +1622,26 @@ static int issue_push(brs_sync_t *s, struct slot_t *sl) {
 	switch (s->step) {
 	case PS_SEGS: {
 		// own segments go one at a time, so that the numbers and seqs stay in step
-		if (s->seg_put || s->reread == 2)
+		if (s->seg_put || (s->reread_out && !s->reread))
 			break;
-		if (s->reread == 1) {
-			BRS_TRY(dev_path(&sl->path, s->tag, 'm', 0));
-			sl->type	 = RQ_OWN_GET;
-			sl->req.kind = BRS_REQ_GET;
-			s->reread	 = 2;
+		if (s->reread) {
+			// the manifest says what the storage has; s/ which numbers are taken, all at once
+			// rather than one 412 at a time
+			if (s->reread == 1) {
+				BRS_TRY(dev_path(&sl->path, s->tag, 'm', 0));
+				sl->type	 = RQ_OWN_GET;
+				sl->req.kind = BRS_REQ_GET;
+				s->reread	 = 2;
+			} else {
+				sl->kind = 's';
+				brs_buf_reset(&sl->path);
+				BRS_TRY(brs_buf_printf(&sl->path, DEVICES_PATH "%s/s/", s->tag));
+				BRS_TRY(brs_buf_cstr(&sl->path));
+				sl->type	 = RQ_OWN_LIST;
+				sl->req.kind = BRS_REQ_LIST;
+				s->reread	 = 0;
+			}
+			s->reread_out++;
 			return ST_ISSUED;
 		}
 		// deps: what the host applied when the segment is made, which covers what every op in it
@@ -1506,7 +1664,7 @@ static int issue_push(brs_sync_t *s, struct slot_t *sl) {
 	}
 		// fall through
 	case PS_MANIFEST:
-		if (manifest_due(s)) {
+		if (manifest_due(s) && s->own_checked) {
 			s->step = PS_MANIFEST_WAIT;
 			return issue_manifest_put(s, sl);
 		}
@@ -1593,6 +1751,16 @@ static int issue_blob_get(brs_sync_t *s, struct slot_t *sl) {
 		sl->type		  = RQ_BLOB_GET;
 		sl->req.kind	  = BRS_REQ_GET;
 		sl->req.save_path = (const char *)sl->aux.data;
+		sl->req.max_len	  = BRS_SYNC_BLOB_MAX_LEN;
+		if (s->host.blob_size) {
+			// the metadata came from a device with the key: its size is the size
+			uint64_t size;
+			const int rc = s->host.blob_size(s->host.ctx, &sl->blob, &size);
+			if (rc == BRS_OK && brs_blob_encrypted_size(size) != UINT64_MAX)
+				sl->req.max_len = brs_blob_encrypted_size(size);
+			else if (rc < 0 && rc != BRS_ERR_NOTFOUND)
+				return rc;
+		}
 		return ST_ISSUED;
 	}
 	return s->inflight ? ST_WAIT : ST_DONE;
@@ -1802,8 +1970,9 @@ static int issue_compact(brs_sync_t *s, struct slot_t *sl) {
 			return ST_WAIT;
 		if (s->snap_state == 0) {
 			BRS_TRY(refresh_applied(s));
-			// only when all own ops are in segments (see build_snapshot)
-			if (brs_vv_get(&s->applied, s->device) <= s->uploaded && snapshot_due(s)) {
+			// only when all own ops are in segments (see build_snapshot), and the host has them
+			// all (a snapshot covering fewer would replace one covering more)
+			if (brs_vv_get(&s->applied, s->device) == s->uploaded && snapshot_due(s)) {
 				rc = build_snapshot(s, sl);
 				if (rc != ST_DONE)
 					return rc;
@@ -1814,7 +1983,7 @@ static int issue_compact(brs_sync_t *s, struct slot_t *sl) {
 		s->step = CS_MANIFEST;
 		// fall through
 	case CS_MANIFEST:
-		if (s->manifest_dirty || s->garbage.n) {
+		if ((s->manifest_dirty || s->garbage.n) && s->own_checked) {
 			s->step = CS_MANIFEST_WAIT;
 			return issue_manifest_put(s, sl);
 		}
@@ -1913,7 +2082,8 @@ static int enter(brs_sync_t *s) {
 		s->active = !s->key_ok;
 		break;
 	case PH_OWN:
-		s->active	   = !s->own_known && (s->flags & (BRS_SYNC_PUSH | BRS_SYNC_COMPACT));
+		// known: the manifest still, also if this state never wrote one (a backup from before)
+		s->active	   = (s->flags & (s->own_known ? BRS_SYNC_ALL : BRS_SYNC_PUSH | BRS_SYNC_COMPACT)) != 0;
 		s->own_next	   = 0;
 		s->own_objects = false;
 		s->own_found   = false;
@@ -1941,6 +2111,7 @@ static int enter(brs_sync_t *s) {
 		s->blob_busy			  = 0;
 		s->seg_put				  = false;
 		s->reread				  = 0;
+		s->reread_out			  = 0;
 		s->step					  = PS_SEGS;
 		if (s->active && s->host.blobs_to_upload && s->host.blob_path && s->host.blob_uploaded) {
 			s->blob_err = BRS_OK;
@@ -2039,13 +2210,33 @@ static int handle(brs_sync_t *s, struct slot_t *sl, const struct brs_resp_t *res
 	return BRS_ERR_STATE;
 }
 
-// end the round: what is still out is forgotten
+// a GET whose body was over its max_len: an object that cannot be what it should, handled as
+// one that does not open (the device is skipped for the round, the keycheck is foreign); a blob
+// is skipped
+static int too_long(brs_sync_t *s, struct slot_t *sl) {
+	if (sl->type == RQ_BLOB_GET) {
+		s->stats.skipped++;
+		return BRS_OK;
+	}
+	static const struct brs_resp_t unreadable = {.status = 200};
+	return handle(s, sl, &unreadable);
+}
+
+// end the round: what is still out is forgotten, but its memory stays until it is completed
 static int finish(brs_sync_t *s) {
 	int err = s->err;
 	for (unsigned i = 0; i < s->max_inflight; i++) {
-		struct slot_t *sl = &s->slots[i];
-		if (sl->used && own_put(sl->type))
-			own_put_lost(s, sl);
+		struct slot_t *sl = s->slots[i];
+		if (!sl)
+			continue;
+		if (sl->used) {
+			if (own_put(sl->type))
+				own_put_lost(s, sl);
+			sl->next_late = s->late;
+			s->late		  = sl;
+			s->slots[i]	  = NULL;
+			continue;
+		}
 		slot_clear(sl);
 		slot_free(sl);
 	}
@@ -2114,8 +2305,18 @@ void brs_sync_free(brs_sync_t *s) {
 		return;
 	if (s->slots)
 		for (unsigned i = 0; i < s->max_inflight; i++)
-			slot_free(&s->slots[i]);
+			if (s->slots[i]) {
+				slot_free(s->slots[i]);
+				free(s->slots[i]);
+			}
 	free(s->slots);
+	// requests still out die with the engine: the platform must not complete them now
+	while (s->late) {
+		struct slot_t *sl = s->late;
+		s->late			  = sl->next_late;
+		slot_free(sl);
+		free(sl);
+	}
 	for (size_t i = 0; i < s->n_peers; i++)
 		peer_free(&s->peers[i]);
 	free(s->peers);
@@ -2123,6 +2324,7 @@ void brs_sync_free(brs_sync_t *s) {
 		qseg_free(s->queue[i]);
 	free(s->queue);
 	brs_sync_manifest_free(&s->own);
+	brs_buf_free(&s->own_etag);
 	refs_free(&s->garbage);
 	refs_free(&s->deletes);
 	brs_vv_free(&s->applied);
@@ -2161,6 +2363,8 @@ int brs_sync_begin(brs_sync_t *s, unsigned flags) {
 		p->listed = p->skip = p->want = p->busy = p->refetched = p->snap_bad = false;
 	}
 	s->list_ok = s->manifests_ok = false;
+	s->own_bad = s->own_snap_bad = false;
+	s->own_checked				 = false;
 	s->seg_bytes				 = 0;
 	s->seg_busy					 = 0;
 	s->snap_busy				 = false;
@@ -2185,10 +2389,24 @@ int brs_sync_next(brs_sync_t *s, struct brs_req_t *req) {
 			return finish(s);
 		if (s->inflight >= s->max_inflight)
 			return BRS_ERR_BUSY;
+		if (s->stats.requests >= MAX_ROUND_REQUESTS) {
+			s->err = BRS_ERR_STATE;
+			continue;
+		}
 		struct slot_t *sl = NULL;
-		for (unsigned i = 0; !sl && i < s->max_inflight; i++)
-			if (!s->slots[i].used)
-				sl = &s->slots[i];
+		for (unsigned i = 0; !sl && i < s->max_inflight; i++) {
+			if (!s->slots[i] && !(s->slots[i] = calloc(1, sizeof **s->slots))) {
+				s->err = BRS_ERR_NOMEM;
+				break;
+			}
+			if (!s->slots[i]->used)
+				sl = s->slots[i];
+		}
+		if (!sl) {
+			if (s->err >= 0)
+				s->err = BRS_ERR_STATE;
+			continue;
+		}
 		slot_clear(sl);
 		const int rc = issue(s, sl);
 		if (rc < 0) {
@@ -2202,6 +2420,11 @@ int brs_sync_next(brs_sync_t *s, struct brs_req_t *req) {
 			sl->id		 = s->next_id;
 			sl->req.id	 = sl->id;
 			sl->req.path = (const char *)sl->path.data;
+			// a hostile storage must not make the platform read without end
+			if (sl->req.kind == BRS_REQ_LIST && !sl->req.max_len)
+				sl->req.max_len = BRS_SYNC_LIST_MAX_LEN;
+			else if (sl->req.kind == BRS_REQ_GET && !sl->req.max_len)
+				sl->req.max_len = BRS_OBJ_MAX_LEN;
 			if (!sl->req.body_path && (sl->req.kind == BRS_REQ_PUT || sl->req.kind == BRS_REQ_NOTIFY)) {
 				sl->req.body	 = sl->body.data;
 				sl->req.body_len = sl->body.len;
@@ -2227,19 +2450,36 @@ int brs_sync_next(brs_sync_t *s, struct brs_req_t *req) {
 	}
 }
 
+// a request of a round that ended: its answer comes too late to matter, its memory goes
+static bool complete_late(brs_sync_t *s, uint32_t id) {
+	for (struct slot_t **at = &s->late; *at; at = &(*at)->next_late)
+		if ((*at)->id == id) {
+			struct slot_t *sl = *at;
+			*at				  = sl->next_late;
+			slot_free(sl);
+			free(sl);
+			return true;
+		}
+	return false;
+}
+
 int brs_sync_complete(brs_sync_t *s, uint32_t id, const struct brs_resp_t *resp) {
-	if (!s->running)
-		return BRS_ERR_STATE;
 	if (!resp)
 		return BRS_ERR_INVALID;
+	if (complete_late(s, id))
+		return BRS_OK;
+	if (!s->running)
+		return BRS_ERR_STATE;
 	struct slot_t *sl = NULL;
 	for (unsigned i = 0; !sl && i < s->max_inflight; i++)
-		if (s->slots[i].used && s->slots[i].id == id)
-			sl = &s->slots[i];
+		if (s->slots[i] && s->slots[i]->used && s->slots[i]->id == id)
+			sl = s->slots[i];
 	if (!sl)
 		return BRS_ERR_INVALID;
 	int rc;
-	if (resp->status == 0) {
+	if (resp->status == 0 && resp->err == BRS_ERR_RANGE && sl->req.kind == BRS_REQ_GET)
+		rc = too_long(s, sl);
+	else if (resp->status == 0) {
 		rc = resp->err < 0 ? resp->err : BRS_ERR_NET;
 		if (own_put(sl->type))
 			own_put_lost(s, sl);

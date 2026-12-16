@@ -204,22 +204,34 @@ TEST(manifest_roundtrip) {
 	CHECK_EQ_INT(c.n_segs, 1);
 	CHECK_EQ_U64(c.segs[0].n, 6);
 
-	// segments must be contiguous and numbered once, and not depend on their own device
+	// segments must be contiguous and numbered once, and not depend on their own device; numbers
+	// stay at most BRS_OBJ_MAX_NUM
 	struct brs_sync_manifest_t bad;
-	const int cases = 3;
+	const int cases = 5;
 	for (int k = 0; k < cases; k++) {
 		sample_manifest(&bad);
 		if (k == 0)
 			bad.segs[1].first = 12;
 		else if (k == 1)
 			bad.segs[2].n = 3;
-		else
+		else if (k == 2)
 			brs_vv_set(&bad.segs[0].deps, 5, 1);
+		else if (k == 3)
+			bad.segs[2].n = BRS_OBJ_MAX_NUM + 1;
+		else
+			bad.snap.n = BRS_OBJ_MAX_NUM + 1;
 		brs_buf_reset(&b);
 		CHECK_OK(brs_sync_manifest_encode(&bad, &b));
 		CHECK_EQ_INT(brs_sync_manifest_decode(&d, b.data, b.len), BRS_ERR_CORRUPT);
 		brs_sync_manifest_free(&bad);
 	}
+	sample_manifest(&bad);
+	bad.segs[2].n = BRS_OBJ_MAX_NUM;
+	bad.snap.n	  = BRS_OBJ_MAX_NUM;
+	brs_buf_reset(&b);
+	CHECK_OK(brs_sync_manifest_encode(&bad, &b));
+	CHECK_OK(brs_sync_manifest_decode(&d, b.data, b.len));
+	brs_sync_manifest_free(&bad);
 	brs_buf_free(&b);
 	brs_sync_manifest_free(&m);
 	brs_sync_manifest_free(&d);

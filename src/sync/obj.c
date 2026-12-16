@@ -216,7 +216,7 @@ static int manifest_decode(struct brs_sync_manifest_t *m, brs_reader_t *r) {
 		const uint64_t first = brs_get_varint(r);
 		const uint64_t last	 = brs_get_varint(r);
 		const uint64_t size	 = brs_get_varint(r);
-		if (!brs_reader_ok(r) || sn == 0 || first == 0 || last < first || last == UINT64_MAX)
+		if (!brs_reader_ok(r) || sn == 0 || sn > BRS_OBJ_MAX_NUM || first == 0 || last < first || last == UINT64_MAX)
 			return BRS_ERR_CORRUPT;
 		// contiguous: readers walk them as one chain of seqs
 		if (m->n_segs && first != m->segs[m->n_segs - 1].last + 1)
@@ -230,6 +230,8 @@ static int manifest_decode(struct brs_sync_manifest_t *m, brs_reader_t *r) {
 			return BRS_ERR_CORRUPT;
 	}
 	m->snap.n = brs_get_varint(r);
+	if (m->snap.n > BRS_OBJ_MAX_NUM)
+		return BRS_ERR_CORRUPT;
 	if (m->snap.n) {
 		m->snap.size = brs_get_varint(r);
 		m->snap.time = brs_get_varint(r);
