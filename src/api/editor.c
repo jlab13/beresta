@@ -750,10 +750,18 @@ int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char
 
 
 /* =========================================================
- * Markdown commands: Return, Tab, formats
+ * Markdown commands: Return, Tab, formats, items, rules, tables, links
  * ========================================================= */
 
-enum command_t { CMD_NEWLINE, CMD_INDENT, CMD_OUTDENT, CMD_FORMAT };
+enum command_t { CMD_NEWLINE, CMD_INDENT, CMD_OUTDENT, CMD_FORMAT, CMD_LINE_BREAK, CMD_MOVE, CMD_RULE, CMD_TABLE, CMD_LINK };
+
+// a command and what it takes besides the selection
+struct cmd_t {
+	enum command_t cmd;
+	enum brs_format_t format;
+	bool down;
+	unsigned cols, rows;
+};
 
 static int md_format(enum brs_format_t f, enum brs_md_format_t *out) {
 	switch (f) {
@@ -784,18 +792,32 @@ static int md_format(enum brs_format_t f, enum brs_md_format_t *out) {
 	case BRS_FORMAT_QUOTE:
 		*out = BRS_MD_FORMAT_QUOTE;
 		return BRS_OK;
+	case BRS_FORMAT_TITLE:
+		*out = BRS_MD_FORMAT_TITLE;
+		return BRS_OK;
+	case BRS_FORMAT_HEADING2:
+		*out = BRS_MD_FORMAT_HEADING2;
+		return BRS_OK;
+	case BRS_FORMAT_HEADING3:
+		*out = BRS_MD_FORMAT_HEADING3;
+		return BRS_OK;
+	case BRS_FORMAT_BODY:
+		*out = BRS_MD_FORMAT_BODY;
+		return BRS_OK;
+	case BRS_FORMAT_CODE_BLOCK:
+		*out = BRS_MD_FORMAT_CODE_BLOCK;
+		return BRS_OK;
 	}
 	return BRS_ERR_INVALID;
 }
 
 // the command works out one replacement over the text and the selection after it; the core
 // makes it (the UI hears of it through the remote-edit callback) and the UI sets the selection
-static int command(brs_editor_t *ed, enum command_t cmd, enum brs_format_t format, size_t start, size_t end, size_t *new_start,
-		size_t *new_end) {
+static int command(brs_editor_t *ed, const struct cmd_t *c, size_t start, size_t end, size_t *new_start, size_t *new_end) {
 	BRS_TRY(ready(ed));
 	enum brs_md_format_t mf = BRS_MD_FORMAT_BOLD;
-	if (cmd == CMD_FORMAT)
-		BRS_TRY(md_format(format, &mf));
+	if (c->cmd == CMD_FORMAT)
+		BRS_TRY(md_format(c->format, &mf));
 	size_t s, e;
 	if (start > end)
 		return BRS_ERR_RANGE;
@@ -806,9 +828,24 @@ static int command(brs_editor_t *ed, enum command_t cmd, enum brs_format_t forma
 	struct brs_md_edit_t edit;
 	brs_buf_t ins = BRS_BUF_INIT;
 	int rc;
-	switch (cmd) {
+	switch (c->cmd) {
 	case CMD_NEWLINE:
 		rc = brs_md_newline(mirror(ed), ed->text.len, (uint32_t)s, &edit, &ins);
+		break;
+	case CMD_LINE_BREAK:
+		rc = brs_md_line_break(mirror(ed), ed->text.len, (uint32_t)s, &edit, &ins);
+		break;
+	case CMD_MOVE:
+		rc = brs_md_move_item(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, c->down, &edit, &ins);
+		break;
+	case CMD_RULE:
+		rc = brs_md_insert_rule(mirror(ed), ed->text.len, (uint32_t)s, &edit, &ins);
+		break;
+	case CMD_TABLE:
+		rc = brs_md_insert_table(mirror(ed), ed->text.len, (uint32_t)s, c->cols, c->rows, &edit, &ins);
+		break;
+	case CMD_LINK:
+		rc = brs_md_link(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
 		break;
 	case CMD_INDENT:
 		rc = brs_md_indent(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
@@ -840,19 +877,48 @@ static int command(brs_editor_t *ed, enum command_t cmd, enum brs_format_t forma
 }
 
 int brs_editor_newline(brs_editor_t *ed, size_t caret, size_t *new_caret) {
-	return command(ed, CMD_NEWLINE, BRS_FORMAT_BOLD, caret, caret, new_caret, NULL);
+	const struct cmd_t c = {.cmd = CMD_NEWLINE};
+	return command(ed, &c, caret, caret, new_caret, NULL);
 }
 
 int brs_editor_indent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
-	return command(ed, CMD_INDENT, BRS_FORMAT_BOLD, sel_start, sel_end, new_start, new_end);
+	const struct cmd_t c = {.cmd = CMD_INDENT};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
 }
 
 int brs_editor_outdent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
-	return command(ed, CMD_OUTDENT, BRS_FORMAT_BOLD, sel_start, sel_end, new_start, new_end);
+	const struct cmd_t c = {.cmd = CMD_OUTDENT};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
 }
 
 int brs_editor_format(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_format_t format, size_t *new_start, size_t *new_end) {
-	return command(ed, CMD_FORMAT, format, sel_start, sel_end, new_start, new_end);
+	const struct cmd_t c = {.cmd = CMD_FORMAT, .format = format};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
+}
+
+int brs_editor_line_break(brs_editor_t *ed, size_t caret, size_t *new_caret) {
+	const struct cmd_t c = {.cmd = CMD_LINE_BREAK};
+	return command(ed, &c, caret, caret, new_caret, NULL);
+}
+
+int brs_editor_move_item(brs_editor_t *ed, size_t sel_start, size_t sel_end, bool down, size_t *new_start, size_t *new_end) {
+	const struct cmd_t c = {.cmd = CMD_MOVE, .down = down};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
+}
+
+int brs_editor_insert_rule(brs_editor_t *ed, size_t caret, size_t *new_caret) {
+	const struct cmd_t c = {.cmd = CMD_RULE};
+	return command(ed, &c, caret, caret, new_caret, NULL);
+}
+
+int brs_editor_insert_table(brs_editor_t *ed, size_t caret, unsigned cols, unsigned rows, size_t *new_start, size_t *new_end) {
+	const struct cmd_t c = {.cmd = CMD_TABLE, .cols = cols, .rows = rows};
+	return command(ed, &c, caret, caret, new_start, new_end);
+}
+
+int brs_editor_link(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
+	const struct cmd_t c = {.cmd = CMD_LINK};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
 }
 
 int brs_editor_cursor_save(brs_editor_t *ed, size_t pos, brs_cursor_t *cursor) {

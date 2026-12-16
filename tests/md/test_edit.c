@@ -16,7 +16,10 @@
 #define SEL_A "\xc2\xab"
 #define SEL_B "\xc2\xbb"
 
-enum { NEWLINE = 100, INDENT, OUTDENT };
+enum { NEWLINE = 100, INDENT, OUTDENT, LINE_BREAK, MOVE_UP, MOVE_DOWN, RULE, TABLE, LINK };
+
+// the size of the table TABLE inserts
+static unsigned COLS = 2, ROWS = 2;
 
 static char TEXT[1 << 16];
 static size_t TLEN;
@@ -52,6 +55,17 @@ static int call(int op, const char *text, size_t len, uint32_t sa, uint32_t sb, 
 		return brs_md_indent(text, len, sa, sb, edit, ins);
 	case OUTDENT:
 		return brs_md_outdent(text, len, sa, sb, edit, ins);
+	case LINE_BREAK:
+		return brs_md_line_break(text, len, sa, edit, ins);
+	case MOVE_UP:
+	case MOVE_DOWN:
+		return brs_md_move_item(text, len, sa, sb, op == MOVE_DOWN, edit, ins);
+	case RULE:
+		return brs_md_insert_rule(text, len, sa, edit, ins);
+	case TABLE:
+		return brs_md_insert_table(text, len, sa, COLS, ROWS, edit, ins);
+	case LINK:
+		return brs_md_link(text, len, sa, sb, edit, ins);
 	default:
 		return brs_md_toggle(text, len, sa, sb, (enum brs_md_format_t)op, edit, ins);
 	}
@@ -102,6 +116,17 @@ static const char *run(int op, const char *in) {
 #define IND(in, out) CHECK_EQ_STR(run(INDENT, in), (out) ? (out) : "DONE")
 #define OUT(in, out) CHECK_EQ_STR(run(OUTDENT, in), (out) ? (out) : "DONE")
 #define TOG(f, in, out) CHECK_EQ_STR(run(BRS_MD_FORMAT_##f, in), (out) ? (out) : "DONE")
+#define LB(in, out) CHECK_EQ_STR(run(LINE_BREAK, in), (out) ? (out) : "DONE")
+#define UP(in, out) CHECK_EQ_STR(run(MOVE_UP, in), (out) ? (out) : "DONE")
+#define DOWN(in, out) CHECK_EQ_STR(run(MOVE_DOWN, in), (out) ? (out) : "DONE")
+#define RUL(in, out) CHECK_EQ_STR(run(RULE, in), (out) ? (out) : "DONE")
+#define TAB(c, r, in, out)                                                                                                                 \
+	do {                                                                                                                                   \
+		COLS = (c);                                                                                                                        \
+		ROWS = (r);                                                                                                                        \
+		CHECK_EQ_STR(run(TABLE, in), (out) ? (out) : "DONE");                                                                              \
+	} while (0)
+#define LNK(in, out) CHECK_EQ_STR(run(LINK, in), (out) ? (out) : "DONE")
 
 
 /* =========================================================
@@ -468,6 +493,327 @@ TEST(test_toggle_quote) {
 	TOG(QUOTE, "«цитата\r\n🙂»", "«> цитата\r\n> 🙂»");
 }
 
+/* =========================================================
+ * paragraph styles: title, headings, body, code blocks
+ * ========================================================= */
+
+TEST(test_set_heading) {
+	TOG(TITLE, "Title¦", "# Title¦");
+	TOG(TITLE, "¦Title", "# ¦Title");
+	TOG(TITLE, "¦", "# ¦");
+	TOG(HEADING2, "Title¦", "## Title¦");
+	TOG(HEADING3, "Title¦", "### Title¦");
+	// the level is set, not cycled: a line that has it stays
+	TOG(TITLE, "# Title¦", "# Title¦");
+	TOG(HEADING2, "## Title¦", "## Title¦");
+	TOG(TITLE, "## Title¦", "# Title¦");
+	TOG(HEADING3, "# Title¦", "### Title¦");
+	TOG(HEADING2, "# T #¦", "## T #¦");
+	TOG(TITLE, "Ti¦tle\n===", "Ti¦tle\n===");
+	TOG(HEADING2, "Ti¦tle\n===", "## Ti¦tle");
+	TOG(TITLE, "Title¦\n---\nx", "# Title¦\nx");
+	// a list item or a quote line made a heading stops being one
+	TOG(TITLE, "- item¦", "# item¦");
+	TOG(TITLE, "¦- item", "# ¦item");
+	TOG(TITLE, "- [x] done¦", "# done¦");
+	TOG(HEADING2, "1. one¦", "## one¦");
+	TOG(TITLE, "> quote¦", "# quote¦");
+	TOG(TITLE, "> - a¦", "# a¦");
+	TOG(TITLE, "- a\n  - b¦", "- a\n# b¦");
+	TOG(TITLE, "- a\n  more¦", "- a\n# more¦");
+	TOG(HEADING2, "- # a¦", "## a¦");
+	TOG(TITLE, "> a\nlazy¦", "> a\n# lazy¦");
+	// every line of the selection; blank lines lose their markers, code stays
+	TOG(TITLE, "«a\nb»", "«# a\n# b»");
+	TOG(TITLE, "«> a\n>\n> b»", "«# a\n\n# b»");
+	TOG(HEADING2, "«- a\n- b\n\n```\nx\n```»", "«## a\n## b\n\n```\nx\n```»");
+	TOG(HEADING3, "«# a\nb»\nc", "«### a\n### b»\nc");
+	TOG(TITLE, "a\n«b\n»c", "a\n«# b\n»c");
+	TOG(TITLE, "```\nx¦\n```", NULL);
+	TOG(TITLE, "---¦", NULL);
+	// Unicode, CRLF
+	TOG(TITLE, "- Заголовок 🙂¦", "# Заголовок 🙂¦");
+	TOG(HEADING3, "a\r\n«- b\r\n- c»", "a\r\n«### b\r\n### c»");
+}
+
+TEST(test_set_body) {
+	TOG(BODY, "# Title¦", "Title¦");
+	TOG(BODY, "### T ###¦", "T¦");
+	TOG(BODY, "## ¦", "¦");
+	TOG(BODY, "Ti¦tle\n---\nx", "Ti¦tle\nx");
+	TOG(BODY, "- a¦", "a¦");
+	TOG(BODY, "- [ ] task¦", "task¦");
+	TOG(BODY, "10. a¦", "a¦");
+	TOG(BODY, "> q¦", "q¦");
+	TOG(BODY, "> > - [x] q¦", "q¦");
+	TOG(BODY, "> ¦", "¦");
+	TOG(BODY, "- ¦", "¦");
+	// a plain line stays as it is
+	TOG(BODY, "plain¦", "plain¦");
+	TOG(BODY, "  plain¦", "  plain¦");
+	TOG(BODY, "¦", "¦");
+	TOG(BODY, "```\nx¦\n```", NULL);
+	TOG(BODY, "«- a\n  - b\n- c»", "«a\nb\nc»");
+	TOG(BODY, "«- a\n\n- b»", "«a\n\nb»");
+	TOG(BODY, "«> a\n>\n> b»", "«a\n\nb»");
+	TOG(BODY, "«# a\n- b\n> c»", "«a\nb\nc»");
+	// not continuing a paragraph in a container lazily, nor taking the line after it in
+	TOG(BODY, "- a\n- b¦", "- a\n\nb¦");
+	TOG(BODY, "> a\n> b¦", "> a\n\nb¦");
+	TOG(BODY, "- a\n  b¦", "- a\n\nb¦");
+	TOG(BODY, "1. a¦\n2. b", "a¦\n\n2. b");
+	TOG(BODY, "1. a\n2. b¦\n3. c", "1. a\n\nb¦\n\n3. c");
+	TOG(BODY, "- a¦\n- b", "a¦\n- b");
+	TOG(BODY, "# a¦\n---", "a¦\n\n---");
+	TOG(BODY, "# a¦\n- ", "a¦\n\n- ");
+	TOG(BODY, "# a¦\nb", "a¦\nb");
+	TOG(BODY, "- a\n«- b\n- c»\n3. d", "- a\n\n«b\nc»\n\n3. d");
+	// Unicode, CRLF
+	TOG(BODY, "- a\r\n- b¦\r\n", "- a\r\n\r\nb¦\r\n");
+	TOG(BODY, "«# Привіт\r\n- 🙂»", "«Привіт\r\n🙂»");
+}
+
+TEST(test_code_block) {
+	TOG(CODE_BLOCK, "a¦", "```\na¦\n```");
+	TOG(CODE_BLOCK, "¦a", "```\n¦a\n```");
+	TOG(CODE_BLOCK, "¦", "```\n¦\n```");
+	TOG(CODE_BLOCK, "«a\nb»", "```\n«a\nb»\n```");
+	TOG(CODE_BLOCK, "x\n«a\nb»\ny", "x\n```\n«a\nb»\n```\ny");
+	TOG(CODE_BLOCK, "«a\n»b", "```\n«a»\n```\nb");
+	// out of the block it is in
+	TOG(CODE_BLOCK, "```\n«a\nb»\n```", "«a\nb»");
+	TOG(CODE_BLOCK, "```py\na¦\n```", "a¦");
+	TOG(CODE_BLOCK, "x\n```\na¦\n```\ny", "x\na¦\ny");
+	TOG(CODE_BLOCK, "```\na¦", "a¦");
+	TOG(CODE_BLOCK, "```¦\na\n```", "¦a");
+	TOG(CODE_BLOCK, "«```\na\n```»", "«a»");
+	TOG(CODE_BLOCK, "```\n```¦", "¦");
+	TOG(CODE_BLOCK, "x\n```\n```¦", "x¦");
+	TOG(CODE_BLOCK, "~~~\na¦\n~~~", "a¦");
+	// across a block and other lines: into a longer fence
+	TOG(CODE_BLOCK, "«a\n```\nb\n```»", "````\n«a\n```\nb\n```»\n````");
+	TOG(CODE_BLOCK, "«```\na\n```\nb»", "````\n«```\na\n```\nb»\n````");
+	// in the containers all the lines are in
+	TOG(CODE_BLOCK, "> a¦", "> ```\n> a¦\n> ```");
+	TOG(CODE_BLOCK, "> «a\n>\n> b»", "> ```\n> «a\n>\n> b»\n> ```");
+	TOG(CODE_BLOCK, "- a\n  b¦", "- a\n  ```\n  b¦\n  ```");
+	TOG(CODE_BLOCK, "- a\n\n  «b\n\n  c»", "- a\n\n  ```\n  «b\n\n  c»\n  ```");
+	TOG(CODE_BLOCK, "> - a\n>   b¦", "> - a\n>   ```\n>   b¦\n>   ```");
+	TOG(CODE_BLOCK, "- a¦", "```\n- a¦\n```");
+	TOG(CODE_BLOCK, "«- a\n- b»", "```\n«- a\n- b»\n```");
+	TOG(CODE_BLOCK, "> «a\nlazy»", "```\n> «a\nlazy»\n```");
+	TOG(CODE_BLOCK, "> ```\n> a¦\n> ```", "> a¦");
+	TOG(CODE_BLOCK, "- ```\n  x¦\n  ```", "- x¦");
+	TOG(CODE_BLOCK, "- ```\n  ```¦", "- ¦");
+	TOG(CODE_BLOCK, "- a\n  ```\n  x¦\n  ```\n- b", "- a\n  x¦\n- b");
+	// Unicode, CRLF, the last line
+	TOG(CODE_BLOCK, "🙂 «код»", "```\n🙂 «код»\n```");
+	TOG(CODE_BLOCK, "«a\r\nb»", "```\r\n«a\r\nb»\r\n```");
+	TOG(CODE_BLOCK, "x\r\n«a»\r\n", "x\r\n```\r\n«a»\r\n```\r\n");
+	TOG(CODE_BLOCK, "```\r\na¦\r\n```\r\n", "a¦\r\n");
+	// and back
+	const char *cases[] = {"«a\nb»", "x\n«a»\ny", "> «a\n> b»", "- a\n  «b»", "«a\r\nb»", "¦", "«```\nx\n```\ny»"};
+	for (size_t i = 0; i < BRS_ARRAY_SIZE(cases); i++) {
+		char once[256];
+		snprintf(once, sizeof once, "%s", run(BRS_MD_FORMAT_CODE_BLOCK, cases[i]));
+		CHECK_EQ_STR(run(BRS_MD_FORMAT_CODE_BLOCK, once), cases[i]);
+	}
+}
+
+
+/* =========================================================
+ * Shift-Return
+ * ========================================================= */
+
+TEST(test_line_break) {
+	LB("- a¦", "- a\n  ¦");
+	LB("- ab¦cd", "- ab\n  ¦cd");
+	LB("* a¦", "* a\n  ¦");
+	LB("-   a¦", "-   a\n    ¦");
+	LB("1. a¦", "1. a\n   ¦");
+	LB("10. a¦", "10. a\n    ¦");
+	LB("- [ ] a¦", "- [ ] a\n  ¦");
+	LB("- ¦[x] a", "- [x] \n  ¦a");
+	LB("> a¦", "> a\n> ¦");
+	LB(">a¦", ">a\n>¦");
+	LB("> > a¦", "> > a\n> > ¦");
+	LB("> - a¦", "> - a\n>   ¦");
+	LB("- > a¦", "- > a\n  > ¦");
+	LB("- a\n  - b¦", "- a\n  - b\n    ¦");
+	LB("- - a¦", "- - a\n    ¦");
+	LB("- a\n  more¦", "- a\n  more\n  ¦");
+	LB("- ¦", "- \n  ¦");
+	LB("-\ta¦", "-\ta\n \t¦");
+	// no container: the view's line break
+	LB("a¦", NULL);
+	LB("# T¦", NULL);
+	LB("¦", NULL);
+	LB("- a\nlazy¦", NULL);
+	LB("- a\n\n¦", NULL);
+	LB("-¦ a", NULL);
+	LB("¦- a", NULL);
+	LB("```\nx¦\n```", NULL);
+	LB("> ```\n> x¦", "> ```\n> x\n> ¦");
+	// Unicode, CRLF
+	LB("- Привіт 🙂¦", "- Привіт 🙂\n  ¦");
+	LB("> 🙂¦🙂", "> 🙂\n> ¦🙂");
+	LB("- a\r\n- b¦\r\n", "- a\r\n- b\r\n  ¦\r\n");
+	LB("- a\r\n- b¦", "- a\r\n- b\r\n  ¦");
+}
+
+
+/* =========================================================
+ * moving list items
+ * ========================================================= */
+
+TEST(test_move_item) {
+	UP("- a\n- b¦", "- b¦\n- a");
+	DOWN("- a¦\n- b", "- b\n- a¦");
+	UP("- a\n- ¦b\n- c", "- ¦b\n- a\n- c");
+	DOWN("- a\n- ¦b\n- c", "- a\n- c\n- ¦b");
+	// no sibling that way: no change
+	UP("- a¦\n- b", "- a¦\n- b");
+	DOWN("- a\n- b¦", "- a\n- b¦");
+	DOWN("- a\n  - b¦\n- c", "- a\n  - b¦\n- c");
+	UP("text\n\n- a¦", "text\n\n- a¦");
+	UP("- a\n\npara\n\n- b¦", "- a\n\npara\n\n- b¦");
+	// not in a list
+	UP("a¦", NULL);
+	DOWN("# T¦\n- a", NULL);
+	UP("> q¦", NULL);
+	// ordered: the numbers stay in order, delimiters as written
+	UP("1. a\n2. b¦\n3. c", "1. b¦\n2. a\n3. c");
+	DOWN("1. a¦\n2. b\n3. c", "1. b\n2. a¦\n3. c");
+	UP("1) a\n2) b¦", "1) b¦\n2) a");
+	UP("3. a\n7. b¦", "3. b¦\n7. a");
+	UP("9. a\n   x\n10. b¦\n    y", "9. b¦\n   y\n10. a\n    x");
+	DOWN("09. a¦\n10. b", "09. b\n10. a¦");
+	UP("1. a\n   1. x\n2. b¦", "1. b¦\n2. a\n   1. x");
+	// with what is in the item
+	UP("- a\n- b¦\n  - c\n  more", "- b¦\n  - c\n  more\n- a");
+	DOWN("- a¦\n  - c\n\n  para\n- b", "- b\n- a¦\n  - c\n\n  para");
+	DOWN("- a¦\nlazy\n- b", "- b\n- a¦\nlazy");
+	UP("- a\n- b\n  more¦", "- b\n  more¦\n- a");
+	UP("- a\n- b\n  ```\n  x¦\n  ```", "- b\n  ```\n  x¦\n  ```\n- a");
+	UP("- a\n\n- b¦", "- b¦\n\n- a");
+	// nested lists, quotes, tasks
+	DOWN("- a\n  - b¦\n  - c\n- d", "- a\n  - c\n  - b¦\n- d");
+	UP("- - a\n  - b¦", "- - b¦\n  - a");
+	UP("> - a\n> - b¦", "> - b¦\n> - a");
+	DOWN("> 1. a¦\n> 2. b\n\nx", "> 1. b\n> 2. a¦\n\nx");
+	UP("- [ ] a\n- [x] b¦", "- [x] b¦\n- [ ] a");
+	// several items: siblings together, or the items around them
+	DOWN("«- a\n- b»\n- c", "- c\n«- a\n- b»");
+	UP("- a\n«- b\n- c»", "«- b\n- c»\n- a");
+	UP("1. x\n«2. a\n3. b»", "«1. a\n2. b»\n3. x");
+	UP("- x\n- a\n  «- b\n- c»", "- a\n  «- b\n- c»\n- x");
+	UP("- x\n«- a\n  - b»", "«- a\n  - b»\n- x");
+	// the line breaks: CRLF, the last line without one
+	DOWN("- a¦\r\n- b", "- b\r\n- a¦");
+	UP("- a\r\n- b¦\r\n", "- b¦\r\n- a\r\n");
+	UP("- a\n- b¦\n", "- b¦\n- a\n");
+	// Unicode
+	UP("- один\n- два 🙂¦", "- два 🙂¦\n- один");
+	DOWN("- 🙂 «од»ин\n- два", "- два\n- 🙂 «од»ин");
+}
+
+
+/* =========================================================
+ * rules, tables, links
+ * ========================================================= */
+
+TEST(test_insert_rule) {
+	RUL("¦", "---\n¦");
+	RUL("text¦", "text\n\n---\n¦");
+	RUL("te¦xt", "text\n\n---\n¦");
+	RUL("text¦\nmore", "text\n\n---\n¦\nmore");
+	RUL("text\n¦", "text\n\n---\n¦");
+	RUL("a\n\n¦", "a\n\n---\n¦");
+	RUL("a\n\n¦\n\nb", "a\n\n---\n¦\n\nb");
+	RUL("a\n\n  ¦", "a\n\n---\n¦");
+	// after a heading, a rule, a block: no blank line needed
+	RUL("# T¦", "# T\n---\n¦");
+	RUL("Ti¦tle\n===", "Title\n===\n---\n¦");
+	RUL("```\nx\n```¦", "```\nx\n```\n---\n¦");
+	// in containers
+	RUL("> a¦", "> a\n>\n> ---\n> ¦");
+	RUL("> a\n>¦", "> a\n>\n> ---\n> ¦");
+	RUL("> ¦", "> ---\n> ¦");
+	RUL("- a¦", "- a\n\n  ---\n  ¦");
+	RUL("- ¦", "- \n  ---\n  ¦");
+	RUL("- a\n\n¦", "- a\n\n---\n¦");
+	RUL("> a\nlazy¦", "> a\nlazy\n\n---\n¦");
+	// not in code
+	RUL("```\nx¦\n```", NULL);
+	RUL("    code¦", NULL);
+	// Unicode, CRLF
+	RUL("Привіт 🙂¦", "Привіт 🙂\n\n---\n¦");
+	RUL("a\r\nb¦", "a\r\nb\r\n\r\n---\r\n¦");
+	RUL("a¦\r\nb", "a\r\n\r\n---\r\n¦\r\nb");
+}
+
+TEST(test_insert_table) {
+	TAB(2, 2, "¦", "| ¦ |  |\n| --- | --- |\n|  |  |\n|  |  |\n");
+	TAB(1, 0, "text¦", "text\n\n| ¦ |\n| --- |\n");
+	TAB(3, 1, "# T¦\nmore", "# T\n| ¦ |  |  |\n| --- | --- | --- |\n|  |  |  |\n\nmore");
+	TAB(1, 1, "> q¦", "> q\n>\n> | ¦ |\n> | --- |\n> |  |\n> ");
+	TAB(1, 1, "- a¦", "- a\n\n  | ¦ |\n  | --- |\n  |  |\n  ");
+	TAB(2, 0, "a\n\n¦", "a\n\n| ¦ |  |\n| --- | --- |\n");
+	TAB(1, 1, "```\n¦\n```", NULL);
+	TAB(1, 1, "a\r\n¦", "a\r\n\r\n| ¦ |\r\n| --- |\r\n|  |\r\n");
+	TAB(1, 1, "🙂¦", "🙂\n\n| ¦ |\n| --- |\n|  |\n");
+	TAB(0, 1, "¦", "error -2");
+	TAB(65, 1, "¦", "error -2");
+	TAB(1, 65, "¦", "error -2");
+	COLS = ROWS = 2;
+}
+
+TEST(test_link) {
+	LNK("¦", "[¦]()");
+	LNK("a ¦b", "a [¦]()b");
+	LNK("«word»", "[word](¦)");
+	LNK("a «two words» b", "a [two words](¦) b");
+	LNK("a« word »b", "a [word](¦) b");
+	LNK("«   »", "[¦]()   ");
+	// an address goes in the parentheses
+	LNK("«https://example.com/a?b=c»", "[¦](https://example.com/a?b=c)");
+	LNK("see «www.example.com» there", "see [¦](www.example.com) there");
+	LNK("«mailto:a@b.c»", "[¦](mailto:a@b.c)");
+	LNK("«HTTP://X»", "[¦](HTTP://X)");
+	LNK("«https://»", "[https://](¦)");
+	LNK("«a https://x»", "[a https://x](¦)");
+	LNK("«www.»", "[www.](¦)");
+	// in a link already: its address selected, nothing changed
+	LNK("[x](ht¦tp://a)", "[x](«http://a»)");
+	LNK("[¦x](u)", "[x](«u»)");
+	LNK("¦[x](u)", "[x](«u»)");
+	LNK("[«x»](u)", "[x](«u»)");
+	LNK("«[x](u)»", "[x](«u»)");
+	LNK("[x](¦)", "[x](¦)");
+	LNK("see [a [b](c)](d¦) e", "see [a [b](c)](«d») e");
+	LNK("see [a [b](c¦)](d) e", "see [a [b](«c»)](d) e");
+	LNK("[x](<a b>¦)", "[x](<«a b»>)");
+	LNK("[x](u \"t\"¦)", "[x](«u» \"t\")");
+	LNK("[x](a(b)c¦)", "[x](«a(b)c»)");
+	LNK("![alt](pic.png¦)", "![alt](«pic.png»)");
+	LNK("- [ ] [x](u¦)", "- [ ] [x](«u»)");
+	// not links
+	LNK("[x](u)¦", "[x](u)[¦]()");
+	LNK("[x] (u¦)", "[x] (u[¦]())");
+	LNK("\\[x](u¦)", "\\[x](u[¦]())");
+	LNK("[x](u «v»", "[x](u [v](¦)");
+	// across lines, in code
+	LNK("«a\nb»", NULL);
+	LNK("«line\n»", "[line](¦)\n");
+	LNK("```\nx¦\n```", NULL);
+	LNK("    co¦de", NULL);
+	// Unicode, CRLF
+	LNK("Привіт «світ» 🙂", "Привіт [світ](¦) 🙂");
+	LNK("🙂 [🐱](у¦рл)", "🙂 [🐱](«урл»)");
+	LNK("a\r\n«b»\r\n", "a\r\n[b](¦)\r\n");
+}
+
+
 TEST(test_errors) {
 	struct brs_md_edit_t ed;
 	brs_buf_t ins = BRS_BUF_INIT;
@@ -480,7 +826,18 @@ TEST(test_errors) {
 	CHECK_EQ_INT(brs_md_indent("- a", 3, 2, 1, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_outdent("- a", 3, 0, 4, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)0, &ed, &ins), BRS_ERR_INVALID);
-	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)(BRS_MD_FORMAT_QUOTE + 1), &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)(BRS_MD_FORMAT_CODE_BLOCK + 1), &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_line_break("ab", 2, 3, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_line_break("- a", 3, 3, &ed, NULL), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_move_item("- a", 3, 3, 1, false, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_move_item("\xff", 1, 0, 0, true, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_insert_rule("a", 1, 2, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_insert_table("a", 1, 0, 0, 1, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_insert_table("a", 1, 0, BRS_MD_TABLE_MAX + 1, 1, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_insert_table("a", 1, 0, 1, BRS_MD_TABLE_MAX + 1, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_insert_table("a", 1, 5, 1, 1, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_link("ab", 2, 2, 1, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_link(NULL, 1, 0, 0, &ed, &ins), BRS_ERR_INVALID);
 	CHECK_EQ_INT(ins.len, 0);
 	// the text is appended, a NUL after it
 	CHECK_OK(brs_buf_append(&ins, "xyz", 3));
@@ -524,8 +881,10 @@ TEST(test_fuzz) {
 		}
 		if (test_rand(&st) % 3 == 0)
 			b = a;
-		const int op			= (int)(test_rand(&st) % 12);
-		const int code			= op < 9 ? op + 1 : NEWLINE + op - 9;
+		const int op			= (int)(test_rand(&st) % (BRS_MD_FORMAT_CODE_BLOCK + LINK - NEWLINE + 1));
+		const int code			= op < BRS_MD_FORMAT_CODE_BLOCK ? op + 1 : NEWLINE + op - BRS_MD_FORMAT_CODE_BLOCK;
+		COLS					= 1 + (unsigned)(test_rand(&st) % 4);
+		ROWS					= (unsigned)(test_rand(&st) % 3);
 		struct brs_md_edit_t ed = {0};
 		ins.len					= 0;
 		const int rc			= call(code, text, len, a, b, &ed, &ins);
@@ -570,7 +929,9 @@ TEST(test_fuzz_twice) {
 			a				 = b;
 			b				 = t;
 		}
-		const int f = BRS_MD_FORMAT_TASK + (int)(test_rand(&st) % 4);
+		static const int FORMATS[] = {BRS_MD_FORMAT_TASK, BRS_MD_FORMAT_BULLET, BRS_MD_FORMAT_NUMBERED, BRS_MD_FORMAT_QUOTE,
+				BRS_MD_FORMAT_CODE_BLOCK};
+		const int f				   = FORMATS[test_rand(&st) % BRS_ARRAY_SIZE(FORMATS)];
 		struct brs_md_edit_t ed;
 		ins.len = 0;
 		int rc	= brs_md_toggle(text, len, a, b, (enum brs_md_format_t)f, &ed, &ins);
@@ -591,6 +952,81 @@ TEST(test_fuzz_twice) {
 			CHECK(0);
 		}
 	}
+	brs_buf_free(&ins);
+}
+
+// moving items down and back up gives the text back: lists of one kind (CommonMark makes another
+// list of a "1." after a "-", this parser does not), their lines at the content column of their
+// items (an indented line may be lazy under one item and a continuation line under another)
+TEST(test_fuzz_move) {
+	uint64_t seed = test_seed(0x30e1ULL), st = seed;
+	static const char *const WORDS[]  = {"a", "б🙂", "[ ] t", "[x] u"};
+	static const char *const BREAKS[] = {"\n", "\n", "\r\n"};
+	static char text[2048], once[4096];
+	brs_buf_t ins = BRS_BUF_INIT;
+	int moved	  = 0;
+	for (int iter = 0; iter < 5000; iter++) {
+		size_t len			= 0;
+		const int n			= 1 + (int)(test_rand(&st) % 10);
+		const char *const b = BREAKS[test_rand(&st) % BRS_ARRAY_SIZE(BREAKS)];
+		const bool ordered = test_rand(&st) % 2, quote = test_rand(&st) % 4 == 0;
+		const int w = ordered ? 3 : 2;
+		for (int i = 0, depth = 0; i < n; i++) {
+			const int r = i ? (int)(test_rand(&st) % 10) : 0;
+			if (quote)
+				len += (size_t)snprintf(text + len, sizeof text - len, "> ");
+			if (r < 6) {
+				depth = i ? MIN((int)(test_rand(&st) % (unsigned)(depth + 2)), 2) : 0;
+				len += (size_t)snprintf(text + len, sizeof text - len, "%*s", depth * w, "");
+				if (ordered)
+					len += (size_t)snprintf(text + len, sizeof text - len, "%d%c ", depth ? 1 : 1 + (int)(test_rand(&st) % 9),
+							test_rand(&st) % 4 ? '.' : ')');
+				else
+					len += (size_t)snprintf(text + len, sizeof text - len, "%c ", test_rand(&st) % 4 ? '-' : '*');
+				len += (size_t)snprintf(text + len, sizeof text - len, "%s", WORDS[test_rand(&st) % BRS_ARRAY_SIZE(WORDS)]);
+			} else if (r < 8)
+				len += (size_t)snprintf(text + len, sizeof text - len, "%*smore", (depth + 1) * w, "");
+			else if (r == 9)
+				len += (size_t)snprintf(text + len, sizeof text - len, "lazy");
+			if (i + 1 < n || test_rand(&st) % 2)
+				len += (size_t)snprintf(text + len, sizeof text - len, "%s", b);
+		}
+		const uint32_t ncp = (uint32_t)brs_utf8_count(text, len);
+		uint32_t a = (uint32_t)(test_rand(&st) % (ncp + 1)), z = (uint32_t)(test_rand(&st) % (ncp + 1));
+		if (a > z) {
+			const uint32_t t = a;
+			a				 = z;
+			z				 = t;
+		}
+		if (test_rand(&st) % 3)
+			z = a;
+		const bool down = test_rand(&st) % 2;
+		struct brs_md_edit_t ed;
+		ins.len = 0;
+		int rc	= brs_md_move_item(text, len, a, z, down, &ed, &ins);
+		if (rc == BRS_DONE || (rc == BRS_OK && !ed.del && !ins.len))
+			continue;
+		// a selection across lines may take items further out than the one it ends up in
+		const size_t ba = brs_utf8_offset(text, len, a), bz = brs_utf8_offset(text, len, z);
+		if (rc == BRS_OK && (memchr(text + ba, '\n', bz - ba) || memchr(text + ba, '\r', bz - ba)))
+			continue;
+		size_t l1 = 0, l2 = 0;
+		const char *out = rc == BRS_OK ? apply(text, len, &ed, &ins, &l1) : NULL;
+		if (out) {
+			memcpy(once, out, l1);
+			ins.len = 0;
+			rc		= brs_md_move_item(once, l1, ed.sel_start, ed.sel_end, !down, &ed, &ins);
+		}
+		const char *back = rc == BRS_OK ? apply(once, l1, &ed, &ins, &l2) : NULL;
+		moved++;
+		if (!back || l2 != len || memcmp(back, text, len)) {
+			fprintf(stderr, "  seed %llu, iteration %d: %s [%u, %u) of \"%.*s\" -> \"%.*s\" -> \"%.*s\"\n", (unsigned long long)seed, iter,
+					down ? "down" : "up", a, z, (int)len, text, out ? (int)l1 : 0, out ? once : "", back ? (int)l2 : 0, back ? back : "");
+			CHECK(0);
+			break;
+		}
+	}
+	CHECK(moved > 500);
 	brs_buf_free(&ins);
 }
 
@@ -619,8 +1055,13 @@ TEST(test_perf) {
 	const double t3 = now_ms();
 	CHECK_OK(brs_md_toggle((char *)text.data, text.len, 0, ncp, BRS_MD_FORMAT_BOLD, &ed, &ins));
 	const double t4 = now_ms();
-	fprintf(stderr, "  %zu bytes: newline %.2f ms, indent all %.2f ms, quote all %.2f ms, bold all %.2f ms\n", text.len, t1 - t0, t2 - t1,
-			t3 - t2, t4 - t3);
+	CHECK_OK(brs_md_toggle((char *)text.data, text.len, 0, ncp, BRS_MD_FORMAT_TITLE, &ed, &ins));
+	const double t5 = now_ms();
+	CHECK_OK(brs_md_move_item((char *)text.data, text.len, ncp / 2, ncp / 2, false, &ed, &ins));
+	const double t6 = now_ms();
+	fprintf(stderr,
+			"  %zu bytes: newline %.2f ms, indent all %.2f ms, quote all %.2f ms, bold all %.2f ms, title all %.2f ms, move %.2f ms\n",
+			text.len, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t6 - t5);
 	brs_buf_free(&text);
 	brs_buf_free(&ins);
 }
@@ -637,9 +1078,18 @@ int main(void) {
 	RUN(test_toggle_heading);
 	RUN(test_toggle_lists);
 	RUN(test_toggle_quote);
+	RUN(test_set_heading);
+	RUN(test_set_body);
+	RUN(test_code_block);
+	RUN(test_line_break);
+	RUN(test_move_item);
+	RUN(test_insert_rule);
+	RUN(test_insert_table);
+	RUN(test_link);
 	RUN(test_errors);
 	RUN(test_fuzz);
 	RUN(test_fuzz_twice);
+	RUN(test_fuzz_move);
 	RUN(test_perf);
 	return test_summary();
 }

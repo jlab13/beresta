@@ -562,6 +562,14 @@ static bool code_line(const struct line *L) {
 	return L->kind == L_FENCE || L->kind == L_CODE || L->kind == L_FENCE_END || L->kind == L_INDENTED;
 }
 
+// the line break an inserted one copies: line li's, or on the last line the one before it; LF if
+// the text has none
+static void line_brk(const struct ed *e, uint32_t li, const char **brk, uint32_t *n) {
+	const struct line *B = e->lines.v[li].next > e->lines.v[li].end || !li ? &e->lines.v[li] : &e->lines.v[li - 1];
+	*brk				 = B->next > B->end ? (const char *)e->s + B->end : "\n";
+	*n					 = B->next > B->end ? B->next - B->end : 1;
+}
+
 
 /* =========================================================
  * changes and the edit
@@ -842,11 +850,10 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
 		b = L->end;
 	if (b < L->body)
 		return BRS_DONE;
-	// the line break of the line, or of the one before on the last line
-	const struct line *B = L->next > L->end || !li ? L : L - 1;
-	const char *brk		 = B->next > B->end ? (const char *)e->s + B->end : "\n";
-	const size_t brk_len = B->next > B->end ? B->next - B->end : 1;
-	brs_buf_t *t		 = &e->tmp;
+	const char *brk;
+	uint32_t brk_len;
+	line_brk(e, li, &brk, &brk_len);
+	brs_buf_t *t = &e->tmp;
 	brs_buf_reset(t);
 	BRS_TRY(brs_buf_append(t, brk, brk_len));
 
@@ -886,12 +893,11 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
  * Tab and Shift-Tab
  * ========================================================= */
 
-static int indent(struct ed *e, uint32_t sa, uint32_t sb, bool deeper, struct brs_md_edit_t *edit, brs_buf_t *out) {
-	uint32_t l0, l1;
-	sel_lines(e, sa, sb, &l0, &l1);
+// mark the items of the lines l0 to l1: the outermost one starting on each line, and the one the
+// first line is in; not one in another marked. False if there is none
+static bool mark_items(struct ed *e, uint32_t l0, uint32_t l1) {
 	struct box *bx = e->boxes.v;
 	bool any	   = false;
-	// the items: the outermost one starting on each line, and the one the first line is in
 	for (uint32_t li = l0; li <= l1; li++) {
 		const struct line *L = &e->lines.v[li];
 		uint32_t found		 = NONE;
@@ -909,15 +915,21 @@ static int indent(struct ed *e, uint32_t sa, uint32_t sb, bool deeper, struct br
 		if (found != NONE)
 			bx[found].sel = any = true;
 	}
-	if (!any)
-		return BRS_DONE;
 	// an item in another one moves with it
 	for (uint32_t bi = 1; bi < e->boxes.n; bi++)
 		if (bx[bi].sel)
 			for (uint32_t p = bx[bi].parent; p != NONE && bx[bi].sel; p = bx[p].parent)
 				if (bx[p].sel)
 					bx[bi].sel = false;
+	return any;
+}
 
+static int indent(struct ed *e, uint32_t sa, uint32_t sb, bool deeper, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t l0, l1;
+	sel_lines(e, sa, sb, &l0, &l1);
+	if (!mark_items(e, l0, l1))
+		return BRS_DONE;
+	struct box *bx = e->boxes.v;
 	for (uint32_t bi = 1; bi < e->boxes.n; bi++) {
 		struct box *x = &bx[bi];
 		if (!x->sel)
@@ -1146,6 +1158,21 @@ static int replace_marker(struct ed *e, uint32_t bi, const char *mark) {
 	return shift_lines(e, bi, delta, bi, false);
 }
 
+// the closing '#'s of an ATX heading go
+static int remove_closing(struct ed *e, const struct line *L) {
+	uint32_t r = L->end, h;
+	while (r > L->text && is_ws(e->s[r - 1]))
+		r--;
+	for (h = r; h > L->text && e->s[h - 1] == '#';)
+		h--;
+	if (h < r && h > L->text && is_ws(e->s[h - 1])) {
+		while (h > L->text && is_ws(e->s[h - 1]))
+			h--;
+		return change(e, h, L->end - h, NULL, 0);
+	}
+	return BRS_OK;
+}
+
 static int heading(struct ed *e, uint32_t li, uint8_t level) {
 	const struct line *L = &e->lines.v[li];
 	const char *hashes	 = "### ";
@@ -1155,18 +1182,7 @@ static int heading(struct ed *e, uint32_t li, uint8_t level) {
 		if (level)
 			return change(e, L->hash, L->level, hashes + 3 - level, level);
 		BRS_TRY(change(e, L->hash, L->text - L->hash, NULL, 0));
-		// the closing '#'s too
-		uint32_t r = L->end, h;
-		while (r > L->text && is_ws(e->s[r - 1]))
-			r--;
-		for (h = r; h > L->text && e->s[h - 1] == '#';)
-			h--;
-		if (h < r && h > L->text && is_ws(e->s[h - 1])) {
-			while (h > L->text && is_ws(e->s[h - 1]))
-				h--;
-			BRS_TRY(change(e, h, L->end - h, NULL, 0));
-		}
-		return BRS_OK;
+		return remove_closing(e, L);
 	}
 	if (L->level) // setext: its underline goes
 		BRS_TRY(change(e, L->end, e->lines.v[li + 1].end - L->end, NULL, 0));
@@ -1299,6 +1315,630 @@ static int toggle_lines(struct ed *e, enum brs_md_format_t f, uint32_t sa, uint3
 
 
 /* =========================================================
+ * title, headings, body
+ * ========================================================= */
+
+// whether line N, after a plain paragraph line, would join that paragraph: a setext underline,
+// a list marker with nothing after it, an ordered item that may not interrupt a paragraph
+static bool joins(const struct ed *e, const struct line *N) {
+	const uint8_t *s = e->s;
+	uint32_t q = N->start, c = 0;
+	ws_max(s, N->end, &q, &c, 3);
+	if (q >= N->end)
+		return false;
+	if (setext(s, q, N->end))
+		return true;
+	struct marker m;
+	if (!list_marker(s, q, N->end, &m) || thematic(s, q, N->end))
+		return false;
+	return is_blank(s, m.end, N->end) || (!m.bullet && m.num != 1);
+}
+
+static int set_lines(struct ed *e, enum brs_md_format_t f, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t l0, l1;
+	sel_lines(e, sa, sb, &l0, &l1);
+	const uint32_t level = f == BRS_MD_FORMAT_TITLE ? 1 : f == BRS_MD_FORMAT_HEADING2 ? 2 : f == BRS_MD_FORMAT_HEADING3 ? 3 : 0;
+	const bool single	 = l0 == l1;
+	bool any = false, underline = false;
+	uint32_t first = NONE, last = NONE, caret = sa; // the first and last line made a paragraph
+	for (uint32_t li = l0; li <= l1; li++) {
+		const struct line *L = &e->lines.v[li];
+		if (code_line(L) || L->kind == L_SETEXT || L->kind == L_BREAK)
+			continue;
+		if (L->blank && !single) {
+			// a blank line between: its container markers go with the others
+			if (L->end > L->start)
+				BRS_TRY(change(e, L->start, L->end - L->start, NULL, 0));
+			continue;
+		}
+		any = true;
+		// the style it has already: a heading of the level, a plain paragraph line
+		if (L->body == L->start && (level ? L->level == level : !L->level && L->kind != L_HEADING))
+			continue;
+		brs_buf_reset(&e->tmp);
+		for (uint32_t i = 0; i < level; i++)
+			BRS_TRY(brs_buf_put_u8(&e->tmp, '#'));
+		if (level)
+			BRS_TRY(brs_buf_put_u8(&e->tmp, ' '));
+		// the containers' markers and indentation, a checkbox, '#'s: everything before the text
+		BRS_TRY(change_tmp(e, L->start, L->text - L->start));
+		if (L->kind == L_HEADING && !level)
+			BRS_TRY(remove_closing(e, L));
+		const bool setext_text = L->kind == L_TEXT && L->level && li + 1 < e->lines.n;
+		if (setext_text)
+			BRS_TRY(change(e, L->end, e->lines.v[li + 1].end - L->end, NULL, 0));
+		if (sa == sb && sa >= L->start && sa < L->text)
+			caret = L->text;
+		if (!level) {
+			first	  = first == NONE ? li : first;
+			last	  = li;
+			underline = setext_text;
+		}
+	}
+	if (!any && !e->chg.n)
+		return BRS_DONE;
+	if (first != NONE) {
+		// a body line must not continue a paragraph in a container lazily, nor take the line after
+		// it in: a blank line between
+		const char *brk;
+		uint32_t n;
+		const struct line *P = first ? &e->lines.v[first - 1] : NULL;
+		if (P && P->kind == L_TEXT && P->nseg) {
+			line_brk(e, first - 1, &brk, &n);
+			BRS_TRY(change(e, P->end, 0, brk, n));
+		}
+		if (!underline && last + 1 < e->lines.n && joins(e, &e->lines.v[last + 1])) {
+			line_brk(e, last, &brk, &n);
+			BRS_TRY(change(e, e->lines.v[last].end, 0, brk, n));
+		}
+	}
+	if (sa == sb) {
+		const struct pin pin = {caret, level != 0, 0};
+		return emit(e, pin, pin, edit, out);
+	}
+	const struct pin pa = {sa, false, 0}, pb = {sb, false, 0};
+	return emit(e, pa, pb, edit, out);
+}
+
+
+/* =========================================================
+ * code blocks
+ * ========================================================= */
+
+// the opening fence of the fenced block line li is in (or is a fence line of), NONE if none
+static uint32_t fence_of(const struct ed *e, uint32_t li) {
+	const struct line *v = e->lines.v;
+	if (v[li].kind == L_FENCE_END)
+		li--;
+	while (li > 0 && v[li].kind == L_CODE)
+		li--;
+	return v[li].kind == L_FENCE ? li : NONE;
+}
+
+// lines a to b go, with one line break
+static int delete_lines(struct ed *e, uint32_t a, uint32_t b) {
+	const struct line *A = &e->lines.v[a], *B = &e->lines.v[b];
+	if (B->next > B->end)
+		return change(e, A->start, B->next - A->start, NULL, 0);
+	if (a)
+		return change(e, e->lines.v[a - 1].end, B->end - e->lines.v[a - 1].end, NULL, 0);
+	return change(e, A->start, B->end - A->start, NULL, 0);
+}
+
+// a container starts on the line: its marker must stay
+static bool starts_container(const struct ed *e, const struct line *L) {
+	for (uint32_t k = 0; k < L->nseg; k++)
+		if (e->segs.v[L->seg + k].how == SEG_NEW)
+			return true;
+	return false;
+}
+
+// the fence lines of the block opened on line f go
+static int unwrap(struct ed *e, uint32_t f) {
+	const uint32_t n = (uint32_t)e->lines.n;
+	uint32_t end	 = f + 1;
+	while (end < n && e->lines.v[end].kind == L_CODE)
+		end++;
+	const bool closed	 = end < n && e->lines.v[end].kind == L_FENCE_END;
+	const struct line *F = &e->lines.v[f];
+	if (!starts_container(e, F)) {
+		if (closed && end == f + 1)
+			return delete_lines(e, f, end);
+		BRS_TRY(delete_lines(e, f, f));
+	} else if (f + 1 < n && e->lines.v[f + 1].kind == L_CODE) {
+		// the first code line comes up after the markers
+		BRS_TRY(change(e, F->text, e->lines.v[f + 1].body - F->text, NULL, 0));
+	} else
+		BRS_TRY(change(e, F->text, F->end - F->text, NULL, 0));
+	return closed ? delete_lines(e, end, end) : BRS_OK;
+}
+
+// lines l0 to l1 into a fence, inside the containers that go on through all of them (an item that
+// starts on l0 is not one: its marker stays on its line)
+static int wrap_lines(struct ed *e, uint32_t l0, uint32_t l1, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	const struct line *L0 = &e->lines.v[l0], *L1 = &e->lines.v[l1];
+	uint32_t k = 0;
+	for (bool ok = true; ok && k < L0->nseg; k += ok) {
+		const struct seg *g = &e->segs.v[L0->seg + k];
+		// a quote may start on the first line: its marker goes on the fence line, then again
+		ok = g->how == SEG_CONT || (g->how == SEG_NEW && e->boxes.v[g->box].type == BOX_QUOTE);
+		for (uint32_t li = l0 + 1; ok && li <= l1; li++) {
+			const struct line *L = &e->lines.v[li];
+			ok					 = k < L->nseg && e->segs.v[L->seg + k].box == g->box && e->segs.v[L->seg + k].how == SEG_CONT;
+		}
+	}
+	// longer than a fence among the lines
+	uint32_t ticks = 3;
+	for (uint32_t li = l0; li <= l1; li++) {
+		const struct line *L = &e->lines.v[li];
+		uint32_t r			 = L->text;
+		while (r < L->end && e->s[r] == '`')
+			r++;
+		if (r - L->text >= ticks)
+			ticks = r - L->text + 1;
+	}
+	brs_buf_t pfx = BRS_BUF_INIT, *t = &e->tmp;
+	int rc = brs_buf_reserve(&pfx, 0);
+	for (uint32_t i = 0; i < k && rc >= 0; i++) {
+		const struct seg *g = &e->segs.v[L0->seg + i];
+		rc					= g->b > g->a ? brs_buf_append(&pfx, e->s + g->a, g->b - g->a) : put_spaces(&pfx, e->boxes.v[g->box].width);
+	}
+	const char *brk;
+	uint32_t nb;
+	const uint32_t at = k ? e->segs.v[L0->seg + k - 1].b : L0->start;
+	struct pin pa = {MAX(sa, at), true, 0}, pb = {MIN(MAX(sb, at), L1->end), false, 0};
+	brs_buf_reset(t);
+	line_brk(e, l0, &brk, &nb);
+	for (uint32_t i = 0; i < ticks && rc >= 0; i++)
+		rc = brs_buf_put_u8(t, '`');
+	if (rc >= 0)
+		rc = brs_buf_append(t, brk, nb);
+	if (rc >= 0)
+		rc = brs_buf_append(t, pfx.data, pfx.len);
+	const uint32_t open = cps(t->data, 0, (uint32_t)t->len);
+	if (rc >= 0 && at == L1->end) {
+		// an empty line: the fences around it in one insertion
+		pa = pb = (struct pin){at, false, open};
+	} else if (rc >= 0) {
+		rc = change_tmp(e, at, 0);
+		brs_buf_reset(t);
+		if (sa == sb)
+			pa = pb = (struct pin){pa.pos, pa.pos == at, 0};
+	}
+	line_brk(e, l1, &brk, &nb);
+	if (rc >= 0)
+		rc = brs_buf_append(t, brk, nb);
+	if (rc >= 0)
+		rc = brs_buf_append(t, pfx.data, pfx.len);
+	for (uint32_t i = 0; i < ticks && rc >= 0; i++)
+		rc = brs_buf_put_u8(t, '`');
+	if (rc >= 0)
+		rc = change_tmp(e, L1->end, 0);
+	brs_buf_free(&pfx);
+	return rc < 0 ? rc : emit(e, pa, pb, edit, out);
+}
+
+static int code_block(struct ed *e, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t l0, l1;
+	sel_lines(e, sa, sb, &l0, &l1);
+	const uint32_t f = fence_of(e, l0);
+	if (f == NONE || fence_of(e, l1) != f)
+		return wrap_lines(e, l0, l1, sa, sb, edit, out);
+	BRS_TRY(unwrap(e, f));
+	const struct pin pa = {sa, true, 0}, pb = {sb, sa == sb, 0};
+	return emit(e, pa, pb, edit, out);
+}
+
+
+/* =========================================================
+ * Shift-Return
+ * ========================================================= */
+
+static int line_break(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t b;
+	BRS_TRY(byte_of(e, caret, &b));
+	const uint32_t li	 = line_of(e, b);
+	const struct line *L = &e->lines.v[li];
+	if (b > L->end) // between CR and LF
+		b = L->end;
+	if (b < L->body)
+		return BRS_DONE;
+	if (L->item != NONE && b < e->boxes.v[L->item].text)
+		b = e->boxes.v[L->item].text;
+	const char *brk;
+	uint32_t n;
+	line_brk(e, li, &brk, &n);
+	brs_buf_t *t = &e->tmp;
+	brs_buf_reset(t);
+	BRS_TRY(brs_buf_append(t, brk, n));
+	BRS_TRY(prefix(e, L, false, t));
+	if (t->len == n)
+		return BRS_DONE;
+	BRS_TRY(change_tmp(e, b, 0));
+	const struct pin pin = {b, true, 0};
+	return emit(e, pin, pin, edit, out);
+}
+
+
+/* =========================================================
+ * moving list items
+ * ========================================================= */
+
+// the ancestor of bi (or bi) whose parent is box, NONE if box does not hold it
+static uint32_t child_of(const struct ed *e, uint32_t bi, uint32_t box) {
+	for (uint32_t x = bi; x != NONE; x = e->boxes.v[x].parent)
+		if (e->boxes.v[x].parent == box)
+			return x;
+	return NONE;
+}
+
+// the item after each in its list (from the links back)
+static uint32_t *next_items(const struct ed *e) {
+	uint32_t *nx = malloc(e->boxes.n * sizeof *nx);
+	if (!nx)
+		return NULL;
+	for (size_t i = 0; i < e->boxes.n; i++)
+		nx[i] = NONE;
+	for (uint32_t bi = 1; bi < e->boxes.n; bi++)
+		if (e->boxes.v[bi].type == BOX_ITEM && e->boxes.v[bi].prev != NONE)
+			nx[e->boxes.v[bi].prev] = bi;
+	return nx;
+}
+
+// the edit that turns e's text into b[0, blen), the selection [sel_start, sel_end) of the new text
+static int diff_edit(const struct ed *e, const uint8_t *b, uint32_t blen, uint32_t sel_start, uint32_t sel_end, struct brs_md_edit_t *edit,
+		brs_buf_t *out) {
+	const uint8_t *a = e->s;
+	uint32_t k = 0, j = 0;
+	while (k < e->len && k < blen && a[k] == b[k])
+		k++;
+	while (k > 0 && ((k < e->len && (a[k] & 0xc0) == 0x80) || (k < blen && (b[k] & 0xc0) == 0x80)))
+		k--;
+	while (j < e->len - k && j < blen - k && a[e->len - 1 - j] == b[blen - 1 - j])
+		j++;
+	while (j > 0 && (a[e->len - j] & 0xc0) == 0x80)
+		j--;
+	BRS_TRY(brs_buf_append(out, b + k, blen - k - j));
+	BRS_TRY(brs_buf_cstr(out));
+	*edit = (struct brs_md_edit_t){cps(a, 0, k), cps(a, k, e->len - j), sel_start, sel_end};
+	return BRS_OK;
+}
+
+// the items Q (in their new order) take the places P of the list (n of each): the indentation
+// of the place, so the structure stays as it was, and an ordered one the number as written at the
+// next ordered place; the lines in them move along. Made where they are, before they move
+static int fit_items(struct ed *e, const uint32_t *P, const uint32_t *Q, uint32_t n) {
+	const struct box *bx = e->boxes.v;
+	for (uint32_t i = 0, on = 0; i < n; i++) {
+		const struct box *b	 = &bx[Q[i]];
+		const int32_t ind	 = (int32_t)bx[P[i]].rcol - (int32_t)b->rcol;
+		const struct line *L = &e->lines.v[b->line];
+		// the indentation first: an insertion before the replacement of the digits
+		if (ind > 0)
+			BRS_TRY(insert_spaces(e, b->mark, (uint32_t)ind));
+		else if (ind < 0)
+			BRS_TRY(remove_cols(e, L, b->ind, b->mark, (uint32_t)-ind));
+		int32_t width = 0;
+		while (!b->bullet && on < n && bx[P[on]].bullet)
+			on++;
+		if (!b->bullet && on < n) {
+			const struct box *p = &bx[P[on++]];
+			const uint32_t len = p->mark_end - 1 - p->mark, cur = b->mark_end - 1 - b->mark;
+			if (len != cur || memcmp(e->s + p->mark, e->s + b->mark, len)) {
+				BRS_TRY(change(e, b->mark, cur, e->s + p->mark, len));
+				width = (int32_t)len - (int32_t)cur;
+			}
+		}
+		BRS_TRY(shift_lines(e, Q[i], ind + width, Q[i], false));
+	}
+	return BRS_OK;
+}
+
+// the text of an edit made: text with del code points at pos replaced by ins
+static int apply_edit(const uint8_t *s, uint32_t len, const struct brs_md_edit_t *ed, const brs_buf_t *ins, brs_buf_t *out) {
+	const size_t a = brs_utf8_offset((const char *)s, len, ed->pos), b = brs_utf8_offset((const char *)s, len, ed->pos + ed->del);
+	BRS_TRY(brs_buf_append(out, s, a));
+	BRS_TRY(brs_buf_append(out, ins->data, ins->len));
+	return brs_buf_append(out, s + b, len - b);
+}
+
+static int move_item(struct ed *e, uint32_t sa, uint32_t sb, bool down, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t l0, l1;
+	sel_lines(e, sa, sb, &l0, &l1);
+	if (!mark_items(e, l0, l1))
+		return BRS_DONE;
+	const struct box *bx = e->boxes.v;
+	uint32_t first = NONE, last = NONE;
+	for (uint32_t bi = 1; bi < e->boxes.n; bi++)
+		if (bx[bi].sel) {
+			first = first == NONE ? bi : first;
+			last  = bi;
+		}
+	// the list: of the first item, or further out until it holds all of them
+	uint32_t list = bx[first].parent;
+	for (uint32_t bi = first; bi < e->boxes.n; bi++)
+		while (bx[bi].sel && child_of(e, bi, list) == NONE)
+			list = bx[list].parent;
+	uint32_t g0 = child_of(e, first, list), g1 = child_of(e, last, list);
+	const struct pin pa = {sa, true, 0}, pb = {sb, true, 0};
+	if (bx[g0].type != BOX_ITEM || bx[g1].type != BOX_ITEM)
+		return emit(e, pa, pb, edit, out);
+	uint32_t *nx = next_items(e), *P = NULL;
+	if (!nx)
+		return BRS_ERR_NOMEM;
+	// the items from g0 on in its list, up to g1, and the one they swap with
+	for (uint32_t x = g0, end = g1; x != NONE && bx[x].line <= bx[end].line; x = nx[x])
+		g1 = x;
+	const uint32_t other = down ? nx[g1] : bx[g0].prev;
+	brs_buf_t ins1 = BRS_BUF_INIT, t1 = BRS_BUF_INIT, t2 = BRS_BUF_INIT;
+	struct ed e1;
+	memset(&e1, 0, sizeof e1);
+	int rc = BRS_OK;
+	if (other == NONE) {
+		rc = emit(e, pa, pb, edit, out);
+		goto done;
+	}
+	// A, the items first, and B after them trade places: from the indentation of the first item to
+	// the end of the last line of the last one
+	const uint32_t a0 = down ? g0 : other, a1 = down ? g1 : other, b0 = down ? other : g0, b1 = down ? other : g1;
+	uint32_t n = 0, na = 0;
+	for (uint32_t x = a0; x != NONE; x = nx[x]) {
+		n++;
+		na += x == a1 ? n : 0;
+		if (x == b1)
+			break;
+	}
+	if (!(P = malloc(2 * (size_t)n * sizeof *P))) {
+		rc = BRS_ERR_NOMEM;
+		goto done;
+	}
+	uint32_t *Q = P + n;
+	for (uint32_t x = a0, i = 0; i < n; i++, x = nx[x])
+		P[i] = x;
+	for (uint32_t i = 0; i < n; i++)
+		Q[i] = P[(i + na) % n];
+	// first each item fits its new place, where it is
+	struct brs_md_edit_t ed1;
+	rc = fit_items(e, P, Q, n);
+	if (rc >= 0)
+		rc = emit(e, pa, pb, &ed1, &ins1);
+	if (rc >= 0)
+		rc = apply_edit(e->s, e->len, &ed1, &ins1, &t1);
+	if (rc >= 0)
+		rc = ed_init(&e1, (const char *)t1.data, t1.len);
+	if (rc < 0)
+		goto done;
+	// then they move: the lines are the same, their prefixes before the items too
+	const struct line *L = e1.lines.v;
+	const uint32_t la = bx[a0].line, lb = bx[b0].line, al = bx[a1].last, bl = bx[b1].last;
+	const uint32_t aa = L[la].start + (bx[a0].ind - e->lines.v[la].start), ae = L[al].end, an = L[al].next;
+	const uint32_t ba = L[lb].start + (bx[b0].ind - e->lines.v[lb].start), be = L[bl].end;
+	rc = brs_buf_append(&t2, t1.data, aa);
+	if (rc >= 0)
+		rc = brs_buf_append(&t2, t1.data + ba, be - ba);
+	if (rc >= 0)
+		rc = brs_buf_append(&t2, t1.data + ae, an - ae);
+	if (rc >= 0)
+		rc = brs_buf_append(&t2, t1.data + an, ba - an);
+	if (rc >= 0)
+		rc = brs_buf_append(&t2, t1.data + aa, ae - aa);
+	if (rc >= 0)
+		rc = brs_buf_append(&t2, t1.data + be, t1.len - be);
+	if (rc < 0)
+		goto done;
+	// the selection goes with the moved items
+	const uint32_t gs = down ? aa : ba, ge = down ? ae : be, at = down ? aa + (be - ba) + (ba - ae) : aa;
+	const uint32_t s1 = (uint32_t)brs_utf8_offset((const char *)t1.data, t1.len, ed1.sel_start);
+	const uint32_t s2 = (uint32_t)brs_utf8_offset((const char *)t1.data, t1.len, ed1.sel_end);
+	const uint32_t p1 = at + (s1 < gs ? 0 : MIN(s1, ge) - gs), p2 = at + (s2 < gs ? 0 : MIN(s2, ge) - gs);
+	rc = diff_edit(e, t2.data, (uint32_t)t2.len, cps(t2.data, 0, p1), cps(t2.data, 0, p2), edit, out);
+done:
+	ed_free(&e1);
+	brs_buf_free(&ins1);
+	brs_buf_free(&t1);
+	brs_buf_free(&t2);
+	free(P);
+	free(nx);
+	return rc;
+}
+
+
+/* =========================================================
+ * rules and tables
+ * ========================================================= */
+
+// block, lines separated by '\n', on lines of its own at the caret: on the caret's line if it
+// is blank, otherwise after it (after a blank line if it is a paragraph line); a line for the
+// caret after it. In the containers of the line; the caret goes to byte at of block (past the
+// end: the line after)
+static int insert_block(struct ed *e, uint32_t caret, const char *block, size_t len, size_t at, struct brs_md_edit_t *edit,
+		brs_buf_t *out) {
+	uint32_t b;
+	BRS_TRY(byte_of(e, caret, &b));
+	uint32_t li			 = line_of(e, b);
+	const struct line *L = &e->lines.v[li];
+	if (L->kind == L_FENCE || L->kind == L_CODE || L->kind == L_INDENTED)
+		return BRS_DONE;
+	if (L->kind == L_TEXT && L->level && li + 1 < e->lines.n) // a setext heading: after its underline
+		L = &e->lines.v[++li];
+	const bool here = L->blank && L->item == NONE && !(li && e->lines.v[li - 1].kind == L_TEXT);
+	const bool sep	= !here && L->kind == L_TEXT;
+	const char *brk;
+	uint32_t nb;
+	line_brk(e, li, &brk, &nb);
+	// the containers for each new line, a space after a '>'
+	brs_buf_t pfx = BRS_BUF_INIT, *t = &e->tmp;
+	int rc = prefix(e, L, false, &pfx);
+	if (rc >= 0 && pfx.len && pfx.data[pfx.len - 1] == '>')
+		rc = brs_buf_put_u8(&pfx, ' ');
+	brs_buf_reset(t);
+	if (rc >= 0 && sep) {
+		// the blank line: the markers without the white space after them
+		size_t n = pfx.len;
+		while (n && is_ws(pfx.data[n - 1]))
+			n--;
+		rc = brs_buf_append(t, brk, nb);
+		if (rc >= 0)
+			rc = brs_buf_append(t, pfx.data, n);
+	}
+	if (rc >= 0 && !here)
+		rc = brs_buf_append(t, brk, nb);
+	if (rc >= 0)
+		rc = brs_buf_append(t, pfx.data, pfx.len);
+	size_t cat = SIZE_MAX;
+	for (size_t i = 0; i < len && rc >= 0; i++) {
+		if (i == at)
+			cat = t->len;
+		if (block[i] != '\n')
+			rc = brs_buf_put_u8(t, (uint8_t)block[i]);
+		else if ((rc = brs_buf_append(t, brk, nb)) >= 0)
+			rc = brs_buf_append(t, pfx.data, pfx.len);
+	}
+	if (rc >= 0)
+		rc = brs_buf_append(t, brk, nb);
+	if (rc >= 0)
+		rc = brs_buf_append(t, pfx.data, pfx.len);
+	brs_buf_free(&pfx);
+	if (rc < 0)
+		return rc;
+	if (cat == SIZE_MAX)
+		cat = t->len;
+	const uint32_t pos = here ? L->start : L->end;
+	BRS_TRY(change_tmp(e, pos, here ? L->end - L->start : 0));
+	const struct pin pin = {pos, false, cps(t->data, 0, (uint32_t)cat)};
+	return emit(e, pin, pin, edit, out);
+}
+
+
+/* =========================================================
+ * links
+ * ========================================================= */
+
+// an inline link at o, its '[': the end of it and its destination [*ds, *de)
+static bool inline_link(const uint8_t *s, uint32_t o, uint32_t end, uint32_t *close, uint32_t *ds, uint32_t *de) {
+	uint32_t p = o + 1;
+	int depth  = 0;
+	for (; p < end; p++) {
+		if (s[p] == '\\' && p + 1 < end)
+			p++;
+		else if (s[p] == '[')
+			depth++;
+		else if (s[p] == ']' && depth-- == 0)
+			break;
+	}
+	if (p + 1 >= end || s[p + 1] != '(')
+		return false;
+	for (p += 2; p < end && is_ws(s[p]);)
+		p++;
+	*ds = p;
+	if (p < end && s[p] == '<') {
+		for (*ds = ++p; p < end && s[p] != '>' && s[p] != '<'; p++)
+			if (s[p] == '\\' && p + 1 < end)
+				p++;
+		if (p >= end || s[p] != '>')
+			return false;
+		*de = p++;
+	} else {
+		for (depth = 0; p < end && !is_ws(s[p]); p++) {
+			if (s[p] == '\\' && p + 1 < end)
+				p++;
+			else if (s[p] == '(')
+				depth++;
+			else if (s[p] == ')' && depth-- == 0)
+				break;
+		}
+		*de = p;
+	}
+	// a title, then ')'
+	while (p < end && is_ws(s[p]))
+		p++;
+	if (p < end && (s[p] == '"' || s[p] == '\'')) {
+		const uint8_t q = s[p];
+		for (p++; p < end && s[p] != q; p++)
+			if (s[p] == '\\' && p + 1 < end)
+				p++;
+		for (p++; p < end && is_ws(s[p]);)
+			p++;
+	}
+	if (p >= end || s[p] != ')')
+		return false;
+	*close = p + 1;
+	return true;
+}
+
+// s[a, b) starts with the ASCII p, in any case
+static bool starts_ci(const uint8_t *s, uint32_t a, uint32_t b, const char *p) {
+	for (; *p; p++, a++)
+		if (a >= b || (s[a] | 0x20) != (uint8_t)*p)
+			return false;
+	return true;
+}
+
+static bool is_alpha(uint8_t c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; }
+
+// an address: "scheme://..." , "mailto:...", "www...." without white space
+static bool is_address(const uint8_t *s, uint32_t a, uint32_t b) {
+	for (uint32_t i = a; i < b; i++)
+		if (s[i] <= ' ')
+			return false;
+	if ((starts_ci(s, a, b, "www.") && b - a > 4) || (starts_ci(s, a, b, "mailto:") && b - a > 7))
+		return true;
+	uint32_t p = a;
+	if (p >= b || !is_alpha(s[p]))
+		return false;
+	while (p < b && (is_alpha(s[p]) || (s[p] >= '0' && s[p] <= '9') || in_set(s[p], "+.-")))
+		p++;
+	return p + 3 < b && !memcmp(s + p, "://", 3);
+}
+
+static int add_link(struct ed *e, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	uint32_t l0, l1;
+	sel_lines(e, sa, sb, &l0, &l1);
+	const struct line *L = &e->lines.v[l0];
+	if (l0 != l1 || code_line(L))
+		return BRS_DONE;
+	sa = MIN(sa, L->end);
+	sb = MIN(sb, L->end);
+	// in a link (the innermost): its destination selected, nothing changed
+	uint32_t best = NONE, len = 0, ds = 0, de = 0;
+	for (uint32_t o = L->body; o < L->end && o <= sa; o++) {
+		uint32_t close, d0, d1;
+		if (e->s[o] == '\\')
+			o++;
+		else if (e->s[o] == '[' && inline_link(e->s, o, L->end, &close, &d0, &d1) && sb <= close && (sa < sb || sa < close) &&
+				 (best == NONE || close - o < len)) {
+			best = o;
+			len	 = close - o;
+			ds	 = d0;
+			de	 = d1;
+		}
+	}
+	if (best != NONE) {
+		const struct pin pa = {ds, true, 0}, pb = {de, true, 0};
+		return emit(e, pa, pb, edit, out);
+	}
+	uint32_t a = sa, b = sb;
+	while (a < b && is_ws(e->s[a]))
+		a++;
+	while (b > a && is_ws(e->s[b - 1]))
+		b--;
+	struct pin pin = {a, false, 1};
+	if (a == b) {
+		pin.pos = sa;
+		BRS_TRY(change_str(e, sa, 0, "[]()"));
+	} else if (is_address(e->s, a, b)) {
+		BRS_TRY(change_str(e, a, 0, "[]("));
+		BRS_TRY(change_str(e, b, 0, ")"));
+	} else {
+		BRS_TRY(change_str(e, a, 0, "["));
+		BRS_TRY(change_str(e, b, 0, "]()"));
+		pin = (struct pin){b, false, 2};
+	}
+	return emit(e, pin, pin, edit, out);
+}
+
+
+/* =========================================================
  * the API
  * ========================================================= */
 
@@ -1344,13 +1984,91 @@ int brs_md_outdent(const char *text, size_t len, uint32_t sel_start, uint32_t se
 
 int brs_md_toggle(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_format_t format,
 		struct brs_md_edit_t *edit, brs_buf_t *ins) {
-	if (!edit || !ins || format < BRS_MD_FORMAT_BOLD || format > BRS_MD_FORMAT_QUOTE)
+	if (!edit || !ins || format < BRS_MD_FORMAT_BOLD || format > BRS_MD_FORMAT_CODE_BLOCK)
+		return BRS_ERR_INVALID;
+	struct ed e;
+	uint32_t sa, sb;
+	int rc = selection(&e, text, len, sel_start, sel_end, &sa, &sb);
+	if (rc >= 0) {
+		if (format <= BRS_MD_FORMAT_CODE)
+			rc = toggle_inline(&e, format, sa, sb, edit, ins);
+		else if (format <= BRS_MD_FORMAT_QUOTE)
+			rc = toggle_lines(&e, format, sa, sb, edit, ins);
+		else if (format <= BRS_MD_FORMAT_BODY)
+			rc = set_lines(&e, format, sa, sb, edit, ins);
+		else
+			rc = code_block(&e, sa, sb, edit, ins);
+	}
+	ed_free(&e);
+	return rc;
+}
+
+int brs_md_line_break(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins) {
+	if (!edit || !ins)
+		return BRS_ERR_INVALID;
+	struct ed e;
+	int rc = ed_init(&e, text, len);
+	if (rc >= 0)
+		rc = line_break(&e, caret, edit, ins);
+	ed_free(&e);
+	return rc;
+}
+
+int brs_md_move_item(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, bool down, struct brs_md_edit_t *edit,
+		brs_buf_t *ins) {
+	if (!edit || !ins)
 		return BRS_ERR_INVALID;
 	struct ed e;
 	uint32_t sa, sb;
 	int rc = selection(&e, text, len, sel_start, sel_end, &sa, &sb);
 	if (rc >= 0)
-		rc = format <= BRS_MD_FORMAT_CODE ? toggle_inline(&e, format, sa, sb, edit, ins) : toggle_lines(&e, format, sa, sb, edit, ins);
+		rc = move_item(&e, sa, sb, down, edit, ins);
+	ed_free(&e);
+	return rc;
+}
+
+int brs_md_insert_rule(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins) {
+	if (!edit || !ins)
+		return BRS_ERR_INVALID;
+	struct ed e;
+	int rc = ed_init(&e, text, len);
+	if (rc >= 0)
+		rc = insert_block(&e, caret, "---", 3, SIZE_MAX, edit, ins);
+	ed_free(&e);
+	return rc;
+}
+
+int brs_md_insert_table(const char *text, size_t len, uint32_t caret, unsigned cols, unsigned rows, struct brs_md_edit_t *edit,
+		brs_buf_t *ins) {
+	if (!edit || !ins || !cols || cols > BRS_MD_TABLE_MAX || rows > BRS_MD_TABLE_MAX)
+		return BRS_ERR_INVALID;
+	// "|  |  |", "| --- | --- |", then the rows like the header
+	brs_buf_t t = BRS_BUF_INIT;
+	int rc		= BRS_OK;
+	for (unsigned r = 0; r < rows + 2 && rc >= 0; r++) {
+		rc = brs_buf_append(&t, r ? "\n|" : "|", r ? 2 : 1);
+		for (unsigned c = 0; c < cols && rc >= 0; c++)
+			rc = r == 1 ? brs_buf_append(&t, " --- |", 6) : brs_buf_append(&t, "  |", 3);
+	}
+	struct ed e;
+	memset(&e, 0, sizeof e);
+	if (rc >= 0)
+		rc = ed_init(&e, text, len);
+	if (rc >= 0)
+		rc = insert_block(&e, caret, (const char *)t.data, t.len, 2, edit, ins);
+	ed_free(&e);
+	brs_buf_free(&t);
+	return rc;
+}
+
+int brs_md_link(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, struct brs_md_edit_t *edit, brs_buf_t *ins) {
+	if (!edit || !ins)
+		return BRS_ERR_INVALID;
+	struct ed e;
+	uint32_t sa, sb;
+	int rc = selection(&e, text, len, sel_start, sel_end, &sa, &sb);
+	if (rc >= 0)
+		rc = add_link(&e, sa, sb, edit, ins);
 	ed_free(&e);
 	return rc;
 }
