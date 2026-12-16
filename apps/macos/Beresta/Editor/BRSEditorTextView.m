@@ -100,6 +100,12 @@
 	return types;
 }
 
+// never inside an attachment link: the caret of a drag and where its text lands
+- (NSUInteger)characterIndexForInsertionAtPoint:(NSPoint)point {
+	const NSUInteger i = [super characterIndexForInsertionAtPoint:point];
+	return self.host && i != NSNotFound ? [self.host textView:self insertionIndexForIndex:i] : i;
+}
+
 - (NSDragOperation)dragOperationForDraggingInfo:(id<NSDraggingInfo>)info type:(NSPasteboardType)type {
 	if (self.isEditable && [self.host textView:self canTakeDrop:info])
 		return NSDragOperationCopy;
@@ -116,18 +122,6 @@
 
 
 /* ==== keys and menus ==== */
-
-// Command-Delete is "Delete Note" in the menu, but in text it deletes to the start of the line,
-// as everywhere else in macOS: a slip of the finger must not throw the note away
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagCapsLock;
-	if (self.window.firstResponder == self && mods == NSEventModifierFlagCommand &&
-			[event.charactersIgnoringModifiers isEqualToString:@"\x7f"]) {
-		[self doCommandBySelector:@selector(deleteToBeginningOfLine:)];
-		return YES;
-	}
-	return [super performKeyEquivalent:event];
-}
 
 - (void)undo:(id)sender {
 	[self.host undo:sender];

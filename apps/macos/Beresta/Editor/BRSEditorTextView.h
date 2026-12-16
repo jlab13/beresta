@@ -29,6 +29,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)textView:(BRSEditorTextView *)textView takeDrop:(id<NSDraggingInfo>)info atIndex:(NSUInteger)index;
 // the range an edit of range must change instead (a part of an attachment link takes the whole)
 - (NSRange)textView:(BRSEditorTextView *)textView rangeForEditOfRange:(NSRange)range;
+// an insertion point moved out of an attachment link (to its nearer edge)
+- (NSUInteger)textView:(BRSEditorTextView *)textView insertionIndexForIndex:(NSUInteger)index;
 - (void)undo:(nullable id)sender;
 - (void)redo:(nullable id)sender;
 - (BOOL)validateMenuItem:(NSMenuItem *)item;

@@ -1,12 +1,32 @@
 #import <XCTest/XCTest.h>
 
 #import "App/BRSActions.h"
+#import "Attachments/BRSAttachmentImport.h"
 #import "Core/BRSLibrary.h"
 #import "Editor/BRSEditorLayoutManager.h"
+#import "Editor/BRSEditorTextView.h"
 #import "Editor/BRSEditorViewController.h"
 
 // the editor view controller off screen, kept in step with the core: the view's text is always
 // the core's (docs/api.md §8)
+// a drop of things on a pasteboard of its own (never the user's)
+@interface BRSFakeDrop : NSObject
+@property NSPasteboard *draggingPasteboard;
+@end
+
+@implementation BRSFakeDrop
+@end
+
+@interface BRSEditorGoneRecorder : NSObject <BRSEditorViewControllerDelegate>
+@property NSUInteger calls;
+@end
+
+@implementation BRSEditorGoneRecorder
+- (void)editorViewControllerNoteDidGoAway:(BRSEditorViewController *)editor {
+	self.calls++;
+}
+@end
+
 @interface BRSEditorTests : XCTestCase
 @end
 
@@ -374,6 +394,90 @@
 	vc.noteID = nil;
 	XCTAssertTrue(vc.textView.enclosingScrollView.isHidden);
 	XCTAssertFalse(vc.textView.isEditable);
+}
+
+static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddeeff)";
+
+- (BOOL)drop:(NSString *)text on:(BRSEditorViewController *)vc atIndex:(NSUInteger)index {
+	NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+	[pb clearContents];
+	[pb setString:text forType:BRSAttachmentLinkPasteboardType];
+	BRSFakeDrop *drop			   = [[BRSFakeDrop alloc] init];
+	drop.draggingPasteboard		   = pb;
+	id<BRSEditorTextViewHost> host = (id<BRSEditorTextViewHost>)vc;
+	BRSEditorTextView *tv		   = (BRSEditorTextView *)vc.textView;
+	BOOL ok = [host textView:tv canTakeDrop:(id<NSDraggingInfo>)drop] && [host textView:tv takeDrop:(id<NSDraggingInfo>)drop atIndex:index];
+	[pb releaseGlobally];
+	return ok;
+}
+
+- (void)testDroppedLinkKeepsTheCaretAfterIt {
+	NSString *note			   = [self noteWithText:@"ab"];
+	BRSEditorViewController *a = [self editorOn:note];
+	BRSEditorViewController *b = [self editorOn:note];
+	XCTAssertTrue([self drop:catLink on:a atIndex:2]);
+	NSString *expected = [@"ab" stringByAppendingString:catLink];
+	XCTAssertEqualObjects(a.textView.string, expected);
+	XCTAssertEqual(a.textView.selectedRange.location, expected.length);
+	[self spin];
+	// another window types before it: the caret stays after the catLink, not before it
+	[b.textView setSelectedRange:NSMakeRange(0, 0)];
+	[self type:@"Z" in:b];
+	[self spin];
+	XCTAssertEqualObjects(a.textView.string, [@"Z" stringByAppendingString:expected]);
+	XCTAssertEqual(a.textView.selectedRange.location, expected.length + 1);
+	[self assertInStep:a note:note];
+}
+
+- (void)testDropInsideALinkLandsAtItsEdge {
+	NSString *text				= [NSString stringWithFormat:@"a%@b", catLink];
+	NSString *note				= [self noteWithText:text];
+	BRSEditorViewController *vc = [self editorOn:note];
+	[self spin];
+	XCTAssertTrue([self drop:@"X" on:vc atIndex:4]); // inside "![кіт]"
+	XCTAssertEqualObjects(vc.textView.string, ([NSString stringWithFormat:@"aX%@b", catLink]));
+	// typed text too: an insertion point inside the catLink goes to its nearer edge
+	[vc.textView insertText:@"Y" replacementRange:NSMakeRange(2 + catLink.length - 2, 0)];
+	XCTAssertEqualObjects(vc.textView.string, ([NSString stringWithFormat:@"aX%@Yb", catLink]));
+	[self assertInStep:vc note:note];
+}
+
+- (void)testRemoteEditEndsAComposition {
+	NSString *note			   = [self noteWithText:@"abc"];
+	BRSEditorViewController *a = [self editorOn:note];
+	BRSEditorViewController *b = [self editorOn:note];
+	[a.textView setSelectedRange:NSMakeRange(3, 0)];
+	[a.textView setMarkedText:@"に" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+	XCTAssertTrue(_lib.composing);
+	[b.textView setSelectedRange:NSMakeRange(0, 0)];
+	[self type:@"Z" in:b];
+	XCTAssertFalse(a.textView.hasMarkedText);
+	[self spin];
+	XCTAssertFalse(_lib.composing);
+	XCTAssertEqualObjects(a.textView.string, @"Zabcに");
+	[self assertInStep:a note:note];
+}
+
+- (void)testDeallocLeavesNoDanglingDelegate {
+	NSString *note = [self noteWithText:@"x"];
+	NSTextView *tv = nil;
+	@autoreleasepool {
+		BRSEditorViewController *vc = [[BRSEditorViewController alloc] initWithLibrary:_lib];
+		vc.noteID					= note;
+		tv							= vc.textView;
+		XCTAssertNotNil(tv.delegate);
+	}
+	XCTAssertNil(tv.delegate);
+}
+
+- (void)testOpeningAPurgedNoteTellsTheDelegate {
+	BRSEditorGoneRecorder *rec	= [[BRSEditorGoneRecorder alloc] init];
+	BRSEditorViewController *vc = [[BRSEditorViewController alloc] initWithLibrary:_lib];
+	vc.delegate					= rec;
+	vc.noteID					= @"00000000000000000000000000000000";
+	XCTAssertNil(vc.noteID);
+	[self spin];
+	XCTAssertEqual(rec.calls, 1u);
 }
 
 @end
