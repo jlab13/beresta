@@ -4,6 +4,9 @@
 #include <unistd.h>
 
 #include "transport/transport_int.h"
+#ifdef BRS_TRANSPORT_CURL
+#include "transport/http.h"
+#endif
 
 
 /* =========================================================
@@ -109,8 +112,14 @@ int brs_etag_header(brs_buf_t *out, const char *etag) {
 
 void brs_tr_init(brs_transport_t *t, const struct brs_transport_ops_t *ops) {
 	memset(t, 0, sizeof *t);
-	t->ops	= ops;
-	t->etag = SIZE_MAX;
+	t->ops		= ops;
+	t->etag		= SIZE_MAX;
+	t->list_max = BRS_LIST_ENTRIES_MAX;
+}
+
+void brs_transport_set_list_max(brs_transport_t *t, size_t n) {
+	if (t)
+		t->list_max = n;
 }
 
 void brs_tr_release(brs_transport_t *t) {
@@ -139,6 +148,8 @@ int brs_tr_etag(brs_transport_t *t, const char *raw, size_t len) {
 int brs_tr_list_add(brs_transport_t *t, const char *name, size_t len, bool dir, uint64_t size, const char *etag, size_t etag_len) {
 	if (!brs_seg_valid(name, len))
 		return BRS_OK;
+	if (t->n_slots >= t->list_max)
+		return BRS_ERR_RANGE;
 	if (t->n_slots == t->cap_slots) {
 		const size_t cap			= t->cap_slots ? t->cap_slots * 2 : 64;
 		struct brs_tr_slot_t *slots = realloc(t->slots, cap * sizeof *slots);
@@ -224,10 +235,17 @@ int brs_transport_exec(brs_transport_t *t, const struct brs_req_t *req, struct b
 	}
 	tr_reset(t);
 	int rc = req_check(req);
+#ifdef BRS_TRANSPORT_CURL
+	if (rc == BRS_OK && t->ops->net)
+		brs_http_begin(&((struct brs_net_t *)t)->http, req);
+#endif
 	if (rc == BRS_OK)
 		rc = t->ops->exec(t, req, resp);
 	if (rc == BRS_OK && resp->status == 0)
 		rc = BRS_ERR_NET;
+	// the storages stop at max_len already; this keeps any of them from handing more on
+	if (rc == BRS_OK && req->kind == BRS_REQ_GET && req->max_len && resp->status == 200 && t->body.len > req->max_len)
+		rc = BRS_ERR_RANGE;
 	if (rc == BRS_OK && req->kind == BRS_REQ_LIST && resp->status == 200)
 		rc = tr_finish_list(t, resp);
 	// the engine counts on it: no file but after a 200 (the storages never make one otherwise,
@@ -435,12 +453,23 @@ out:
 	return rc;
 }
 
-// http(s)://host/path of a webdav(s):// or relay(s):// URI, without its user part
-static int http_url(brs_buf_t *out, bool tls, const struct uri_t *u) {
+// http(s)://host/path of a webdav(s):// or relay(s):// URI, without its user part, and whether
+// it says ?insecure=1 (its only parameter: another one stays in the URL, which is refused)
+static int http_url(brs_buf_t *out, bool tls, const struct uri_t *u, bool *insecure) {
 	if (u->host_len == 0)
 		return BRS_ERR_INVALID;
+	int rc;
+	char *v		   = query_get(u, "insecure", &rc);
+	*insecure	   = v && strcmp(v, "1") == 0;
+	const bool bad = v && strcmp(v, "1") != 0 && strcmp(v, "0") != 0;
+	free(v);
+	BRS_TRY(rc);
+	if (bad)
+		return BRS_ERR_INVALID;
 	BRS_TRY(brs_buf_printf(out, "%s://%.*s%.*s", tls ? "https" : "http", (int)u->host_len, u->host, (int)u->path_len, u->path));
-	if (u->query_len)
+	const bool only_insecure = u->query_len >= 8 && strncmp(u->query, "insecure", 8) == 0 && (u->query_len == 8 || u->query[8] == '=') &&
+							   !memchr(u->query, '&', u->query_len);
+	if (u->query_len && !only_insecure)
 		BRS_TRY(brs_buf_printf(out, "?%.*s", (int)u->query_len, u->query));
 	return brs_buf_cstr(out);
 }
@@ -448,7 +477,8 @@ static int http_url(brs_buf_t *out, bool tls, const struct uri_t *u) {
 static int open_webdav(brs_transport_t **t, const struct uri_t *u, bool tls) {
 	brs_buf_t url = BRS_BUF_INIT;
 	char *user = NULL, *pass = NULL;
-	int rc = http_url(&url, tls, u);
+	bool insecure = false;
+	int rc		  = http_url(&url, tls, u, &insecure);
 	if (rc < 0)
 		goto out;
 	if (u->has_user && !(user = dup_dec(u->user, u->user_len, &rc)))
@@ -457,7 +487,7 @@ static int open_webdav(brs_transport_t **t, const struct uri_t *u, bool tls) {
 		goto out;
 	user						= env_or(user, "BERESTA_WEBDAV_USER");
 	pass						= env_or(pass, "BERESTA_WEBDAV_PASSWORD");
-	struct brs_webdav_cfg_t cfg = {.url = (const char *)url.data, .user = user, .password = pass};
+	struct brs_webdav_cfg_t cfg = {.url = (const char *)url.data, .user = user, .password = pass, .insecure = insecure};
 	rc							= brs_transport_webdav(t, &cfg);
 out:
 	brs_buf_free(&url);
@@ -469,7 +499,8 @@ out:
 static int open_relay(brs_transport_t **t, const struct uri_t *u, bool tls) {
 	brs_buf_t url = BRS_BUF_INIT;
 	char *secret  = NULL;
-	int rc		  = http_url(&url, tls, u);
+	bool insecure = false;
+	int rc		  = http_url(&url, tls, u, &insecure);
 	if (rc < 0)
 		goto out;
 	if (u->has_pass && !(secret = dup_dec(u->pass, u->pass_len, &rc)))
@@ -477,7 +508,7 @@ static int open_relay(brs_transport_t **t, const struct uri_t *u, bool tls) {
 	if (!secret && u->has_user && !(secret = dup_dec(u->user, u->user_len, &rc)))
 		goto out;
 	secret					   = env_or(secret, "BERESTA_RELAY_SECRET");
-	struct brs_relay_cfg_t cfg = {.url = (const char *)url.data, .secret = secret};
+	struct brs_relay_cfg_t cfg = {.url = (const char *)url.data, .secret = secret, .insecure = insecure};
 	rc						   = brs_transport_relay(t, &cfg);
 out:
 	brs_buf_free(&url);

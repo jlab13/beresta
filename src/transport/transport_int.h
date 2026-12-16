@@ -10,6 +10,9 @@
  * ========================================================= */
 
 #define BRS_PATH_MAX 512
+// the most entries a LIST may have (all pages together): a storage that sends more is
+// BRS_ERR_RANGE, so a hostile one cannot exhaust memory
+#define BRS_LIST_ENTRIES_MAX 100000
 
 struct brs_transport_ops_t {
 	// perform a request whose path the common code has checked: BRS_OK with resp->status set,
@@ -41,6 +44,7 @@ struct brs_transport_t {
 	size_t n_slots, cap_slots;
 	struct brs_list_entry_t *entries;
 	size_t cap_entries;
+	size_t list_max; // BRS_LIST_ENTRIES_MAX (tests lower it)
 };
 
 void brs_tr_init(brs_transport_t *t, const struct brs_transport_ops_t *ops);
@@ -57,7 +61,7 @@ bool brs_seg_valid(const char *s, size_t len);
 // the ETag of the response from its raw form (HTTP quotes are dropped)
 int brs_tr_etag(brs_transport_t *t, const char *raw, size_t len);
 // add a list entry from its raw name (without a trailing '/'); names that are not valid
-// segments are skipped. A directory gets size 0 and no ETag
+// segments are skipped. A directory gets size 0 and no ETag. BRS_ERR_RANGE past list_max
 int brs_tr_list_add(brs_transport_t *t, const char *name, size_t len, bool dir, uint64_t size, const char *etag, size_t etag_len);
 
 
@@ -78,10 +82,16 @@ int brs_etag_header(brs_buf_t *out, const char *etag);
  * the storages
  * ========================================================= */
 
+// the most entries of a LIST (BRS_LIST_ENTRIES_MAX; tests lower it)
+void brs_transport_set_list_max(brs_transport_t *t, size_t n);
+
 #ifdef BRS_TRANSPORT_CURL
 // timeouts of the network storages in seconds (tests shorten them): connecting, and a transfer
 // that moved no byte for that long
 void brs_transport_set_timeouts(brs_transport_t *t, long connect_s, long idle_s);
+// the time a whole request may take, in seconds, before the time its body needs at the
+// slowest rate we wait for (BRS_HTTP_DEADLINE_S, plus a second for every 64 KiB)
+void brs_transport_set_deadline(brs_transport_t *t, long total_s);
 // S3, relay: the entries of a list page (0: the server's default), so tests reach the next pages
 void brs_transport_set_page_size(brs_transport_t *t, unsigned n);
 // relay: how often the listener pings and how long it waits for the pong (30 s and 10 s)

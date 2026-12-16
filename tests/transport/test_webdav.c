@@ -127,6 +127,22 @@ TEST(dav_open_uris) {
 	CHECK_EQ_INT(brs_transport_open(&t, "webdav://u:%zz@host/"), BRS_ERR_INVALID);
 	const struct brs_webdav_cfg_t q = {.url = "http://host/a?b"};
 	CHECK_EQ_INT(brs_transport_webdav(&t, &q), BRS_ERR_INVALID);
+
+	// a password in the clear: to a loopback host, or when asked for
+	CHECK_EQ_INT(brs_transport_open(&t, "webdav://u:p@nas.lan/dav"), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_transport_open(&t, "webdav://u:p@nas.lan/dav?x=1"), BRS_ERR_INVALID);
+	CHECK_OK(brs_transport_open(&t, "webdav://u:p@nas.lan/dav?insecure=1"));
+	brs_transport_free(t);
+	const struct brs_webdav_cfg_t lan = {.url = "http://nas.lan/dav", .user = "u", .password = "p"};
+	CHECK_EQ_INT(brs_transport_webdav(&t, &lan), BRS_ERR_INVALID);
+	const struct brs_webdav_cfg_t lan_ok = {.url = "http://nas.lan/dav", .user = "u", .password = "p", .insecure = true};
+	CHECK_OK(brs_transport_webdav(&t, &lan_ok));
+	brs_transport_free(t);
+	snprintf(uri, sizeof uri, "webdav://u:p@127.0.0.1:%d/root?insecure=1", g_port);
+	CHECK_OK(brs_transport_open(&t, uri));
+	CHECK_OK(brs_transport_exec(t, &r, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+	brs_transport_free(t);
 }
 
 int main(void) {

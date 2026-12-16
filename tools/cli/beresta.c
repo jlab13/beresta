@@ -500,7 +500,7 @@ static int export_note(void *arg, const struct brs_note_t *n) {
 	for (int i = 0; i < c->n_folders; i++)
 		if (!strcmp(c->folders[i], n->folder))
 			sub = c->names[i];
-	char dir[4096], name[512], path[4096];
+	char dir[4096], name[512], path[sizeof dir + sizeof name + 32];
 	snprintf(dir, sizeof dir, "%s%s%s", c->dir, *sub ? "/" : "", sub);
 	mkdir(dir, 0755);
 	file_name(n->title, name, sizeof name);
