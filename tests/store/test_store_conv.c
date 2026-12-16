@@ -55,6 +55,7 @@ struct peer_t {
 	struct ui_t ui;
 	bool has_bak; // bak holds a copy of the database made under this device id
 	bool catchup; // restored: its own segments come back to it, as the engine sends them
+	bool spare;	  // restored: a slot is kept for the ghost of its id if it forks
 	char bak[320];
 };
 
@@ -131,6 +132,14 @@ struct net_t {
 	size_t next[MAXP][MAXP];
 };
 
+// slots taken or kept for ghosts
+static size_t slots(const struct net_t *net) {
+	size_t n = net->n_peers;
+	for (size_t i = 0; i < net->n_peers; i++)
+		n += net->peers[i].used && net->peers[i].spare;
+	return n;
+}
+
 struct collect_t {
 	struct seg_t *seg;
 	size_t cap;
@@ -171,6 +180,7 @@ static int rehome(struct net_t *net, size_t i) {
 		return BRS_ERR_CONFLICT;
 	if (net->n_peers == MAXP)
 		return BRS_ERR_STATE;
+	p->spare = false;
 	uint64_t dev;
 	const int rc = brs_store_rehome(p->s, &dev);
 	LOG("p%zu rehome %016llx -> %016llx: %d\n", i, (unsigned long long)p->device, (unsigned long long)dev, rc);
@@ -720,8 +730,9 @@ static int random_action(struct net_t *net, size_t i, uint64_t *seed) {
 		// the database comes back from the backup; the actions after may write before it syncs.
 		// Everything is sent to it again (it lost what came after the backup), its own segments
 		// too, from the first (the engine sends them from own_sent + 1)
-		if (net->n_peers >= MAXP - 1 || !p->has_bak)
+		if (!p->has_bak || (!p->spare && slots(net) >= MAXP))
 			return BRS_OK;
+		p->spare = true;
 		doc_close(p);
 		brs_store_close(p->s);
 		p->s = NULL;
@@ -781,7 +792,7 @@ static int compare_all(struct net_t *net, uint64_t seed0, const char *when) {
 }
 
 static int add_peer_from(struct net_t *net, const struct snap_t *sn, uint64_t now, size_t *out) {
-	if (net->n_peers == MAXP)
+	if (slots(net) >= MAXP)
 		return BRS_DONE;
 	const size_t k = net->n_peers;
 	BRS_TRY(peer_open(&net->peers[k], now));
@@ -845,7 +856,7 @@ static int run(uint64_t seed0, int steps) {
 		} else if (what < 94) {
 			// a new device joins from a snapshot (current or old)
 			const size_t j = test_rand(&seed) % net->n_peers;
-			if (!net->peers[j].used || net->n_peers == MAXP)
+			if (!net->peers[j].used || slots(net) >= MAXP)
 				continue;
 			struct snap_t sn;
 			if ((rc = take_snapshot(net, j, &sn)) >= 0) {
@@ -927,7 +938,7 @@ static int run(uint64_t seed0, int steps) {
 			brs_vv_free(&sn.covers);
 		}
 		// old snapshots + all ops: new peers join, settle, everything equal
-		for (size_t q = 0; q < 2 && n_snaps && !failed && net->n_peers < MAXP; q++) {
+		for (size_t q = 0; q < 2 && n_snaps && !failed && slots(net) < MAXP; q++) {
 			size_t k;
 			const struct snap_t *use = &snaps[test_rand(&seed) % n_snaps];
 			if (add_peer_from(net, use, T0 + 400 * DAY, &k) < 0) {
@@ -943,7 +954,7 @@ static int run(uint64_t seed0, int steps) {
 				failed |= compare_all(net, seed0, "after a join from an old snapshot");
 		}
 		// a fresh store that gets every segment, in a causal order of its own
-		if (!failed && net->n_peers < MAXP) {
+		if (!failed && slots(net) < MAXP) {
 			size_t k;
 			add_peer_from(net, NULL, T0 + 500 * DAY, &k);
 			int rc = settle(net);

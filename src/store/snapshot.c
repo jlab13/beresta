@@ -373,6 +373,13 @@ static int host_apply(void *ctx, const struct brs_op_t *ops, size_t n) { return 
 
 static int host_applied(void *ctx, brs_vv_t *out) { return brs_store_applied(ctx, out); }
 
+// own ops up to it are those on the storage: the engine sends the own ones after it back, to
+// be compared (a database restored from a backup brings its own_sent back with it)
+static int host_own_sent(void *ctx, uint64_t *seq) {
+	*seq = ((brs_store_t *)ctx)->own_sent;
+	return BRS_OK;
+}
+
 static int host_export(void *ctx, brs_buf_t *out, brs_vv_t *covers) { return brs_store_snapshot_export(ctx, out, covers); }
 
 static int host_import(void *ctx, const uint8_t *data, size_t len, const brs_vv_t *covers) {
@@ -429,6 +436,7 @@ void brs_store_host(brs_store_t *s, struct brs_sync_host_t *out) {
 			.own_ops		 = host_own_ops,
 			.apply			 = host_apply,
 			.applied		 = host_applied,
+			.own_sent		 = host_own_sent,
 			.snapshot_export = host_export,
 			.snapshot_import = host_import,
 			.blobs_to_upload = host_to_upload,
