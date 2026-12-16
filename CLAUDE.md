@@ -12,6 +12,7 @@ code and comments in English.
   go into docs/design.md §11 with the reason.
 
 ## Layout
+
 ```
 include/beresta/   public headers: beresta.h (the API, src/api), sync.h (requests Apple performs), errors.h
 src/util/          buffers, varint reader, ids, HLC, UTF-8/UTF-16 offsets, version vectors
@@ -29,15 +30,18 @@ relay/             Cloudflare Worker + Durable Object (storage in R2, realtime p
 tests/<module>/    one test directory per module; tests/test.h is the harness
 third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
 ```
+
 Each module is a static library `brs_<module>` made with `brs_module()` in its own
 `src/<module>/CMakeLists.txt`; modules include each other as `"util/buf.h"`.
 
 ## Build and test
+
 ```
 cmake -S . -B build -G Ninja -DBRS_SANITIZE=ON     # ASan + UBSan; -DBRS_WERROR=ON in checks
 cmake --build build
 ctest --test-dir build --output-on-failure        # -R <name> for one
 ```
+
 System libraries via pkg-config (Homebrew here): libsodium, zstd, libcurl. Linux:
 `scripts/linux-test.sh` builds and runs ctest in Apple's `container` (Ubuntu 24.04, gcc). The
 containers on this Mac have no outbound network (vmnet NAT broken), so the host fetches and
@@ -46,6 +50,7 @@ container installs them offline. `tests/cli/test_cli.sh` is the end-to-end test 
 libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 
 ## Code conventions
+
 - Style: `.clang-format` (the user's, from orion-sw/cored: LLVM, tabs, 140 columns). Run
   `clang-format -i` on every changed `.c`/`.h` (never on third_party/) before committing.
 - Names: functions `brs_<module>_<verb>` (util and crypto have short ones: `brs_buf_*`,
@@ -68,10 +73,12 @@ libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
   `code` span: Prettier then prints the next line unindented (it renders the same, but reads oddly).
 
 ## Tests
+
 `tests/<module>/CMakeLists.txt` with `brs_test(<name> <source> DEPS ...)`; `tests/test.h` gives
 TEST/CHECK/RUN. Randomized tests take their seed from `BRS_TEST_SEED` and print it on failure.
 
 ## Git
+
 - Branch `main`. Parallel agents work in worktrees `~/src/c/beresta-wt/<name>` on branches
   `agent/<name>`, each touching only its own module, its tests and its part of the docs; the lead
   merges them into main.
