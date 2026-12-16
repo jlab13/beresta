@@ -111,6 +111,19 @@ int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int6
 	return BRS_OK;
 }
 
+int store_text_rebuild(brs_store_t *s, const brs_id_t *note, brs_text_t **out) {
+	brs_text_t *t;
+	BRS_TRY(base_load(s, note, &t));
+	int64_t upto = 0;
+	const int rc = replay(s, note, t, &upto);
+	if (rc < 0) {
+		brs_text_free(t);
+		return rc;
+	}
+	*out = t;
+	return BRS_OK;
+}
+
 int store_text_save(brs_store_t *s, const brs_id_t *note, const brs_text_t *t, int64_t upto) {
 	brs_buf_t state = BRS_BUF_INIT;
 	int rc			= brs_text_encode(t, &state);

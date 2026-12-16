@@ -2252,6 +2252,168 @@ TEST(blob_tie_unsigned) {
 	brs_buf_free(&enc[1]);
 }
 
+// own ops after `after`, as a segment
+static int own_seg(brs_store_t *s, uint64_t after, struct seg_t *g) {
+	memset(g, 0, sizeof *g);
+	struct collect_t c = {.seg = g};
+	return brs_store_own_ops(s, after, collect_op, &c);
+}
+
+static uint64_t seg_last(const struct seg_t *g) { return g->n ? g->ops[g->n - 1].seq + g->ops[g->n - 1].span - 1 : 0; }
+
+static bool same_state(brs_store_t *a, brs_store_t *b) {
+	brs_buf_t da = BRS_BUF_INIT, db = BRS_BUF_INIT;
+	bool same = dump(a, &da) >= 0 && dump(b, &db) >= 0 && !strcmp((char *)da.data, (char *)db.data);
+	if (!same)
+		fprintf(stderr, "  a:\n%s  b:\n%s", da.data ? (char *)da.data : "", db.data ? (char *)db.data : "");
+	brs_buf_free(&da);
+	brs_buf_free(&db);
+	return same;
+}
+
+static bool has_text(brs_store_t *s, const brs_id_t *n, const char *want) {
+	char t[512];
+	if (text_of(s, n, t, sizeof t) < 0)
+		return false;
+	if (strstr(t, want))
+		return true;
+	fprintf(stderr, "  [%s] lacks [%s]\n", t, want);
+	return false;
+}
+
+TEST(fork_rehome) {
+	struct peer_t a, b;
+	CHECK_OK(peer_open(&a, "lib.db"));
+	CHECK_OK(peer_open(&b, NULL));
+	char db[300], bak[300], bak2[300];
+	snprintf(db, sizeof db, "%s/lib.db", a.dir);
+	snprintf(bak, sizeof bak, "%s/backup.db", a.dir);
+	snprintf(bak2, sizeof bak2, "%s/backup2.db", a.dir);
+	const uint64_t old = brs_store_device(a.s);
+	brs_id_t n1, n2, n3, n4, n5;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "спільна основа", strlen("спільна основа"), &n1));
+	struct seg_t up1, up2, mine, up3, more;
+	CHECK_OK(own_seg(a.s, 0, &up1));
+	CHECK_OK(brs_store_apply(b.s, up1.ops, up1.n));
+	brs_store_close(a.s);
+	CHECK_OK(copy_file(db, bak));
+	CHECK_OK(reopen_at(&a, db));
+	// what the storage gets from a after the backup
+	a.now += 1000;
+	// the first op after the backup edits n1: its CRDT ids are those the restored copy gives
+	// its own edits of n1, so they must be renumbered
+	CHECK_OK(edit_doc(a.s, &n1, 0, 0, "з a: "));
+	CHECK_OK(brs_store_note_create(a.s, NULL, "втрачена", strlen("втрачена"), &n2));
+	CHECK_OK(own_seg(a.s, seg_last(&up1), &up2));
+	CHECK_OK(brs_store_apply(b.s, up2.ops, up2.n));
+	brs_store_close(a.s);
+
+	// restored, and it writes before it syncs: inserts after its own new text, a delete of it,
+	// a delete of the old text, a new note
+	CHECK_OK(reopen_at(&a, bak));
+	a.now += 1000;
+	brs_doc_t *d;
+	CHECK_OK(brs_doc_open(a.s, &n1, &d));
+	struct ui_t ui = {.calls = 0};
+	snprintf(ui.text, sizeof ui.text, "%s", brs_doc_text(d, NULL));
+	brs_doc_set_listener(d, ui_apply, &ui);
+	const size_t len = brs_doc_length(d);
+	CHECK_OK(ui_edit(d, &ui, len, 0, " ХY"));
+	CHECK_OK(ui_edit(d, &ui, len + 2, 0, "Z")); // between Х and Y: origins in the new text
+	CHECK_OK(ui_edit(d, &ui, len - 2, 4, ""));	// "ва Х": one range across the fork point
+	CHECK_OK(ui_edit(d, &ui, 0, 8, ""));		// "спільна " goes
+	CHECK(doc_is(d, &ui, "осноZY"));
+	CHECK_OK(brs_store_note_create(a.s, NULL, "нова", strlen("нова"), &n3));
+	CHECK_OK(edit_doc(a.s, &n3, 4, 0, " і ще"));
+	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
+
+	// the storage's ops of a: the first part matches, the second forks
+	CHECK_OK(brs_store_apply(a.s, up1.ops, up1.n));
+	CHECK_EQ_INT(brs_store_apply(a.s, up2.ops, up2.n), BRS_ERR_CONFLICT);
+	bool forked = false;
+	CHECK_OK(brs_store_diverged(a.s, &forked));
+	CHECK(forked);
+	CHECK_EQ_INT(own_seg(a.s, 0, &mine), BRS_ERR_CONFLICT);
+	free(mine.ops);
+	free(mine.data);
+	brs_buf_t snap = BRS_BUF_INIT;
+	CHECK_EQ_INT(brs_store_snapshot_export(a.s, &snap, NULL), BRS_ERR_CONFLICT);
+	CHECK_EQ_INT(brs_store_apply(a.s, up1.ops, up1.n), BRS_ERR_CONFLICT);
+	// it stays forked across a restart
+	brs_doc_close(d);
+	brs_store_close(a.s);
+	CHECK_OK(reopen_at(&a, bak));
+	CHECK_OK(brs_store_diverged(a.s, &forked));
+	CHECK(forked);
+	CHECK_OK(brs_doc_open(a.s, &n1, &d));
+	snprintf(ui.text, sizeof ui.text, "%s", brs_doc_text(d, NULL));
+	brs_doc_set_listener(d, ui_apply, &ui);
+
+	uint64_t dev;
+	CHECK_OK(brs_store_rehome(a.s, &dev));
+	CHECK(dev > old);
+	CHECK_EQ_U64(brs_store_device(a.s), dev);
+	CHECK_OK(brs_store_diverged(a.s, &forked));
+	CHECK(!forked);
+	CHECK_EQ_INT(brs_store_rehome(a.s, &dev), BRS_ERR_STATE);
+	CHECK(doc_is(d, &ui, "осноZY"));
+	CHECK(has_text(a.s, &n3, "нова і ще"));
+	// the storage's ops of the old id come in like another device's; the own ones go out
+	CHECK_OK(brs_store_apply(a.s, up1.ops, up1.n));
+	CHECK_OK(brs_store_apply(a.s, up2.ops, up2.n));
+	CHECK(doc_is(d, &ui, "з a: осноZY"));
+	CHECK_OK(own_seg(a.s, 0, &mine));
+	CHECK(mine.n > 0 && mine.ops[0].device == dev && mine.ops[0].seq == 1);
+	CHECK_OK(brs_store_apply(b.s, mine.ops, mine.n));
+	CHECK(same_state(a.s, b.s));
+	CHECK(has_text(b.s, &n2, "втрачена"));
+	CHECK(has_text(b.s, &n3, "нова і ще"));
+	CHECK(has_text(b.s, &n1, "з a: осноZY"));
+	// the document goes on under the new id
+	CHECK_OK(ui_edit(d, &ui, 0, 0, "!"));
+	brs_doc_close(d);
+	struct seg_t tail;
+	CHECK_OK(own_seg(a.s, seg_last(&mine), &tail));
+	CHECK_OK(brs_store_apply(b.s, tail.ops, tail.n));
+	CHECK(has_text(b.s, &n1, "!з a: осноZY"));
+
+	// later the same again, under the new id: a second rehome
+	brs_store_close(a.s);
+	CHECK_OK(copy_file(bak, bak2));
+	CHECK_OK(reopen_at(&a, bak));
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "четверта", strlen("четверта"), &n4));
+	CHECK_OK(own_seg(a.s, seg_last(&tail), &up3));
+	CHECK_OK(brs_store_apply(b.s, up3.ops, up3.n));
+	brs_store_close(a.s);
+	CHECK_OK(reopen_at(&a, bak2));
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "п'ята, довга назва", strlen("п'ята, довга назва"), &n5));
+	// it wrote more than the storage has: the engine asks for what follows the storage's
+	CHECK_EQ_INT(own_seg(a.s, seg_last(&up3), &more), BRS_ERR_CONFLICT);
+	free(more.ops);
+	free(more.data);
+	uint64_t dev2;
+	CHECK_OK(brs_store_rehome(a.s, &dev2));
+	CHECK(dev2 > dev);
+	CHECK_OK(brs_store_apply(a.s, up3.ops, up3.n));
+	CHECK_OK(own_seg(a.s, 0, &more));
+	CHECK_OK(brs_store_apply(b.s, more.ops, more.n));
+	CHECK(same_state(a.s, b.s));
+	CHECK(has_text(a.s, &n4, "четверта"));
+	CHECK(has_text(b.s, &n5, "п'ята"));
+
+	brs_buf_free(&snap);
+	seg_free(&up1);
+	seg_free(&up2);
+	seg_free(&mine);
+	seg_free(&tail);
+	seg_free(&up3);
+	seg_free(&more);
+	peer_close(&a);
+	peer_close(&b);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -2286,5 +2448,6 @@ int main(void) {
 	RUN(far_clock);
 	RUN(rebuild_after_snapshot);
 	RUN(blob_tie_unsigned);
+	RUN(fork_rehome);
 	return test_summary();
 }

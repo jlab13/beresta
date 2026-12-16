@@ -116,6 +116,8 @@ static int blob_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 }
 
 int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) {
+	if (s->diverged)
+		return BRS_ERR_CONFLICT; // it would carry the forked ops under the old ids
 	const size_t start = out->len;
 	int rc			   = brs_buf_put_u8(out, SNAPSHOT_VERSION);
 	if (rc >= 0)
@@ -339,11 +341,25 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 int brs_store_snapshot_import(brs_store_t *s, const uint8_t *data, size_t len, const brs_vv_t *covers) {
 	if (!data && len)
 		return BRS_ERR_INVALID;
+	if (s->diverged)
+		return BRS_ERR_CONFLICT;
+	// a snapshot that covers own ops this database neither handed out nor compared: the
+	// storage has other ops under those seqs
+	const uint64_t own = covers ? brs_vv_get(covers, s->device) : 0;
+	bool unsent;
+	BRS_TRY(store_own_ops_in(s, s->own_sent, own, &unsent));
+	if (unsent) {
+		store_diverge(s, s->own_sent + 1);
+		return store_diverged_save(s, BRS_ERR_CONFLICT);
+	}
 	struct import_t im = {.s = s};
 	brs_reader_init(&im.r, data, len);
 	BRS_TRY(store_txn_begin(s));
 	s->remote = true;
-	return store_txn_end(s, import_all(&im, covers));
+	int rc	  = import_all(&im, covers);
+	if (rc >= 0 && own > s->own_sent)
+		s->own_sent = own; // on the storage
+	return store_txn_end(s, rc);
 }
 
 
