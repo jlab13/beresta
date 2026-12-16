@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "api/api.h"
+#include "md/edit.h"
 #include "md/md.h"
 #include "util/common.h"
 #include "util/utf8.h"
@@ -34,6 +35,11 @@ struct api_doc_t {
 	// the editor tells the others itself (or puts its UI's text back if the edit fails)
 	bool quiet;
 	bool can_undo, can_redo; // as the editors were last told
+	// a parse of the text for the attachment links (the store's is not reachable), made again
+	// when the text differs: its length and hash
+	brs_md_t *md;
+	size_t md_len;
+	uint64_t md_hash;
 };
 
 struct brs_editor_t {
@@ -57,6 +63,10 @@ struct brs_editor_t {
 	bool spans_ok;
 	uint32_t *map; // code point -> UTF-16 offset of the mirror, for the spans
 	size_t cap_map;
+	struct brs_attachment_ref_t *refs; // in the editor's unit, valid while refs_ok
+	char (*ref_ids)[BRS_ID_LEN + 1];   // their ids
+	size_t n_refs, cap_refs;
+	bool refs_ok;
 };
 
 
@@ -82,6 +92,7 @@ static int mirror_reset(brs_editor_t *ed) {
 	size_t len;
 	const char *text = brs_doc_text(ed->doc->doc, &len);
 	ed->spans_ok	 = false;
+	ed->refs_ok		 = false;
 	if (!text)
 		return BRS_ERR_NOMEM;
 	brs_buf_reset(&ed->text);
@@ -110,6 +121,7 @@ static int mirror_splice(brs_editor_t *ed, size_t pos, size_t del, const char *i
 	ed->cps						= ed->cps - del + brs_utf8_count(ins, len);
 	ed->u16						= ed->u16 - gone + brs_utf16_len(ins, len);
 	ed->spans_ok				= false;
+	ed->refs_ok					= false;
 	return BRS_OK;
 }
 
@@ -287,6 +299,7 @@ static void doc_free(struct api_doc_t *doc) {
 			break;
 		}
 	brs_doc_close(doc->doc);
+	brs_md_free(doc->md);
 	free(doc);
 }
 
@@ -365,6 +378,8 @@ void brs_editor_close(brs_editor_t *ed) {
 	brs_buf_free(&ed->text);
 	free(ed->spans);
 	free(ed->map);
+	free(ed->refs);
+	free(ed->ref_ids);
 	free(ed);
 }
 
@@ -527,6 +542,59 @@ static int build_map(brs_editor_t *ed) {
 	return BRS_OK;
 }
 
+static uint64_t fnv1a(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ull;
+	for (size_t i = 0; i < len; i++)
+		h = (h ^ (uint8_t)s[i]) * 1099511628211ull;
+	return h;
+}
+
+int brs_editor_attachments(brs_editor_t *ed, const struct brs_attachment_ref_t **refs, size_t *n) {
+	BRS_TRY(ready(ed));
+	if (!ed->refs_ok) {
+		struct api_doc_t *doc = ed->doc;
+		const uint64_t hash	  = fnv1a(mirror(ed), ed->text.len);
+		if (!doc->md || doc->md_len != ed->text.len || doc->md_hash != hash) {
+			if (!doc->md && !(doc->md = brs_md_new()))
+				return BRS_ERR_NOMEM;
+			doc->md_len = SIZE_MAX; // until it parsed
+			BRS_TRY(brs_md_parse(doc->md, mirror(ed), ed->text.len));
+			doc->md_len	 = ed->text.len;
+			doc->md_hash = hash;
+		}
+		size_t count;
+		const struct brs_md_blob_ref_t *mr = brs_md_blob_refs(doc->md, &count);
+		if (ed->cap_refs < count) {
+			struct brs_attachment_ref_t *r = realloc(ed->refs, count * sizeof *r);
+			if (r)
+				ed->refs = r;
+			char (*ids)[BRS_ID_LEN + 1] = r ? realloc(ed->ref_ids, count * sizeof *ids) : NULL;
+			if (!ids)
+				return BRS_ERR_NOMEM;
+			ed->ref_ids	 = ids;
+			ed->cap_refs = count;
+		}
+		if (ed->unit == BRS_UNIT_UTF16)
+			BRS_TRY(build_map(ed));
+		size_t k = 0;
+		for (size_t i = 0; i < count; i++) {
+			if (mr[i].end > ed->cps || mr[i].start > mr[i].end)
+				continue;
+			struct brs_attachment_ref_t *r = &ed->refs[k];
+			memcpy(ed->ref_ids[k], mr[i].id, BRS_ID_LEN + 1);
+			r->id	 = ed->ref_ids[k++];
+			r->start = ed->unit == BRS_UNIT_UTF16 ? ed->map[mr[i].start] : mr[i].start;
+			r->end	 = ed->unit == BRS_UNIT_UTF16 ? ed->map[mr[i].end] : mr[i].end;
+			r->image = mr[i].image;
+		}
+		ed->n_refs	= k;
+		ed->refs_ok = true;
+	}
+	*refs = ed->refs;
+	*n	  = ed->n_refs;
+	return BRS_OK;
+}
+
 int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *n) {
 	BRS_TRY(ready(ed));
 	if (!ed->spans_ok) {
@@ -600,6 +668,23 @@ void brs_editor_break_undo(brs_editor_t *ed) {
 		brs_doc_undo_boundary(ed->doc->doc);
 }
 
+// an edit that no UI made (a command, an attachment): a step of undo of its own, and every
+// editor of the note learns about it like about a remote change
+static int core_edit(brs_editor_t *ed, size_t cp, size_t del, const char *ins, size_t len) {
+	struct api_doc_t *doc = ed->doc;
+	brs_doc_undo_boundary(doc->doc);
+	doc->quiet	 = true;
+	const int rc = brs_doc_edit(doc->doc, cp, del, ins, len);
+	doc->quiet	 = false;
+	if (rc >= 0) {
+		brs_doc_undo_boundary(doc->doc);
+		for (brs_editor_t *o = doc->editors; o; o = o->next)
+			report(o, cp, del, ins, len);
+	}
+	doc_settle(doc, rc < 0);
+	return rc < 0 ? rc : BRS_OK;
+}
+
 int brs_editor_toggle_task(brs_editor_t *ed, size_t pos) {
 	BRS_TRY(ready(ed));
 	size_t cp;
@@ -655,18 +740,119 @@ int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char
 	brs_buf_t link		  = BRS_BUF_INIT;
 	struct api_doc_t *doc = ed->doc;
 	int rc				  = link_text(&link, !strncmp(mime, "image/", 6), name, &id);
-	if (rc >= 0) {
-		doc->quiet = true;
-		rc		   = brs_doc_edit(doc->doc, cp, 0, (const char *)link.data, link.len);
-		doc->quiet = false;
-	}
-	// no editor typed the link: they all learn about it like about a remote change
 	if (rc >= 0)
-		for (brs_editor_t *o = doc->editors; o; o = o->next)
-			report(o, cp, 0, (const char *)link.data, link.len);
+		rc = core_edit(ed, cp, 0, (const char *)link.data, link.len);
+	else
+		doc_settle(doc, false);
 	brs_buf_free(&link);
-	doc_settle(doc, rc < 0);
-	return rc < 0 ? rc : BRS_OK;
+	return rc;
+}
+
+
+/* =========================================================
+ * Markdown commands: Return, Tab, formats
+ * ========================================================= */
+
+enum command_t { CMD_NEWLINE, CMD_INDENT, CMD_OUTDENT, CMD_FORMAT };
+
+static int md_format(enum brs_format_t f, enum brs_md_format_t *out) {
+	switch (f) {
+	case BRS_FORMAT_BOLD:
+		*out = BRS_MD_FORMAT_BOLD;
+		return BRS_OK;
+	case BRS_FORMAT_ITALIC:
+		*out = BRS_MD_FORMAT_ITALIC;
+		return BRS_OK;
+	case BRS_FORMAT_STRIKE:
+		*out = BRS_MD_FORMAT_STRIKE;
+		return BRS_OK;
+	case BRS_FORMAT_CODE:
+		*out = BRS_MD_FORMAT_CODE;
+		return BRS_OK;
+	case BRS_FORMAT_HEADING:
+		*out = BRS_MD_FORMAT_HEADING;
+		return BRS_OK;
+	case BRS_FORMAT_TASK:
+		*out = BRS_MD_FORMAT_TASK;
+		return BRS_OK;
+	case BRS_FORMAT_BULLET:
+		*out = BRS_MD_FORMAT_BULLET;
+		return BRS_OK;
+	case BRS_FORMAT_NUMBERED:
+		*out = BRS_MD_FORMAT_NUMBERED;
+		return BRS_OK;
+	case BRS_FORMAT_QUOTE:
+		*out = BRS_MD_FORMAT_QUOTE;
+		return BRS_OK;
+	}
+	return BRS_ERR_INVALID;
+}
+
+// the command works out one replacement over the text and the selection after it; the core
+// makes it (the UI hears of it through the remote-edit callback) and the UI sets the selection
+static int command(brs_editor_t *ed, enum command_t cmd, enum brs_format_t format, size_t start, size_t end, size_t *new_start,
+		size_t *new_end) {
+	BRS_TRY(ready(ed));
+	enum brs_md_format_t mf = BRS_MD_FORMAT_BOLD;
+	if (cmd == CMD_FORMAT)
+		BRS_TRY(md_format(format, &mf));
+	size_t s, e;
+	if (start > end)
+		return BRS_ERR_RANGE;
+	BRS_TRY(unit_to_cp(ed, start, &s));
+	BRS_TRY(unit_to_cp(ed, end, &e));
+	if (e > UINT32_MAX)
+		return BRS_ERR_RANGE;
+	struct brs_md_edit_t edit;
+	brs_buf_t ins = BRS_BUF_INIT;
+	int rc;
+	switch (cmd) {
+	case CMD_NEWLINE:
+		rc = brs_md_newline(mirror(ed), ed->text.len, (uint32_t)s, &edit, &ins);
+		break;
+	case CMD_INDENT:
+		rc = brs_md_indent(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
+		break;
+	case CMD_OUTDENT:
+		rc = brs_md_outdent(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
+		break;
+	default:
+		rc = brs_md_toggle(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, mf, &edit, &ins);
+		break;
+	}
+	if (rc == BRS_OK && ((size_t)edit.pos + edit.del > ed->cps || edit.sel_start > edit.sel_end))
+		rc = BRS_ERR_CORRUPT; // not an edit of this text
+	// an empty edit: nothing to change, and nothing for the UI to do either
+	if (rc == BRS_OK && (edit.del || ins.len))
+		rc = core_edit(ed, edit.pos, edit.del, ins.len ? (const char *)ins.data : "", ins.len);
+	if (rc == BRS_OK) {
+		start = cp_to_unit(ed, edit.sel_start);
+		end	  = cp_to_unit(ed, edit.sel_end);
+	}
+	brs_buf_free(&ins);
+	if (rc >= 0) {
+		if (new_start)
+			*new_start = start;
+		if (new_end)
+			*new_end = end;
+	}
+	return rc;
+}
+
+int brs_editor_newline(brs_editor_t *ed, size_t caret, size_t *new_caret) {
+	return command(ed, CMD_NEWLINE, BRS_FORMAT_BOLD, caret, caret, new_caret, NULL);
+}
+
+int brs_editor_indent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
+	return command(ed, CMD_INDENT, BRS_FORMAT_BOLD, sel_start, sel_end, new_start, new_end);
+}
+
+int brs_editor_outdent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
+	return command(ed, CMD_OUTDENT, BRS_FORMAT_BOLD, sel_start, sel_end, new_start, new_end);
+}
+
+int brs_editor_format(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_format_t format, size_t *new_start, size_t *new_end) {
+	return command(ed, CMD_FORMAT, format, sel_start, sel_end, new_start, new_end);
 }
 
 int brs_editor_cursor_save(brs_editor_t *ed, size_t pos, brs_cursor_t *cursor) {
