@@ -80,9 +80,11 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	BOOL _anchored;
 
 	BOOL _canUndo, _canRedo;
-	// where the last remote edit applied in a command ended (the caret after an inserted attachment)
+	// where the last edit made during a command ended (the caret after an inserted attachment)
 	NSUInteger _lastRemoteEnd;
 	BOOL _composing; // this editor told the library it has marked text
+	// inside the remote-edit callback
+	NSUInteger _inRemoteEdit;
 }
 
 @synthesize noteID = _noteID;
@@ -107,6 +109,11 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 - (void)dealloc {
 	[NSNotificationCenter.defaultCenter removeObserver:self];
 	[self closeEditor];
+	// NSTextView's and NSTextStorage's delegates are not weak: the views may outlive us
+	_textView.delegate = nil;
+	_textView.host	   = nil;
+	_storage.delegate  = nil;
+	_presenter.editor  = NULL;
 }
 
 - (NSTextView *)textView {
@@ -218,8 +225,16 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	[self closeEditor];
 	_noteID = [noteID copy];
 	if (_noteID && ![self openEditor]) {
-		_noteID = nil;
-		[self tellNoteWentAway];
+		// purged meanwhile (or the library closed): whoever selected it hears so, on the next
+		// turn rather than inside its own selection change
+		_noteID								 = nil;
+		const NSUInteger gen				 = _generation;
+		__weak BRSEditorViewController *weak = self;
+		dispatch_async(dispatch_get_main_queue(), ^{
+		  BRSEditorViewController *me = weak;
+		  if (me && me->_generation == gen && !me->_noteID)
+			  [me tellNoteWentAway];
+		});
 	}
 	[self updateEmptyState];
 }
@@ -246,15 +261,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 - (void)closeEditor {
-	if (_textView.hasMarkedText) {
-		// a composition ends with its editor: the library must not hold sync for it any longer
-		[_textView.inputContext discardMarkedText];
-		[_textView unmarkText];
-	}
-	if (_composing) {
-		_composing = NO;
-		[_library endComposition];
-	}
+	// a composition ends with its editor: the library must not hold sync for it any longer
+	[self endMarkedText];
 	[_styleTimer invalidate];
 	_styleTimer = nil;
 	if (_flushTimer) {
@@ -378,6 +386,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	const int rc = brs_editor_replace(_ed, range.location, (size_t)del, ins.bytes, ins.length);
 	_inReplace	 = NO;
 	if (rc >= 0) {
+		if (_inCommand)
+			_lastRemoteEnd = NSMaxRange(range); // a link the presenter typed: the caret goes after it
 		[self userDidEdit];
 		return;
 	}
@@ -433,6 +443,12 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 /* ==== the view and the core: changes from elsewhere ==== */
 
 - (void)remoteEditAt:(size_t)pos delete:(size_t)del bytes:(const char *)ins length:(size_t)len {
+	_inRemoteEdit++;
+	[self remoteEditInCallbackAt:pos delete:del bytes:ins length:len];
+	_inRemoteEdit--;
+}
+
+- (void)remoteEditInCallbackAt:(size_t)pos delete:(size_t)del bytes:(const char *)ins length:(size_t)len {
 	NSString *s = len ? [[NSString alloc] initWithBytes:ins length:len encoding:NSUTF8StringEncoding] : @"";
 	if (_inReplace || _pending.count || _needsReload) {
 		// the storage is processing the user's edit and cannot change its characters now
@@ -462,6 +478,9 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 - (BOOL)applyEditAt:(NSUInteger)pos delete:(NSUInteger)del text:(NSString *)text {
 	if (pos > _storage.length || del > _storage.length - pos)
 		return NO;
+	// only another window of this note edits it while this one composes (sync is held): rare
+	// enough that the composition is simply committed, not the edit deferred
+	[self endMarkedText];
 	NSAttributedString *a = [[NSAttributedString alloc] initWithString:text attributes:_style.bodyAttributes];
 	_applyingRemote++;
 	[_storage replaceCharactersInRange:NSMakeRange(pos, del) withAttributedString:a];
@@ -475,7 +494,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	size_t n	  = 0;
 	if (!_ed || brs_editor_text(_ed, &p, &n) < 0 || !p)
 		return;
-	NSString *text		  = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
+	NSString *text = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
+	[self endMarkedText];
 	NSAttributedString *a = [[NSAttributedString alloc] initWithString:text attributes:_style.bodyAttributes];
 	_applyingRemote++;
 	[_storage replaceCharactersInRange:NSMakeRange(0, _storage.length) withAttributedString:a];
@@ -655,7 +675,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 
 - (NSRange)textView:(BRSEditorTextView *)textView rangeForEditOfRange:(NSRange)range {
 	if (!range.length)
-		return range;
+		return NSMakeRange([self insertionIndexOutsideAttachments:range.location], 0);
 	NSUInteger a = range.location, b = NSMaxRange(range);
 	NSRange as = [self attachmentAround:a], bs = [self attachmentAround:b];
 	if (as.location != NSNotFound)
@@ -782,6 +802,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	_inCommand	 = YES;
 	const int rc = brs_editor_toggle_task(_ed, pos);
 	_inCommand	 = NO;
+	if (_needsReload)
+		[self applyPending];
 	if (rc == BRS_ERR_STATE) {
 		[self noteWentAwayLater];
 		return;
@@ -841,9 +863,45 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		[_library beginComposition];
 	} else if (!marked && _composing) {
 		_composing = NO;
-		[_library endComposition];
+		[self releaseComposition];
 		_restyleDue = YES;
 		[self scheduleBatchEnd];
+	}
+}
+
+// the end of a composition lets sync hand its held responses to the core at once: never from
+// inside a call of the core (a remote edit, a command), where that would nest in it
+- (void)releaseComposition {
+	if (!_inRemoteEdit && !_inReplace && !_inCommand) {
+		[_library endComposition];
+		return;
+	}
+	BRSLibrary *library = _library;
+	dispatch_async(dispatch_get_main_queue(), ^{
+	  [library endComposition];
+	});
+}
+
+// the text is about to change under the marked text (a whole reload, an edit of another window
+// of the note) or the editor closes: the composition is committed as it stands (its text is in
+// the core already) and ends, so the input method starts afresh and the library's count balances
+- (void)endMarkedText {
+	if (_textView.hasMarkedText) {
+		// committing may retype the same characters: never sent to the core (this can run inside its
+		// callback); if they did change, the view is reloaded from the core
+		NSString *before = [_storage.string copy];
+		_applyingRemote++;
+		[_textView.inputContext discardMarkedText];
+		[_textView unmarkText];
+		_applyingRemote--;
+		if (![before isEqualToString:_storage.string]) {
+			_needsReload = YES;
+			[self scheduleBatchEnd];
+		}
+	}
+	if (_composing) {
+		_composing = NO;
+		[self releaseComposition];
 	}
 }
 
@@ -913,7 +971,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	if (![self commandsAllowed])
 		return NO;
 	brs_editor_break_undo(_ed);
-	const NSUInteger at = MIN(index, _storage.length);
+	const NSUInteger at = [self insertionIndexOutsideAttachments:MIN(index, _storage.length)];
 	return [self insertAttachments:^BOOL {
 	  return [self->_presenter insertFromPasteboard:info.draggingPasteboard atPosition:at];
 	}];
@@ -929,9 +987,25 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	_inCommand	   = NO;
 	if (_lastRemoteEnd != NSNotFound && _ed)
 		[self commandDone:BRS_OK start:_lastRemoteEnd end:_lastRemoteEnd];
-	else if (_needsReload)
+	else if (_needsReload || _pending.count)
 		[self scheduleBatchEnd];
+	else
+		// a copied link pasted as text is the user's edit, whose selection change was not anchored
+		// under _inCommand: anchor it now, or the next remote change would put the caret back
+		[self saveAnchors];
 	return ok;
+}
+
+// an insertion point inside an attachment link goes to its nearer edge
+- (NSUInteger)insertionIndexOutsideAttachments:(NSUInteger)index {
+	const NSRange a = [self attachmentAround:index];
+	if (a.location == NSNotFound)
+		return index;
+	return index - a.location <= NSMaxRange(a) - index ? a.location : NSMaxRange(a);
+}
+
+- (NSUInteger)textView:(BRSEditorTextView *)textView insertionIndexForIndex:(NSUInteger)index {
+	return [self insertionIndexOutsideAttachments:index];
 }
 
 
