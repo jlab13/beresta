@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <utf8proc.h>
 
 #include "md/edit.h"
 #include "md/md_int.h"
@@ -1811,6 +1812,503 @@ static int insert_block(struct ed *e, uint32_t caret, const char *block, size_t 
 
 
 /* =========================================================
+ * table commands
+ *
+ * A GFM pipe table: a header row with a pipe in it, a delimiter row of as many cells (dashes,
+ * a colon at either end for the alignment), then rows up to a blank line or another block. All
+ * of them are text lines in the same containers, none lazy; only the header may start a
+ * container, as in "- | a |". A pipe after a backslash is part of the cell; one in a code span
+ * ends it, as GFM and md's parser have it. A row with fewer cells has empty ones; one with more
+ * keeps them as written (GFM does not show them, but they are the user's text).
+ *
+ * A command rewrites the whole table aligned, "| a   | bb |": a space inside each pipe, the
+ * cells padded to the display width of their column, the delimiter cells dashes to it (3 at
+ * least, the colons kept). The edit is the difference to the old text, so the rows a change
+ * does not move are not written again.
+ * ========================================================= */
+
+enum { AL_LEFT = 1, AL_RIGHT = 2 };
+
+struct tcell {
+	uint32_t a, b;	 // the content without the white space around it, bytes of e->s; empty if a == b
+	uint32_t lo, hi; // after the pipe before it (or the row's start), at the pipe after it (or the line end)
+	uint32_t w;		 // the display width of the content
+	uint32_t na, nb; // the content in the new table
+};
+
+struct trow {
+	uint32_t li;	 // its line, NONE for a new row
+	uint32_t n, n0;	 // its cells, and as written
+	struct tcell *c; // room for one more than n
+	uint32_t ns, ne; // in the new table: its first pipe, past its last
+};
+
+struct table {
+	MD_VEC(struct trow) rows; // the header, the delimiter row, the body rows
+	MD_VEC(uint8_t) align;	  // of each column
+	MD_VEC(struct tcell) tmp;
+	uint32_t ncols; // the header's cells
+	uint32_t first, last;
+};
+
+static void table_free(struct table *t) {
+	for (size_t i = 0; i < t->rows.n; i++)
+		free(t->rows.v[i].c);
+	free(t->rows.v);
+	free(t->align.v);
+	free(t->tmp.v);
+}
+
+// the columns text takes in a monospaced font: a wide character (CJK, most emoji) 2, combining
+// marks nothing; per grapheme cluster, so a ZWJ sequence or a flag is one wide character
+static uint32_t text_width(const uint8_t *s, uint32_t a, uint32_t b) {
+	uint32_t w = 0, cw = 0;
+	utf8proc_int32_t prev = -1, state = 0;
+	while (a < b) {
+		utf8proc_int32_t cp;
+		const utf8proc_ssize_t n = utf8proc_iterate(s + a, b - a, &cp);
+		if (n <= 0)
+			break;
+		a += (uint32_t)n;
+		if (prev >= 0 && utf8proc_grapheme_break_stateful(prev, cp, &state)) {
+			w += cw;
+			cw = 0;
+		}
+		int c = utf8proc_charwidth(cp);
+		if (cp == 0xfe0f || (cp >= 0x1f1e6 && cp <= 0x1f1ff) || cp == '\t') // emoji presentation, flags; a tab as a space
+			c = cp == '\t' ? 1 : 2;
+		cw	 = MAX(cw, (uint32_t)MAX(c, 0));
+		prev = cp;
+	}
+	return w + cw;
+}
+
+// the cells of line L into t->tmp; whether it has a pipe
+static int split_row(const struct ed *e, const struct line *L, struct table *t, bool *pipe) {
+	const uint8_t *s = e->s;
+	uint32_t p		 = L->body;
+	*pipe			 = false;
+	t->tmp.n		 = 0;
+	while (p < L->end && is_ws(s[p]))
+		p++;
+	if (p < L->end && s[p] == '|') {
+		*pipe = true;
+		p++;
+	}
+	for (;;) {
+		uint32_t q = p;
+		while (q < L->end && !(s[q] == '|' && !(q > L->body && s[q - 1] == '\\')))
+			q++;
+		uint32_t a = p, b = q;
+		while (a < b && is_ws(s[a]))
+			a++;
+		while (b > a && is_ws(s[b - 1]))
+			b--;
+		// white space after the last pipe is no cell
+		if (q >= L->end && a == b && *pipe)
+			return BRS_OK;
+		BRS_TRY(MD_RESERVE(&t->tmp, 1));
+		t->tmp.v[t->tmp.n++] = (struct tcell){a, b, p, q, text_width(s, a, b), 0, 0};
+		if (q >= L->end)
+			return BRS_OK;
+		*pipe = true;
+		p	  = q + 1;
+	}
+}
+
+// a delimiter cell: dashes, a colon at either end
+static bool delim_cell(const uint8_t *s, const struct tcell *c, uint8_t *al) {
+	uint32_t a = c->a, b = c->b;
+	*al = 0;
+	if (a < b && s[a] == ':') {
+		*al |= AL_LEFT;
+		a++;
+	}
+	if (b > a && s[b - 1] == ':') {
+		*al |= AL_RIGHT;
+		b--;
+	}
+	if (a == b)
+		return false;
+	for (; a < b; a++)
+		if (s[a] != '-')
+			return false;
+	return true;
+}
+
+static bool row_line(const struct line *L) { return L->kind == L_TEXT; }
+
+// line li goes on with the text of line li - 1 in the same containers, starting none
+static bool continues(const struct ed *e, uint32_t li) {
+	const struct line *P = &e->lines.v[li - 1], *L = &e->lines.v[li];
+	if (!row_line(P) || !row_line(L) || P->nseg != L->nseg)
+		return false;
+	for (uint32_t k = 0; k < L->nseg; k++) {
+		const struct seg *g = &e->segs.v[L->seg + k], *f = &e->segs.v[P->seg + k];
+		if (g->box != f->box || g->how != SEG_CONT || f->how == SEG_LAZY)
+			return false;
+	}
+	return true;
+}
+
+static int add_row(struct table *t, uint32_t at, uint32_t li, const struct tcell *c, uint32_t n) {
+	const uint32_t room = MAX(n, t->ncols) + 1;
+	struct tcell *v		= calloc(room, sizeof *v);
+	if (!v || MD_RESERVE(&t->rows, 1) < 0) {
+		free(v);
+		return BRS_ERR_NOMEM;
+	}
+	if (n)
+		memcpy(v, c, n * sizeof *c);
+	memmove(&t->rows.v[at + 1], &t->rows.v[at], (t->rows.n - at) * sizeof *t->rows.v);
+	// a short row gets empty cells
+	t->rows.v[at] = (struct trow){li, MAX(n, t->ncols), n, v, 0, 0};
+	t->rows.n++;
+	return BRS_OK;
+}
+
+// the table that line li is in; BRS_DONE if none
+static int find_table(const struct ed *e, uint32_t li, struct table *t) {
+	const struct line *L = &e->lines.v[li];
+	if (!row_line(L))
+		return BRS_DONE;
+	for (uint32_t k = 0; k < L->nseg; k++)
+		if (e->segs.v[L->seg + k].how == SEG_LAZY)
+			return BRS_DONE;
+	// the lines of text it is among: the first pair of a header and a delimiter row in them starts
+	// a table, which goes on to their end
+	uint32_t r0 = li, r1 = li, h;
+	while (r0 > 0 && continues(e, r0))
+		r0--;
+	while (r1 + 1 < e->lines.n && continues(e, r1 + 1))
+		r1++;
+	bool pipe;
+	for (h = r0; h < r1; h++) {
+		BRS_TRY(split_row(e, &e->lines.v[h], t, &pipe));
+		const uint32_t n = (uint32_t)t->tmp.n;
+		if (!pipe)
+			continue;
+		BRS_TRY(split_row(e, &e->lines.v[h + 1], t, &pipe));
+		bool ok = pipe && t->tmp.n == n;
+		for (uint32_t k = 0; ok && k < n; k++) {
+			uint8_t al;
+			ok = delim_cell(e->s, &t->tmp.v[k], &al);
+		}
+		if (ok)
+			break;
+	}
+	if (h >= r1 || li < h)
+		return BRS_DONE;
+	t->first = h;
+	t->last	 = r1;
+	for (uint32_t l = h; l <= r1; l++) {
+		BRS_TRY(split_row(e, &e->lines.v[l], t, &pipe));
+		if (l == h)
+			t->ncols = (uint32_t)t->tmp.n;
+		BRS_TRY(add_row(t, l - h, l, t->tmp.v, (uint32_t)t->tmp.n));
+	}
+	BRS_TRY(MD_RESERVE(&t->align, t->ncols + 1));
+	for (uint32_t k = 0; k < t->ncols; k++)
+		delim_cell(e->s, &t->rows.v[1].c[k], &t->align.v[k]);
+	t->align.n = t->ncols;
+	return BRS_OK;
+}
+
+// the cell of byte b in row r: the one whose pipe after it is not before b
+static uint32_t cell_at(const struct trow *r, uint32_t b) {
+	uint32_t col = 0;
+	while (col + 1 < r->n0 && b > r->c[col].hi)
+		col++;
+	return col;
+}
+
+static void insert_cell(struct trow *r, uint32_t at) {
+	memmove(&r->c[at + 1], &r->c[at], (r->n - at) * sizeof *r->c);
+	r->c[at] = (struct tcell){0};
+	r->n++;
+}
+
+// an empty column at c: in every row; past the header's cells only in the rows that go that far
+static void add_column(struct table *t, uint32_t c) {
+	for (size_t i = 0; i < t->rows.n; i++)
+		if (t->rows.v[i].n >= c)
+			insert_cell(&t->rows.v[i], c);
+	if (c <= t->ncols) {
+		memmove(&t->align.v[c + 1], &t->align.v[c], t->ncols - c);
+		t->align.v[c] = 0;
+		t->align.n	  = ++t->ncols;
+	}
+}
+
+static void delete_column(struct table *t, uint32_t c) {
+	for (size_t i = 0; i < t->rows.n; i++) {
+		struct trow *r = &t->rows.v[i];
+		if (r->n > c) {
+			memmove(&r->c[c], &r->c[c + 1], (r->n - c - 1) * sizeof *r->c);
+			r->n--;
+		}
+	}
+	if (c < t->ncols) {
+		memmove(&t->align.v[c], &t->align.v[c + 1], t->ncols - c - 1);
+		t->align.n = --t->ncols;
+	}
+}
+
+static void delete_row(struct table *t, uint32_t i) {
+	free(t->rows.v[i].c);
+	memmove(&t->rows.v[i], &t->rows.v[i + 1], (t->rows.n - i - 1) * sizeof *t->rows.v);
+	t->rows.n--;
+}
+
+static int put_n(brs_buf_t *o, uint8_t c, uint32_t n) {
+	while (n--)
+		BRS_TRY(brs_buf_put_u8(o, c));
+	return BRS_OK;
+}
+
+// the table aligned into o, where its lines [first, last] were; up (Shift-Return out of the
+// header): a new line before the header row's cells, *up_at where it starts
+static int render(const struct ed *e, struct table *t, bool up, uint32_t *up_at, brs_buf_t *o) {
+	const uint8_t *s	 = e->s;
+	const struct line *H = &e->lines.v[t->first], *D = &e->lines.v[t->first + 1];
+	uint32_t maxn = 0;
+	for (size_t i = 0; i < t->rows.n; i++)
+		maxn = MAX(maxn, t->rows.v[i].n);
+	uint32_t *w = calloc(maxn + 1, sizeof *w);
+	if (!w)
+		return BRS_ERR_NOMEM;
+	for (size_t i = 0; i < t->rows.n; i++)
+		for (uint32_t k = 0; i != 1 && k < t->rows.v[i].n; k++)
+			w[k] = MAX(w[k], t->rows.v[i].c[k].w);
+	for (uint32_t k = 0; k < t->ncols; k++)
+		w[k] = MAX(w[k], 3u + !!(t->align.v[k] & AL_LEFT) + !!(t->align.v[k] & AL_RIGHT));
+	int rc = BRS_OK;
+	for (size_t i = 0; i < t->rows.n && rc >= 0; i++) {
+		struct trow *r		 = &t->rows.v[i];
+		const struct line *L = r->li != NONE ? &e->lines.v[r->li] : D;
+		rc					 = brs_buf_append(o, s + L->start, L->body - L->start);
+		if (rc >= 0 && !i && up) {
+			*up_at = (uint32_t)o->len;
+			rc	   = brs_buf_append(o, s + H->end, H->next - H->end);
+			if (rc >= 0)
+				rc = brs_buf_append(o, s + D->start, D->body - D->start);
+		}
+		r->ns = (uint32_t)o->len;
+		if (rc >= 0)
+			rc = brs_buf_put_u8(o, '|');
+		for (uint32_t k = 0; k < r->n && rc >= 0; k++) {
+			struct tcell *c = &r->c[k];
+			rc				= brs_buf_put_u8(o, ' ');
+			c->na			= (uint32_t)o->len;
+			if (i == 1) {
+				const uint8_t al = t->align.v[k];
+				if (rc >= 0 && (al & AL_LEFT))
+					rc = brs_buf_put_u8(o, ':');
+				if (rc >= 0)
+					rc = put_n(o, '-', w[k] - !!(al & AL_LEFT) - !!(al & AL_RIGHT));
+				if (rc >= 0 && (al & AL_RIGHT))
+					rc = brs_buf_put_u8(o, ':');
+				c->nb = (uint32_t)o->len;
+			} else {
+				if (rc >= 0)
+					rc = brs_buf_append(o, s + c->a, c->b - c->a);
+				c->nb = (uint32_t)o->len;
+				if (rc >= 0)
+					rc = put_n(o, ' ', w[k] - c->w);
+			}
+			if (rc >= 0)
+				rc = brs_buf_append(o, " |", 2);
+		}
+		r->ne = (uint32_t)o->len;
+		// the line break of the row, or the header's for a new or the last row
+		if (rc >= 0 && i + 1 < t->rows.n) {
+			const struct line *B = r->li != NONE && r->li != t->last ? L : H;
+			rc					 = brs_buf_append(o, s + B->end, B->next - B->end);
+		}
+	}
+	free(w);
+	return rc;
+}
+
+// a byte of the table in the new text: the same place in the content of its cell; before the
+// first pipe or after the last one, there
+static uint32_t new_pos(const struct ed *e, const struct table *t, uint32_t p) {
+	const struct trow *r  = &t->rows.v[line_of(e, p) - t->first];
+	const uint32_t col	  = cell_at(r, p);
+	const struct tcell *c = &r->c[col];
+	if (r->n0 && p < r->c[0].lo)
+		return r->ns;
+	if (r->n0 && col + 1 == r->n0 && p > c->hi)
+		return r->ne;
+	if (p >= c->b) // the end stays the end (of a delimiter cell too)
+		return c->nb;
+	return c->na + MIN(p < c->a ? 0 : p - c->a, c->nb - c->na);
+}
+
+// the selection: the content of the caret's cell, then the whole table, then BRS_DONE
+static int table_select(const struct ed *e, const struct table *t, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	const uint32_t li	 = line_of(e, sa);
+	const struct trow *r = &t->rows.v[li - t->first];
+	const uint32_t col	 = cell_at(r, sa);
+	const struct line *H = &e->lines.v[t->first];
+	uint32_t a = H->body, b = e->lines.v[t->last].end;
+	while (a < H->end && is_ws(e->s[a]))
+		a++;
+	if (col < r->n0 && r->c[col].a < r->c[col].b && line_of(e, sb) == li && cell_at(r, sb) == col &&
+			(sa != r->c[col].a || sb != r->c[col].b)) {
+		a = r->c[col].a;
+		b = r->c[col].b;
+	} else if (sb > b || (sa <= a && sb >= b))
+		return BRS_DONE;
+	BRS_TRY(brs_buf_cstr(out));
+	*edit = (struct brs_md_edit_t){cps(e->s, 0, sa), 0, cps(e->s, 0, a), cps(e->s, 0, b)};
+	return BRS_OK;
+}
+
+// "<br>" for the selection in the caret's cell
+static int table_break(const struct ed *e, const struct table *t, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *out) {
+	const uint32_t li	 = line_of(e, sa);
+	const struct line *L = &e->lines.v[li];
+	const struct trow *r = &t->rows.v[li - t->first];
+	uint32_t lo = L->end, hi = L->end;
+	if (r->n0) {
+		const struct tcell *c = &r->c[cell_at(r, sa)];
+		lo					  = c->lo;
+		hi					  = c->hi;
+	}
+	const uint32_t a = MIN(MAX(sa, lo), hi), b = sb >= a && sb <= hi ? sb : a;
+	const uint32_t at = cps(e->s, 0, a);
+	if (li == t->first + 1) { // the delimiter row has no text
+		BRS_TRY(brs_buf_cstr(out));
+		*edit = (struct brs_md_edit_t){cps(e->s, 0, sa), 0, cps(e->s, 0, sa), cps(e->s, 0, sb)};
+		return BRS_OK;
+	}
+	BRS_TRY(brs_buf_append(out, "<br>", 4));
+	BRS_TRY(brs_buf_cstr(out));
+	*edit = (struct brs_md_edit_t){at, cps(e->s, a, b), at + 4, at + 4};
+	return BRS_OK;
+}
+
+static int table_cmd(struct ed *e, uint32_t sa, uint32_t sb, enum brs_md_table_op_t op, struct table *t, struct brs_md_edit_t *edit,
+		brs_buf_t *out) {
+	const uint32_t li = line_of(e, sa);
+	const int rc	  = find_table(e, li, t);
+	if (rc != BRS_OK)
+		return rc;
+	if (op == BRS_MD_TABLE_SELECT)
+		return table_select(e, t, sa, sb, edit, out);
+	if (op == BRS_MD_TABLE_LINE_BREAK)
+		return table_break(e, t, sa, sb, edit, out);
+
+	// the caret's row and cell; the delimiter row counts as the header
+	const uint32_t row = li - t->first, row0 = row == 1 ? 0 : row;
+	uint32_t col = cell_at(&t->rows.v[row], sa);
+	// where the caret goes: a row and a cell, or one of these
+	enum { TO_CELL, TO_SAME, TO_UP, TO_GONE, TO_MAP } to = TO_CELL;
+	uint32_t tr = row0, tc = col;
+	const uint32_t nrows = (uint32_t)t->rows.n;
+	switch (op) {
+	case BRS_MD_TABLE_NEXT_CELL:
+		if (col + 1 < t->rows.v[row0].n) {
+			tc = col + 1;
+			break;
+		}
+		tr = row0 ? row0 + 1 : 2;
+		tc = 0;
+		if (tr >= nrows)
+			BRS_TRY(add_row(t, tr, NONE, NULL, 0));
+		break;
+	case BRS_MD_TABLE_PREV_CELL:
+		if (col > 0)
+			tc = col - 1;
+		else if (!row0)
+			to = TO_SAME;
+		else {
+			tr = row0 == 2 ? 0 : row0 - 1;
+			tc = t->rows.v[tr].n - 1;
+		}
+		break;
+	case BRS_MD_TABLE_ROW_DOWN:
+		tr = row0 ? row0 + 1 : 2;
+		if (tr >= nrows)
+			BRS_TRY(add_row(t, tr, NONE, NULL, 0));
+		break;
+	case BRS_MD_TABLE_ROW_UP:
+		if (row == 1)
+			tr = 0;
+		else if (!row)
+			to = TO_UP;
+		else
+			tr = row == 2 ? 0 : row - 1;
+		break;
+	case BRS_MD_TABLE_ADD_ROW_ABOVE:
+	case BRS_MD_TABLE_ADD_ROW_BELOW:
+		tr = !row0 ? 2 : op == BRS_MD_TABLE_ADD_ROW_ABOVE ? row0 : row0 + 1;
+		BRS_TRY(add_row(t, tr, NONE, NULL, 0));
+		break;
+	case BRS_MD_TABLE_ADD_COLUMN_LEFT:
+	case BRS_MD_TABLE_ADD_COLUMN_RIGHT:
+		tc = op == BRS_MD_TABLE_ADD_COLUMN_LEFT ? col : col + 1;
+		BRS_TRY(MD_RESERVE(&t->align, 1));
+		add_column(t, tc);
+		break;
+	case BRS_MD_TABLE_DELETE_ROW:
+		if (!row0)
+			to = TO_SAME;
+		else {
+			delete_row(t, row0);
+			tr = row0 < t->rows.n ? row0 : (row0 - 1 == 1 ? 0 : row0 - 1); // the row after, or the one before (past the delimiter row)
+		}
+		break;
+	case BRS_MD_TABLE_DELETE_COLUMN:
+		if (col < t->ncols && t->ncols == 1)
+			to = TO_GONE;
+		else
+			delete_column(t, col);
+		break;
+	case BRS_MD_TABLE_ALIGN:
+		to = TO_MAP;
+		break;
+	default:
+		return BRS_ERR_INVALID;
+	}
+	if (to == TO_SAME) {
+		BRS_TRY(brs_buf_cstr(out));
+		*edit = (struct brs_md_edit_t){cps(e->s, 0, sa), 0, cps(e->s, 0, sa), cps(e->s, 0, sb)};
+		return BRS_OK;
+	}
+
+	// the text with the new table, the selection in it (the cells know where they went in it)
+	const struct line *H = &e->lines.v[t->first], *Z = &e->lines.v[t->last];
+	const uint32_t T0 = H->start, T1 = Z->end;
+	brs_buf_t *full = &e->tmp;
+	brs_buf_reset(full);
+	BRS_TRY(brs_buf_append(full, e->s, T0));
+	uint32_t up_at = 0, a, b;
+	const bool up  = to == TO_UP && (!t->first || !e->lines.v[t->first - 1].blank);
+	if (to == TO_GONE)
+		BRS_TRY(brs_buf_append(full, e->s + T0, H->body - T0));
+	else
+		BRS_TRY(render(e, t, up, &up_at, full));
+	const uint32_t tlen = (uint32_t)full->len - T0;
+	BRS_TRY(brs_buf_append(full, e->s + T1, e->len - T1));
+	if (to == TO_GONE)
+		a = b = T0 + tlen;
+	else if (to == TO_UP)
+		a = b = up ? up_at : e->lines.v[t->first - 1].end;
+	else if (to == TO_MAP) {
+		a = new_pos(e, t, sa);
+		b = sb > T1 ? sb - T1 + T0 + tlen : new_pos(e, t, sb);
+	} else {
+		const struct trow *r = &t->rows.v[tr];
+		a = b = r->c[MIN(tc, r->n - 1)].nb;
+	}
+	const uint8_t *nw = full->data;
+	return diff_edit(e, nw, (uint32_t)full->len, cps(nw, 0, a), cps(nw, 0, b), edit, out);
+}
+
+
+/* =========================================================
  * links
  * ========================================================= */
 
@@ -2042,13 +2540,13 @@ int brs_md_insert_table(const char *text, size_t len, uint32_t caret, unsigned c
 		brs_buf_t *ins) {
 	if (!edit || !ins || !cols || cols > BRS_MD_TABLE_MAX || rows > BRS_MD_TABLE_MAX)
 		return BRS_ERR_INVALID;
-	// "|  |  |", "| --- | --- |", then the rows like the header
+	// "|     |     |", "| --- | --- |", then the rows like the header: aligned
 	brs_buf_t t = BRS_BUF_INIT;
 	int rc		= BRS_OK;
 	for (unsigned r = 0; r < rows + 2 && rc >= 0; r++) {
 		rc = brs_buf_append(&t, r ? "\n|" : "|", r ? 2 : 1);
 		for (unsigned c = 0; c < cols && rc >= 0; c++)
-			rc = r == 1 ? brs_buf_append(&t, " --- |", 6) : brs_buf_append(&t, "  |", 3);
+			rc = brs_buf_append(&t, r == 1 ? " --- |" : "     |", 6);
 	}
 	struct ed e;
 	memset(&e, 0, sizeof e);
@@ -2069,6 +2567,22 @@ int brs_md_link(const char *text, size_t len, uint32_t sel_start, uint32_t sel_e
 	int rc = selection(&e, text, len, sel_start, sel_end, &sa, &sb);
 	if (rc >= 0)
 		rc = add_link(&e, sa, sb, edit, ins);
+	ed_free(&e);
+	return rc;
+}
+
+int brs_md_table(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_table_op_t op, struct brs_md_edit_t *edit,
+		brs_buf_t *ins) {
+	if (!edit || !ins || op < BRS_MD_TABLE_NEXT_CELL || op > BRS_MD_TABLE_ALIGN)
+		return BRS_ERR_INVALID;
+	struct ed e;
+	struct table t;
+	uint32_t sa, sb;
+	memset(&t, 0, sizeof t);
+	int rc = selection(&e, text, len, sel_start, sel_end, &sa, &sb);
+	if (rc >= 0)
+		rc = table_cmd(&e, sa, sb, op, &t, edit, ins);
+	table_free(&t);
 	ed_free(&e);
 	return rc;
 }

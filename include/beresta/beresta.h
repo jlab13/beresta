@@ -380,6 +380,35 @@ int brs_editor_insert_rule(brs_editor_t *ed, size_t caret, size_t *BRS_NULLABLE 
 // to 64), placed like the rule; the caret in its first cell. BRS_ERR_INVALID for other sizes
 int brs_editor_insert_table(brs_editor_t *ed, size_t caret, unsigned cols, unsigned rows, size_t *BRS_NULLABLE new_start,
 		size_t *BRS_NULLABLE new_end);
+// Table commands in a GFM pipe table (the one sel_start's line is in): BRS_DONE outside one, so
+// the view does its usual Tab, Return, Cmd-A. All but LINE_BREAK and SELECT also align the whole
+// table ("| a   | bb |": cells padded to the display width of their column, a wide character 2;
+// the delimiter row "| --- | :---: |"); the replacement leaves out what did not change. A caret
+// that goes to a cell goes to the end of its content (after "| " in an empty one). The containers
+// of the lines ("> ", a list item's indentation) are kept; a row with fewer cells gets empty ones,
+// cells past the header's stay (GFM does not show them). The delimiter row counts as the header
+enum BRS_CLOSED_ENUM brs_table_op_t {
+	BRS_TABLE_NEXT_CELL = 1, // Tab: the cell after; past a row's last the next row's first; past the table's last a new row
+	BRS_TABLE_PREV_CELL,  // Shift-Tab: the cell before; before a row's first the last of the row above; no change in the first header cell
+	BRS_TABLE_ROW_DOWN,	  // Return: the same column a row down (past the delimiter row); past the last row a new row
+	BRS_TABLE_ROW_UP,	  // Shift-Return: the same column a row up; from the header out of the table to the line before it (a new
+						  // line if the table starts the text or follows a line that is not blank)
+	BRS_TABLE_LINE_BREAK, // Option-Return: "<br>" for the selection in the cell (a GFM cell is one line); no change in the delimiter row
+	BRS_TABLE_ADD_ROW_ABOVE,	// Option-Cmd-Up: an empty row above the caret's; in the header row below it (nothing goes above a header)
+	BRS_TABLE_ADD_ROW_BELOW,	// Option-Cmd-Down: an empty row below the caret's
+	BRS_TABLE_ADD_COLUMN_LEFT,	// Option-Cmd-Left: an empty column left of the caret's ("---")
+	BRS_TABLE_ADD_COLUMN_RIGHT, // Option-Cmd-Right
+	BRS_TABLE_DELETE_ROW,		// the caret's row, the caret to the same column of the row after (or before); no change in the header
+	BRS_TABLE_DELETE_COLUMN,	// the caret's column; the only column: the whole table (its line's "> " or "- " stays, the caret there)
+	BRS_TABLE_SELECT,			// Cmd-A: the content of the caret's cell; if it is selected (or empty) the table without its last line
+								// break; if the table is, BRS_DONE (the view selects all)
+	BRS_TABLE_ALIGN,			// only align; the selection stays where it was in its cells
+};
+
+// the selection after it in new_start and new_end (a caret if equal); BRS_ERR_INVALID for an
+// unknown op
+int brs_editor_table(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_table_op_t op, size_t *BRS_NULLABLE new_start,
+		size_t *BRS_NULLABLE new_end);
 // Cmd-K: the selection becomes "[text]()" (an address "[](address)"), no selection "[]()", the
 // caret where the rest goes; in a link already its address gets selected, nothing changes.
 // BRS_DONE for a selection across lines or in code

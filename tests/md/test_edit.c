@@ -1,6 +1,7 @@
 #include <time.h>
 
 #include "md/edit.h"
+#include "md/md.h"
 #include "test.h"
 #include "util/utf8.h"
 
@@ -16,7 +17,7 @@
 #define SEL_A "\xc2\xab"
 #define SEL_B "\xc2\xbb"
 
-enum { NEWLINE = 100, INDENT, OUTDENT, LINE_BREAK, MOVE_UP, MOVE_DOWN, RULE, TABLE, LINK };
+enum { NEWLINE = 100, INDENT, OUTDENT, LINE_BREAK, MOVE_UP, MOVE_DOWN, RULE, TABLE, LINK, TABLE_OP = 200 };
 
 // the size of the table TABLE inserts
 static unsigned COLS = 2, ROWS = 2;
@@ -48,6 +49,8 @@ static void unmark(const char *in) {
 }
 
 static int call(int op, const char *text, size_t len, uint32_t sa, uint32_t sb, struct brs_md_edit_t *edit, brs_buf_t *ins) {
+	if (op > TABLE_OP)
+		return brs_md_table(text, len, sa, sb, (enum brs_md_table_op_t)(op - TABLE_OP), edit, ins);
 	switch (op) {
 	case NEWLINE:
 		return brs_md_newline(text, len, sa, edit, ins);
@@ -127,6 +130,7 @@ static const char *run(int op, const char *in) {
 		CHECK_EQ_STR(run(TABLE, in), (out) ? (out) : "DONE");                                                                              \
 	} while (0)
 #define LNK(in, out) CHECK_EQ_STR(run(LINK, in), (out) ? (out) : "DONE")
+#define TBL(op, in, out) CHECK_EQ_STR(run(TABLE_OP + BRS_MD_TABLE_##op, in), (out) ? (out) : "DONE")
 
 
 /* =========================================================
@@ -753,15 +757,15 @@ TEST(test_insert_rule) {
 }
 
 TEST(test_insert_table) {
-	TAB(2, 2, "¦", "| ¦ |  |\n| --- | --- |\n|  |  |\n|  |  |\n");
-	TAB(1, 0, "text¦", "text\n\n| ¦ |\n| --- |\n");
-	TAB(3, 1, "# T¦\nmore", "# T\n| ¦ |  |  |\n| --- | --- | --- |\n|  |  |  |\n\nmore");
-	TAB(1, 1, "> q¦", "> q\n>\n> | ¦ |\n> | --- |\n> |  |\n> ");
-	TAB(1, 1, "- a¦", "- a\n\n  | ¦ |\n  | --- |\n  |  |\n  ");
-	TAB(2, 0, "a\n\n¦", "a\n\n| ¦ |  |\n| --- | --- |\n");
+	TAB(2, 2, "¦", "| ¦    |     |\n| --- | --- |\n|     |     |\n|     |     |\n");
+	TAB(1, 0, "text¦", "text\n\n| ¦    |\n| --- |\n");
+	TAB(3, 1, "# T¦\nmore", "# T\n| ¦    |     |     |\n| --- | --- | --- |\n|     |     |     |\n\nmore");
+	TAB(1, 1, "> q¦", "> q\n>\n> | ¦    |\n> | --- |\n> |     |\n> ");
+	TAB(1, 1, "- a¦", "- a\n\n  | ¦    |\n  | --- |\n  |     |\n  ");
+	TAB(2, 0, "a\n\n¦", "a\n\n| ¦    |     |\n| --- | --- |\n");
 	TAB(1, 1, "```\n¦\n```", NULL);
-	TAB(1, 1, "a\r\n¦", "a\r\n\r\n| ¦ |\r\n| --- |\r\n|  |\r\n");
-	TAB(1, 1, "🙂¦", "🙂\n\n| ¦ |\n| --- |\n|  |\n");
+	TAB(1, 1, "a\r\n¦", "a\r\n\r\n| ¦    |\r\n| --- |\r\n|     |\r\n");
+	TAB(1, 1, "🙂¦", "🙂\n\n| ¦    |\n| --- |\n|     |\n");
 	TAB(0, 1, "¦", "error -2");
 	TAB(65, 1, "¦", "error -2");
 	TAB(1, 65, "¦", "error -2");
@@ -813,6 +817,302 @@ TEST(test_link) {
 	LNK("a\r\n«b»\r\n", "a\r\n[b](¦)\r\n");
 }
 
+// a small table and the same aligned
+#define T_A "| a | b |\n|---|---|\n| 1 | 2 |"
+#define T_AL "| a   | b   |\n| --- | --- |\n| 1   | 2   |"
+
+TEST(test_table_navigate) {
+	// Tab: the next cell, the next row, a new row after the last
+	TBL(NEXT_CELL, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a   | b¦   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(NEXT_CELL, "| ¦a | b |\n|---|---|\n| 1 | 2 |", "| a   | b¦   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(NEXT_CELL, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a   | b   |\n| --- | --- |\n| 1¦   | 2   |");
+	TBL(NEXT_CELL, "| a | b |\n|---|---|\n| 1 | 2¦ |", T_AL "\n| ¦    |     |");
+	TBL(NEXT_CELL, "| a | b |\n|---|---|\n| 1 | 2 |¦", T_AL "\n| ¦    |     |");
+	TBL(NEXT_CELL, "| a | b |\n|---|---|\n¦| 1 | 2 |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |");
+	TBL(NEXT_CELL, "| a | b¦ |\n|---|---|", "| a   | b   |\n| --- | --- |\n| ¦    |     |");
+	TBL(NEXT_CELL, "| a | b¦ |\n|---|---|\n", "| a   | b   |\n| --- | --- |\n| ¦    |     |\n");
+	// an empty cell: the caret after "| "
+	TBL(NEXT_CELL, "| a¦ |  |\n|---|---|", "| a   | ¦    |\n| --- | --- |");
+	// Shift-Tab
+	TBL(PREV_CELL, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a¦   | b   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(PREV_CELL, "| a | b |\n|---|---|\n| ¦1 | 2 |", "| a   | b¦   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(PREV_CELL, "| a | b |\n|---|---|\n| 1 | 2 |\n| ¦3 | 4 |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |\n| 3   | 4   |");
+	// in the first header cell: nothing at all (not even aligned)
+	TBL(PREV_CELL, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a¦ | b |\n|---|---|\n| 1 | 2 |");
+	TBL(PREV_CELL, "¦| a | b |\n|---|---|", "¦| a | b |\n|---|---|");
+	// Return: a row down in the same column, a new row after the last
+	TBL(ROW_DOWN, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |");
+	TBL(ROW_DOWN, "| a | b |\n|---|---|\n| 1 | 2¦ |", T_AL "\n|     | ¦    |");
+	TBL(ROW_DOWN, "| a | b¦ |\n|---|---|", "| a   | b   |\n| --- | --- |\n|     | ¦    |");
+	TBL(ROW_DOWN, "| a | b |\n|---|---|\n| 1¦ | 2 |\n| 3 | 4 |\n\nafter",
+			"| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| 3¦   | 4   |\n\nafter");
+	// Shift-Return: a row up; from the header out of the table
+	TBL(ROW_UP, "| a | b |\n|---|---|\n| 1 | 2¦ |", "| a   | b¦   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(ROW_UP, "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | ¦4 |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |\n| 3   | 4   |");
+	TBL(ROW_UP, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "¦\n" T_AL);
+	TBL(ROW_UP, "text\n| a | b¦ |\n|---|---|\n| 1 | 2 |", "text\n¦\n" T_AL);
+	TBL(ROW_UP, "text\n\n| a | b¦ |\n|---|---|\n| 1 | 2 |", "text\n¦\n" T_AL);
+	TBL(ROW_UP, "# T\n| a¦ |\n|-|", "# T\n¦\n| a   |\n| --- |");
+	// the delimiter row is the header's
+	TBL(NEXT_CELL, "| a | b |\n|-¦--|---|", "| a   | b¦   |\n| --- | --- |");
+	TBL(ROW_DOWN, "| a | b |\n|---|¦---|\n| 1 | 2 |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |");
+	TBL(ROW_UP, "| a | b |\n|---|¦---|", "| a   | b¦   |\n| --- | --- |");
+	TBL(PREV_CELL, "| a | b |\n|---|¦---|", "| a¦   | b   |\n| --- | --- |");
+	// Option-Return
+	TBL(LINE_BREAK, "| a¦ | b |\n|---|---|", "| a<br>¦ | b |\n|---|---|");
+	TBL(LINE_BREAK, "| a«bc» | b |\n|---|---|", "| a<br>¦ | b |\n|---|---|");
+	TBL(LINE_BREAK, "| a«bc | b» |\n|---|---|", "| a<br>¦bc | b |\n|---|---|");
+	TBL(LINE_BREAK, "¦| a |\n|---|", "|<br>¦ a |\n|---|");
+	TBL(LINE_BREAK, "| a |¦\n|---|", "| a <br>¦|\n|---|");
+	TBL(LINE_BREAK, "| a |\n|-¦--|", "| a |\n|-¦--|");
+	TBL(LINE_BREAK, "| a |\n|---|\n|¦", "| a |\n|---|\n|<br>¦");
+}
+
+TEST(test_table_rows_columns) {
+	TBL(ADD_ROW_ABOVE, "| a | b |\n|---|---|\n| 1 | 2¦ |", "| a   | b   |\n| --- | --- |\n|     | ¦    |\n| 1   | 2   |");
+	TBL(ADD_ROW_ABOVE, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a   | b   |\n| --- | --- |\n| ¦    |     |\n| 1   | 2   |");
+	TBL(ADD_ROW_BELOW, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a   | b   |\n| --- | --- |\n|     | ¦    |\n| 1   | 2   |");
+	TBL(ADD_ROW_BELOW, "| a | b |\n|---|---|\n| 1¦ | 2 |", T_AL "\n| ¦    |     |");
+	TBL(ADD_ROW_BELOW, "| a | b |\n|---|---|\n| 1¦ | 2 |\n| 3 | 4 |",
+			"| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| ¦    |     |\n| 3   | 4   |");
+	TBL(ADD_COLUMN_LEFT, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a   | ¦    | b   |\n| --- | --- | --- |\n| 1   |     | 2   |");
+	TBL(ADD_COLUMN_LEFT, "| a¦ | b |\n|:-:|--:|\n| 1 | 2 |", "| ¦    | a     | b    |\n| --- | :---: | ---: |\n|     | 1     | 2    |");
+	TBL(ADD_COLUMN_RIGHT, "| a | b |\n|---|---|\n| 1 | 2¦ |", "| a   | b   |     |\n| --- | --- | --- |\n| 1   | 2   | ¦    |");
+	TBL(ADD_COLUMN_RIGHT, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a   | ¦    | b   |\n| --- | --- | --- |\n| 1   |     | 2   |");
+	// delete a row: the caret to the row after, or before
+	TBL(DELETE_ROW, "| a | b |\n|---|---|\n| 1 | 2¦ |\n| 3 | 4 |", "| a   | b   |\n| --- | --- |\n| 3   | 4¦   |");
+	TBL(DELETE_ROW, "| a | b |\n|---|---|\n| 1 | 2 |\n| ¦3 | 4 |", "| a   | b   |\n| --- | --- |\n| 1¦   | 2   |");
+	TBL(DELETE_ROW, "| a | b |\n|---|---|\n| 1 | 2¦ |\n\nx", "| a   | b¦   |\n| --- | --- |\n\nx");
+	TBL(DELETE_ROW, "| a | b |\n|---|---|\n| 1 | 2 |\n| ¦3 | 4 |\n", "| a   | b   |\n| --- | --- |\n| 1¦   | 2   |\n");
+	TBL(DELETE_ROW, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a¦ | b |\n|---|---|\n| 1 | 2 |");
+	TBL(DELETE_ROW, "| a | b |\n|--¦-|---|\n| 1 | 2 |", "| a | b |\n|--¦-|---|\n| 1 | 2 |");
+	// delete a column: the caret to the cell after, or before
+	TBL(DELETE_COLUMN, "| a¦ | b |\n|---|--:|\n| 1 | 2 |", "| b¦    |\n| ---: |\n| 2    |");
+	TBL(DELETE_COLUMN, "| a | b¦ |\n|---|---|\n| 1 | 2 |", "| a¦   |\n| --- |\n| 1   |");
+	TBL(DELETE_COLUMN, "| a | b |\n|---|---|\n| 1 | 2 | 3¦ |", "| a   | b   |\n| --- | --- |\n| 1   | 2¦   |");
+	// the only column: the whole table goes, its containers stay
+	TBL(DELETE_COLUMN, "x\n| a |\n|---|\n| 1¦ |\n\ny", "x\n¦\n\ny");
+	TBL(DELETE_COLUMN, "| a¦ |\n|---|", "¦");
+	TBL(DELETE_COLUMN, "> | a¦ |\n> |---|\n> | 1 |\n\nz", "> ¦\n\nz");
+	TBL(DELETE_COLUMN, "- | a¦ |\n  |---|", "- ¦");
+}
+
+TEST(test_table_select) {
+	TBL(SELECT, "| a¦bc | b |\n|---|---|", "| «abc» | b |\n|---|---|");
+	TBL(SELECT, "| abc  ¦ | b |\n|---|---|", "| «abc»   | b |\n|---|---|");
+	TBL(SELECT, "| a«b»c | b |\n|---|---|", "| «abc» | b |\n|---|---|");
+	TBL(SELECT, "| «abc» | b |\n|---|---|\n| 1 | 2 |\n\nx", "«| abc | b |\n|---|---|\n| 1 | 2 |»\n\nx");
+	TBL(SELECT, "«| abc | b |\n|---|---|\n| 1 | 2 |»\n\nx", NULL);
+	TBL(SELECT, "«| abc | b |\n|---|---|\n| 1 | 2 |\n\nx»", NULL);
+	// an empty cell has nothing to select: the table
+	TBL(SELECT, "|  ¦ | b |\n|---|---|\n", "«|   | b |\n|---|---|»\n");
+	// a selection across cells: the table
+	TBL(SELECT, "| a« | b» |\n|---|---|", "«| a | b |\n|---|---|»");
+	TBL(SELECT, "> x\n> | a | b¦ |\n> |---|---|", "> x\n> | a | «b» |\n> |---|---|");
+	TBL(SELECT, "> x\n> | a | «b» |\n> |---|---|", "> x\n> «| a | b |\n> |---|---|»");
+	TBL(SELECT, "| a\\|b¦ | c |\n|---|---|", "| «a\\|b» | c |\n|---|---|");
+}
+
+TEST(test_table_align) {
+	TBL(ALIGN, "| a¦ | b |\n|---|---|\n| 1 | 2 |", "| a¦   | b   |\n| --- | --- |\n| 1   | 2   |");
+	TBL(ALIGN, "| «ab» | c |\n|-|-|\n| 1 |", "| «ab»  | c   |\n| --- | --- |\n| 1   |     |");
+	TBL(ALIGN, "| ab | c |\n|-|-|\n| 1 | «2 |\n\nx»", "| ab  | c   |\n| --- | --- |\n| 1   | «2   |\n\nx»");
+	TBL(ALIGN, "a|b¦\n-|-\nc|d", "| a   | b¦   |\n| --- | --- |\n| c   | d   |");
+	// alignment colons; a centered column is 5 wide at least
+	TBL(ALIGN, "|a|b|c|d|\n|:-|-:|:-:|-|\n¦", NULL);
+	TBL(ALIGN, "|a|b|c|d|\n|:-|-:|:-:|-|¦", "| a    | b    | c     | d   |\n| :--- | ---: | :---: | --- |¦");
+	TBL(ALIGN, "| a |\n|-¦|", "| a   |\n| ---¦ |");
+	TBL(ALIGN, "¦| a |\n|-|", "¦| a   |\n| --- |");
+	TBL(ALIGN, "| Хто | Що |\n|:-|-:|\n| довгий текст | x¦ |",
+			"| Хто          | Що   |\n| :----------- | ---: |\n| довгий текст | x¦    |");
+	// wide characters count twice, a cluster once
+	TBL(ALIGN, "| 中文 | x¦ |\n|-|-|\n| a | b |", "| 中文 | x¦   |\n| ---- | --- |\n| a    | b   |");
+	TBL(ALIGN, "| 🙂 | x¦ |\n|-|-|\n| abcd | b |", "| 🙂   | x¦   |\n| ---- | --- |\n| abcd | b   |");
+	TBL(ALIGN, "| 👍🏽👨‍👩‍👧 | x¦ |\n|-|-|\n| 🇺🇦❤️ | b |\n| é | c |",
+			"| 👍🏽👨‍👩‍👧 | x¦   |\n| ---- | --- |\n| 🇺🇦❤️ | b   |\n| é    | c   |");
+	// an escaped pipe stays in its cell; one in a code span ends it, as in GFM
+	TBL(ALIGN, "| a \\| b | c¦ |\n|-|-|", "| a \\| b | c¦   |\n| ------ | --- |");
+	TBL(ALIGN, "| `x|y`¦ |\n|-|-|", "| `x  | y`¦  |\n| --- | --- |");
+	TBL(ALIGN, "| `x|y`¦ |\n|-|", NULL);
+	TBL(ALIGN, "| a¦ |\n|-|\n| `x\\|y` |", "| a¦      |\n| ------ |\n| `x\\|y` |");
+	// rows with fewer cells get empty ones, cells past the header's stay
+	TBL(ALIGN, "| a | b¦ |\n|---|---|\n| 1 | 2 | 3 |\n| x |\n|",
+			"| a   | b¦   |\n| --- | --- |\n| 1   | 2   | 3 |\n| x   |     |\n|     |     |");
+	TBL(NEXT_CELL, "| a | b |\n|---|---|\n| 1 | 2¦ | 3 |\n| x |", "| a   | b   |\n| --- | --- |\n| 1   | 2   | 3¦ |\n| x   |     |");
+	TBL(NEXT_CELL, "| a | b |\n|---|---|\n| 1 | 2 | 3¦ |\n| x |", "| a   | b   |\n| --- | --- |\n| 1   | 2   | 3 |\n| x¦   |     |");
+	// a row without pipes is a row
+	TBL(NEXT_CELL, "| a |\n|-|\nplain¦", "| a     |\n| ----- |\n| plain |\n| ¦      |");
+	// aligned already: an empty edit
+	TBL(ALIGN, T_AL "¦", T_AL "¦");
+	// indentation before the pipes goes
+	TBL(ALIGN, "  | a¦ |\n   |-|", "| a¦   |\n| --- |");
+}
+
+TEST(test_table_containers) {
+	TBL(NEXT_CELL, "> | a | b |\n> |-|-|\n> | 1 | 2¦ |", "> | a   | b   |\n> | --- | --- |\n> | 1   | 2   |\n> | ¦    |     |");
+	TBL(ROW_DOWN, ">| a |\n>|-|\n>| 1¦ |", ">| a   |\n>| --- |\n>| 1   |\n>| ¦    |");
+	TBL(ROW_DOWN, "- | a |\n  |---|\n  | 1¦ |", "- | a   |\n  | --- |\n  | 1   |\n  | ¦    |");
+	TBL(ROW_DOWN, "- x\n\n  | a |\n  |---|\n  | 1¦ |\n- y", "- x\n\n  | a   |\n  | --- |\n  | 1   |\n  | ¦    |\n- y");
+	TBL(NEXT_CELL, "> - | a |\n>   |-|\n>   | 1¦ |", "> - | a   |\n>   | --- |\n>   | 1   |\n>   | ¦    |");
+	TBL(ADD_COLUMN_RIGHT, "1. | a¦ |\n   |-|", "1. | a   | ¦    |\n   | --- | --- |");
+	// Shift-Return out of a header that starts a container: its first line stays
+	TBL(ROW_UP, "- | a¦ |\n  |-|", "- ¦\n  | a   |\n  | --- |");
+	TBL(ROW_UP, "> | a¦ |\n> |-|", "> ¦\n> | a   |\n> | --- |");
+	TBL(ROW_UP, "> x\n> | a¦ |\n> |-|", "> x\n> ¦\n> | a   |\n> | --- |");
+	TBL(ROW_UP, "> x\n>\n> | a¦ |\n> |-|", "> x\n>¦\n> | a   |\n> | --- |");
+	// a lazy line is no row
+	TBL(NEXT_CELL, "> | a |\n> |-|\nlazy¦", NULL);
+	TBL(NEXT_CELL, "> | a |\n> |-|\n> lazy¦", "> | a    |\n> | ---- |\n> | lazy |\n> | ¦     |");
+	// line breaks: the table's
+	TBL(NEXT_CELL, "| a | b |\r\n|-|-|\r\n| 1 | 2¦ |", "| a   | b   |\r\n| --- | --- |\r\n| 1   | 2   |\r\n| ¦    |     |");
+	TBL(NEXT_CELL, "| a | b |\r\n|-|-|\r\n| 1 | 2¦ |\r\n", "| a   | b   |\r\n| --- | --- |\r\n| 1   | 2   |\r\n| ¦    |     |\r\n");
+	TBL(ROW_UP, "x\r\n| a¦ |\r\n|-|", "x\r\n¦\r\n| a   |\r\n| --- |");
+	TBL(NEXT_CELL, "| a |\r|-|\r| 1¦ |", "| a   |\r| --- |\r| 1   |\r| ¦    |");
+	TBL(ALIGN, "| a |\n|-|\r\n| 1¦ |\n", "| a   |\n| --- |\r\n| 1¦   |\n");
+	TBL(ADD_ROW_BELOW, "| a |\n|-|\r\n| 1¦ |\n", "| a   |\n| --- |\r\n| 1   |\n| ¦    |\n");
+	// between CR and LF
+	TBL(NEXT_CELL, "| a |\r\n|-|\r\n| 1 |\r¦\n", "| a   |\r\n| --- |\r\n| 1   |\r\n| ¦    |\r\n");
+}
+
+TEST(test_table_outside) {
+	TBL(NEXT_CELL, "text¦", NULL);
+	TBL(NEXT_CELL, "¦", NULL);
+	TBL(NEXT_CELL, "x¦\n| a |\n|-|", NULL);
+	TBL(NEXT_CELL, "| a |\n|-|\n\n¦", NULL);
+	TBL(NEXT_CELL, "| a |\n|-|\n\nb¦", NULL);
+	TBL(NEXT_CELL, "| a¦ |\n| b |", NULL);
+	TBL(NEXT_CELL, "| a | b¦ |\n|---|", NULL);
+	TBL(NEXT_CELL, "a¦\n---", NULL);
+	TBL(NEXT_CELL, "a¦\n|-|", NULL);
+	TBL(NEXT_CELL, "| a¦ |\n|-|x|", NULL);
+	TBL(NEXT_CELL, "| a¦ |\n| :: |", NULL);
+	TBL(NEXT_CELL, "```\n| a¦ |\n|-|\n```", NULL);
+	TBL(NEXT_CELL, "    | a¦ |\n    |-|", NULL);
+	TBL(NEXT_CELL, "# | a¦ |\n|-|", NULL);
+	TBL(SELECT, "x¦", NULL);
+	TBL(LINE_BREAK, "x¦", NULL);
+	TBL(ALIGN, "x¦", NULL);
+	// a table ends at a block: the list item after it is none of it
+	TBL(NEXT_CELL, "| a |\n|-|\n- x¦", NULL);
+	TBL(NEXT_CELL, "| a |\n|-|\n| 1¦ |\n- x", "| a   |\n| --- |\n| 1   |\n| ¦    |\n- x");
+	// a header row in the middle of a paragraph (GFM: the lines before it stay a paragraph)
+	TBL(NEXT_CELL, "x\n| a¦ |\n|-|", "x\n| a   |\n| --- |\n| ¦    |");
+	// a later delimiter-like row is a body row
+	TBL(NEXT_CELL, "| a |\n|-|\n|-¦|", "| a   |\n| --- |\n| -   |\n| ¦    |");
+}
+
+// a line of nothing but pipes and white space (after its containers)
+static bool empty_row(const char *s, size_t len) {
+	for (size_t i = 0; i < len;) {
+		size_t j  = i;
+		bool pipe = false, other = false;
+		while (j < len && (s[j] == ' ' || s[j] == '>' || s[j] == '-'))
+			j++;
+		for (; j < len && s[j] != '\n' && s[j] != '\r'; j++) {
+			pipe |= s[j] == '|';
+			other |= s[j] != '|' && s[j] != ' ';
+		}
+		if (pipe && !other)
+			return true;
+		i = j + 1;
+	}
+	return false;
+}
+
+// tables of random cells: the commands give valid text and selections, a table stays a table,
+// aligning what a command aligned changes nothing
+TEST(test_fuzz_table) {
+	uint64_t seed = test_seed(0x7ab1eULL), st = seed;
+	static const char *const CELLS[]  = {"", "a", "слово", "🙂", "中文", "x y", "\\|", "`c`", "  ", "👍🏽", "é", "<br>", "a|b"};
+	static const char *const DELIMS[] = {"-", "---", ":-", "-:", ":-:", " --- "};
+	static const char *const PRE[]	  = {"", "", "> ", "- ", "  ", ">"};
+	static const char *const BREAKS[] = {"\n", "\n", "\r\n"};
+	static char text[4096], once[8192];
+	brs_buf_t ins = BRS_BUF_INIT;
+	brs_md_t *m	  = brs_md_new();
+	int parsed	  = 0;
+	CHECK(m);
+	for (int iter = 0; iter < 5000; iter++) {
+		size_t len			  = 0;
+		const char *const pre = PRE[test_rand(&st) % BRS_ARRAY_SIZE(PRE)], *const br = BREAKS[test_rand(&st) % BRS_ARRAY_SIZE(BREAKS)];
+		const int cols = 1 + (int)(test_rand(&st) % 4), rows = (int)(test_rand(&st) % 4);
+		if (test_rand(&st) % 3 == 0)
+			len += (size_t)snprintf(text + len, sizeof text - len, "before%s", test_rand(&st) % 2 ? br : "\n\n");
+		for (int r = 0; r < rows + 2; r++) {
+			const char *p = r && !strcmp(pre, "- ") ? "  " : pre;
+			len += (size_t)snprintf(text + len, sizeof text - len, "%s", p);
+			const int n		= r == 1 || r == 0 ? cols : (int)(test_rand(&st) % (unsigned)(cols + 2));
+			const bool lead = r < 2 || test_rand(&st) % 4, trail = r < 2 || test_rand(&st) % 3;
+			for (int c = 0; c < n; c++) {
+				const char *x = r == 1 ? DELIMS[test_rand(&st) % BRS_ARRAY_SIZE(DELIMS)] : CELLS[test_rand(&st) % BRS_ARRAY_SIZE(CELLS)];
+				if (r && r != 1 && !strcmp(x, "a|b"))
+					x = "a";
+				len += (size_t)snprintf(text + len, sizeof text - len, "%s%s", c || lead ? "|" : "", x);
+			}
+			if (r != 1 && n == 0)
+				len += (size_t)snprintf(text + len, sizeof text - len, "|x");
+			len += (size_t)snprintf(text + len, sizeof text - len, "%s%s", trail ? "|" : "", r < rows + 1 || test_rand(&st) % 2 ? br : "");
+		}
+		const uint32_t ncp = (uint32_t)brs_utf8_count(text, len);
+		uint32_t a = (uint32_t)(test_rand(&st) % (ncp + 1)), b = (uint32_t)(test_rand(&st) % (ncp + 1));
+		if (a > b) {
+			const uint32_t t = a;
+			a				 = b;
+			b				 = t;
+		}
+		if (test_rand(&st) % 2)
+			b = a;
+		const int op			= 1 + (int)(test_rand(&st) % BRS_MD_TABLE_ALIGN);
+		struct brs_md_edit_t ed = {0};
+		ins.len					= 0;
+		int rc					= brs_md_table(text, len, a, b, (enum brs_md_table_op_t)op, &ed, &ins);
+		size_t l1				= 0;
+		const char *out			= NULL;
+		if (rc != BRS_OK && rc != BRS_DONE)
+			goto fail;
+		if (rc == BRS_DONE)
+			continue;
+		if (ed.pos + ed.del > ncp || !brs_utf8_valid((char *)ins.data, ins.len))
+			goto fail;
+		out = apply(text, len, &ed, &ins, &l1);
+		if (!brs_utf8_valid(out, l1) || ed.sel_start > ed.sel_end || ed.sel_end > brs_utf8_count(out, l1))
+			goto fail;
+		if (op == BRS_MD_TABLE_LINE_BREAK || op == BRS_MD_TABLE_SELECT || op == BRS_MD_TABLE_DELETE_COLUMN || ed.sel_start != ed.sel_end ||
+				(!ed.del && !ins.len))
+			continue;
+		// the caret is in the table, which is aligned (ROW_UP may have left it)
+		memcpy(once, out, l1);
+		ins.len = 0;
+		rc		= brs_md_table(once, l1, ed.sel_start, ed.sel_end, BRS_MD_TABLE_ALIGN, &ed, &ins);
+		if (rc == BRS_DONE && op == BRS_MD_TABLE_ROW_UP)
+			continue;
+		if (rc != BRS_OK || ed.del || ins.len)
+			goto fail;
+		// md's parser sees the caret in a table too (tree-sitter-markdown takes none that ends the
+		// text at the delimiter row without a line break, and it starts another table at a row of
+		// empty cells after a body row)
+		if (l1 && once[l1 - 1] == '\n' && !empty_row(once, l1)) {
+			size_t n;
+			bool in = false;
+			CHECK_OK(brs_md_parse(m, once, l1));
+			const struct brs_md_span_t *sp = brs_md_spans(m, &n);
+			for (size_t i = 0; i < n; i++)
+				in |= sp[i].kind == BRS_MD_TABLE && sp[i].start <= ed.sel_start && ed.sel_start <= sp[i].end;
+			if (!in)
+				goto fail;
+			parsed++;
+		}
+		continue;
+	fail:
+		fprintf(stderr, "  seed %llu, iteration %d: op %d [%u, %u) rc %d of \"%.*s\" -> \"%.*s\"\n", (unsigned long long)seed, iter, op, a,
+				b, rc, (int)len, text, out ? (int)l1 : 0, out ? out : "");
+		CHECK(0);
+	}
+	CHECK(parsed > 500 || (fprintf(stderr, "  %d parsed\n", parsed), 0));
+	brs_md_free(m);
+	brs_buf_free(&ins);
+}
+
 
 TEST(test_errors) {
 	struct brs_md_edit_t ed;
@@ -838,6 +1138,12 @@ TEST(test_errors) {
 	CHECK_EQ_INT(brs_md_insert_table("a", 1, 5, 1, 1, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_link("ab", 2, 2, 1, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_link(NULL, 1, 0, 0, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_table("| a |\n|-|", 9, 0, 0, (enum brs_md_table_op_t)0, &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_table("| a |\n|-|", 9, 0, 0, (enum brs_md_table_op_t)(BRS_MD_TABLE_ALIGN + 1), &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_table("| a |\n|-|", 9, 0, 10, BRS_MD_TABLE_ALIGN, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_table("| a |\n|-|", 9, 2, 1, BRS_MD_TABLE_ALIGN, &ed, &ins), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_md_table("| a |\n|-|", 9, 0, 0, BRS_MD_TABLE_ALIGN, NULL, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_table("\xff", 1, 0, 0, BRS_MD_TABLE_ALIGN, &ed, &ins), BRS_ERR_INVALID);
 	CHECK_EQ_INT(ins.len, 0);
 	// the text is appended, a NUL after it
 	CHECK_OK(brs_buf_append(&ins, "xyz", 3));
@@ -1059,9 +1365,13 @@ TEST(test_perf) {
 	const double t5 = now_ms();
 	CHECK_OK(brs_md_move_item((char *)text.data, text.len, ncp / 2, ncp / 2, false, &ed, &ins));
 	const double t6 = now_ms();
+	CHECK_OK(brs_buf_append(&text, "| a | b |\n|---|---|\n| 1 | 2 |", 29));
+	CHECK_OK(brs_md_table((char *)text.data, text.len, ncp + 28, ncp + 28, BRS_MD_TABLE_NEXT_CELL, &ed, &ins));
+	const double t7 = now_ms();
 	fprintf(stderr,
-			"  %zu bytes: newline %.2f ms, indent all %.2f ms, quote all %.2f ms, bold all %.2f ms, title all %.2f ms, move %.2f ms\n",
-			text.len, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t6 - t5);
+			"  %zu bytes: newline %.2f ms, indent all %.2f ms, quote all %.2f ms, bold all %.2f ms, title all %.2f ms, move %.2f ms, "
+			"table %.2f ms\n",
+			text.len, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t6 - t5, t7 - t6);
 	brs_buf_free(&text);
 	brs_buf_free(&ins);
 }
@@ -1086,10 +1396,17 @@ int main(void) {
 	RUN(test_insert_rule);
 	RUN(test_insert_table);
 	RUN(test_link);
+	RUN(test_table_navigate);
+	RUN(test_table_rows_columns);
+	RUN(test_table_select);
+	RUN(test_table_align);
+	RUN(test_table_containers);
+	RUN(test_table_outside);
 	RUN(test_errors);
 	RUN(test_fuzz);
 	RUN(test_fuzz_twice);
 	RUN(test_fuzz_move);
+	RUN(test_fuzz_table);
 	RUN(test_perf);
 	return test_summary();
 }
