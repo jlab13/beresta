@@ -1,7 +1,7 @@
-# ASan on Linux detects stack use-after-return by default, with a fake stack: test helpers with
-# 30 KB frames called in hot loops make these ~100x slower there (180 s instead of 2 s). They keep
-# every other check; the rest of the tests keep this one too.
-set(BRS_TESTS_NO_UAR test_text test_text_perf test_search)
+# ASan on Linux detects stack use-after-return by default, with a fake stack: large frames (test
+# helpers up to 157 KB) called in hot loops make these 50-300x slower there (test_store: 300 s
+# instead of 1.6 s). They keep every other check; the rest of the tests keep this one too.
+set(BRS_TESTS_NO_UAR test_text test_text_perf test_search test_md test_store test_sync)
 
 # brs_test(<name> <source> DEPS ...): a test executable registered with CTest
 function(brs_test name source)
