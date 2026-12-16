@@ -67,10 +67,10 @@ libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 - Comments say why, lower-case start, as in cored; sections separated by
   `/* ==== title ==== */` blocks and two blank lines.
 - Header guards `BRS_<DIR>_<FILE>_H`; system includes first, then ours.
-- Markdown (docs/, README.md): Prettier 3 with its defaults, which is what the user's Zed does on
-  save (its bundled copy: `~/Library/Application Support/Zed/prettier`, run with Zed's node, or
-  `npx prettier@3 --write <files>`); never on third_party/. Don't break a line inside an inline
-  `code` span: Prettier then prints the next line unindented (it renders the same, but reads oddly).
+- Markdown (docs/, README.md): `prettier --write <files>` (Homebrew, Prettier 3 with its
+  defaults: the same as the user's Zed does on save); never on third_party/. Don't break a line
+  inside an inline `code` span: Prettier then prints the next line unindented (it renders the
+  same, but reads oddly).
 
 ## Tests
 
