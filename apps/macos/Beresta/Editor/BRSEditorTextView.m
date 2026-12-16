@@ -1,7 +1,12 @@
 #import "Editor/BRSEditorTextView.h"
 
+#import "Editor/BRSEditorStyle.h"
+
 @implementation BRSEditorTextView {
 	BOOL _expanding;
+	BOOL _hand; // the pointing hand is shown over a link
+	NSTrackingArea *_tracking;
+	id _flagsMonitor;
 }
 
 - (NSUInteger)characterIndexAtPoint:(NSPoint)point {
@@ -38,6 +43,73 @@
 
 
 /* ==== mouse ==== */
+
+- (BOOL)linkAtPoint:(NSPoint)point modifiers:(NSEventModifierFlags)modifiers {
+	if ((modifiers & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagCapsLock) != NSEventModifierFlagCommand)
+		return NO;
+	const NSUInteger i = [self characterIndexAtPoint:point];
+	return i != NSNotFound && i < self.textStorage.length && [self.textStorage attribute:BRSURLAttribute atIndex:i effectiveRange:NULL];
+}
+
+// Command over a link shows the pointing hand, as a browser does: on moving the mouse and on
+// pressing or letting go of Command with the mouse still (the text view need not have the focus)
+- (void)updateLinkCursorAt:(NSPoint)windowPoint modifiers:(NSEventModifierFlags)modifiers {
+	const NSPoint p = [self convertPoint:windowPoint fromView:nil];
+	const BOOL over = NSPointInRect(p, self.visibleRect);
+	const BOOL hand = over && self.window.isKeyWindow && [self linkAtPoint:p modifiers:modifiers];
+	if (hand)
+		[NSCursor.pointingHandCursor set];
+	else if (_hand && over)
+		[NSCursor.IBeamCursor set];
+	_hand = hand;
+}
+
+- (void)updateTrackingAreas {
+	[super updateTrackingAreas];
+	if (!_tracking) {
+		_tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+												 options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+												   owner:self
+												userInfo:nil];
+		[self addTrackingArea:_tracking];
+	}
+}
+
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	if (_flagsMonitor) {
+		[NSEvent removeMonitor:_flagsMonitor];
+		_flagsMonitor = nil;
+	}
+	if (!self.window)
+		return;
+	__weak BRSEditorTextView *weakSelf = self;
+	_flagsMonitor					   = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+																			   handler:^NSEvent *(NSEvent *event) {
+															BRSEditorTextView *me = weakSelf;
+															if (me && event.window == me.window)
+																[me updateLinkCursorAt:me.window.mouseLocationOutsideOfEventStream
+																			 modifiers:event.modifierFlags];
+															return event;
+																			   }];
+}
+
+- (void)dealloc {
+	if (_flagsMonitor)
+		[NSEvent removeMonitor:_flagsMonitor];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+	[super mouseMoved:event];
+	[self updateLinkCursorAt:event.locationInWindow modifiers:event.modifierFlags];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+	if ([self linkAtPoint:[self convertPoint:event.locationInWindow fromView:nil] modifiers:event.modifierFlags])
+		[NSCursor.pointingHandCursor set];
+	else
+		[super cursorUpdate:event];
+}
 
 - (void)mouseDown:(NSEvent *)event {
 	if ([self.host textView:self mouseDown:event])

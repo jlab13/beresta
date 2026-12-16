@@ -432,6 +432,26 @@ static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddee
 	XCTAssertEqualObjects(vc.textView.string, @"a**жир**b");
 }
 
+// Command over a link shows the pointing hand (where Command-click opens it); not without
+// Command, nor over plain text
+- (void)testLinkUnderCommand {
+	NSString *note				= [self noteWithText:@"see [site](https://example.org) and https://e.org/x then"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	BRSEditorTextView *tv		= (BRSEditorTextView *)vc.textView;
+	[tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
+	NSPoint (^at)(NSString *) = ^NSPoint(NSString *s) {
+	  const NSRange c = NSMakeRange([tv.string rangeOfString:s].location + 1, 1);
+	  const NSRange g = [tv.layoutManager glyphRangeForCharacterRange:c actualCharacterRange:NULL];
+	  const NSRect r  = [tv.layoutManager boundingRectForGlyphRange:g inTextContainer:tv.textContainer];
+	  return NSMakePoint(NSMidX(r) + tv.textContainerOrigin.x, NSMidY(r) + tv.textContainerOrigin.y);
+	};
+	XCTAssertTrue([tv linkAtPoint:at(@"site") modifiers:NSEventModifierFlagCommand]);
+	XCTAssertTrue([tv linkAtPoint:at(@"e.org/x") modifiers:NSEventModifierFlagCommand | NSEventModifierFlagCapsLock]);
+	XCTAssertFalse([tv linkAtPoint:at(@"site") modifiers:0]);
+	XCTAssertFalse([tv linkAtPoint:at(@"site") modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift]);
+	XCTAssertFalse([tv linkAtPoint:at(@"then") modifiers:NSEventModifierFlagCommand]);
+}
+
 // a pasted table is set apart from the text around it by blank lines, or that text would be
 // one of its rows
 - (void)testPasteTableBetweenLines {

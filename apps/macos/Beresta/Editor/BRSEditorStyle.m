@@ -203,6 +203,10 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 		case BRS_STYLE_URL: {
 			[s addAttribute:NSForegroundColorAttributeName value:NSColor.linkColor range:r];
 			NSURL *u = linkURL([text substringWithRange:r]);
+			// the text of [text](url) opens its url, which follows it after "]("
+			for (size_t j = i + 1; !u && spans[i].style == BRS_STYLE_LINK && j < n && spans[j].start <= b + 3; j++)
+				if (spans[j].style == BRS_STYLE_URL && spans[j].start >= b && spans[j].end <= len)
+					u = linkURL([text substringWithRange:NSMakeRange(spans[j].start, spans[j].end - spans[j].start)]);
 			if (u)
 				[s addAttribute:BRSURLAttribute value:u range:r];
 			break;

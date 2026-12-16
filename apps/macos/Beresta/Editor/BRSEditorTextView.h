@@ -41,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(weak, nullable) id<BRSEditorTextViewHost> host;
 // the character under a point in the view (not the insertion point near it), or NSNotFound
 - (NSUInteger)characterIndexAtPoint:(NSPoint)point;
+// a link Command-click opens is at the point (view coordinates): the pointing hand shows there
+- (BOOL)linkAtPoint:(NSPoint)point modifiers:(NSEventModifierFlags)modifiers;
 // what paste: does, from any pasteboard
 - (void)pasteFromPasteboard:(NSPasteboard *)pasteboard plain:(BOOL)plain;
 @end
