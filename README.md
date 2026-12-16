@@ -47,8 +47,12 @@ $B -l ~/notes.db edit <id>                  # у $EDITOR
 $B -l ~/notes.db sync dir:/Volumes/Shared/beresta     # або s3://, webdav://, relays://
 ```
 
-Другий пристрій: `BERESTA_KEY="<ключ відновлення>" beresta -l other.db sync <той самий URI>`.
-Усі команди — `beresta -h`.
+Другий пристрій: `beresta pair <URI>` на першому друкує текст для QR-коду (ключ і адреса
+сховища, без паролів), `beresta -l other.db join "<текст>"` на другому створює бібліотеку; далі
+`sync` з тим самим URI. Замість тексту підійде й ключ відновлення. Усі команди — `beresta -h`.
+
+WebDAV і relay по `http://` дозволені лише на localhost; для іншого хоста без TLS потрібен явний
+`?insecure=1`.
 
 ## Синхронізація в реальному часі
 
@@ -58,10 +62,15 @@ Relay — Cloudflare Worker + Durable Object + R2 на безкоштовном�
 
 ## Для UI
 
-Публічний API — [include/beresta/beresta.h](include/beresta/beresta.h) (Swift імпортує його
-напряму): бібліотека, папки, нотатки, теги, пошук, редактор з позиціями в UTF-16 (AppKit/UIKit)
-або в символах (GTK), undo, стилі Markdown, вкладення, синхронізація. На Apple запити до сховища
-виконує URLSession: ядро лише видає їх (`brs_lib_sync_next`) і приймає відповіді.
+Публічний API — [include/beresta/beresta.h](include/beresta/beresta.h); Swift імпортує його як
+модуль `Beresta` (`include/beresta/module.modulemap`, приклад — `tests/api/swift/`). Що в ньому:
+бібліотека, папки, нотатки (сортування, сторінки, теги, мініатюра), пошук, редактор з позиціями в
+UTF-16 (AppKit/UIKit) або в символах (GTK), undo, стилі Markdown, команди редагування (Enter у
+списку, відступи, жирний, заголовки, чеклісти), вкладення, кілька вікон однієї нотатки,
+сполучення пристроїв через QR, синхронізація. На Apple запити до сховища виконує URLSession: ядро
+лише видає їх (`brs_lib_sync_next`) і приймає відповіді; на десктопі синк іде на робочому потоці
+(`brs_lib_sync_start` + `brs_lib_sync_pump`). Як цим користуватися з UI, описано в
+[docs/api.md](docs/api.md): сценарії, потоки, IME, коди помилок.
 
 ## Стан
 
