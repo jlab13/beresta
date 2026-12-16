@@ -432,6 +432,70 @@ static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddee
 	XCTAssertEqualObjects(vc.textView.string, @"a**жир**b");
 }
 
+// the Format menu of Notes: its commands are the core's (one undo step each)
+- (void)testNotesFormats {
+	NSString *note				= [self noteWithText:@"- item\nplain"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	id<BRSActions> act			= (id<BRSActions>)vc;
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(3, 0)];
+	[act formatTitle:nil];
+	XCTAssertEqualObjects(tv.string, @"# item\nplain");
+	[act formatHeading:nil];
+	XCTAssertEqualObjects(tv.string, @"## item\nplain");
+	[act formatSubheading:nil];
+	XCTAssertEqualObjects(tv.string, @"### item\nplain");
+	[act formatBody:nil];
+	XCTAssertEqualObjects(tv.string, @"item\nplain");
+	[self assertInStep:vc note:note];
+
+	// Monostyle: a part of a line is inline code, the line a code block
+	[tv setSelectedRange:NSMakeRange(0, 2)];
+	[act formatMonostyle:nil];
+	XCTAssertEqualObjects(tv.string, @"`it`em\nplain");
+	[(id<BRSActions>)vc undo:nil];
+	XCTAssertEqualObjects(tv.string, @"item\nplain");
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[act formatMonostyle:nil];
+	XCTAssertTrue([tv.string containsString:@"```\nplain"], @"%@", tv.string);
+	[self assertInStep:vc note:note];
+}
+
+- (void)testNotesInsertionsAndItems {
+	NSString *note				= [self noteWithText:@"- a\n- b"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	id<BRSActions> act			= (id<BRSActions>)vc;
+	NSTextView *tv				= vc.textView;
+	// ⌃⌘↓ and ⌃⌘↑ move the item
+	[tv setSelectedRange:NSMakeRange(2, 0)];
+	[act moveItemDown:nil];
+	XCTAssertEqualObjects(tv.string, @"- b\n- a");
+	[act moveItemUp:nil];
+	XCTAssertEqualObjects(tv.string, @"- a\n- b");
+	// Shift-Return stays in the item; Option-Tab is a tab, not an indent
+	[tv setSelectedRange:NSMakeRange(3, 0)];
+	[tv doCommandBySelector:@selector(insertLineBreak:)];
+	XCTAssertEqualObjects(tv.string, @"- a\n  \n- b");
+	[tv doCommandBySelector:@selector(insertTabIgnoringFieldEditor:)];
+	XCTAssertEqualObjects(tv.string, @"- a\n  \t\n- b");
+	[self assertInStep:vc note:note];
+
+	// ⌘K over a word: [word](), the caret where the address goes
+	NSString *other				 = [self noteWithText:@"see docs"];
+	BRSEditorViewController *two = [self editorOn:other];
+	[two.textView setSelectedRange:NSMakeRange(4, 4)];
+	[(id<BRSActions>)two addLink:nil];
+	XCTAssertEqualObjects(two.textView.string, @"see [docs]()");
+	XCTAssertEqual(two.textView.selectedRange.location, 11u);
+	// ⌘L and ⌥⌘T: a divider and a table on lines of their own
+	[two.textView setSelectedRange:NSMakeRange(two.textView.string.length, 0)];
+	[(id<BRSActions>)two insertDivider:nil];
+	XCTAssertTrue([two.textView.string containsString:@"\n\n---\n"], @"%@", two.textView.string);
+	[(id<BRSActions>)two insertNoteTable:nil];
+	XCTAssertTrue([two.textView.string containsString:@"| --- | --- |"], @"%@", two.textView.string);
+	[self assertInStep:two note:other];
+}
+
 - (void)testDroppedLinkKeepsTheCaretAfterIt {
 	NSString *note			   = [self noteWithText:@"ab"];
 	BRSEditorViewController *a = [self editorOn:note];

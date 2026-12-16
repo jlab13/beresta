@@ -36,12 +36,20 @@
 /* edit */
 - (IBAction)focusSearch:(id)sender; // the main window: the search field
 
-/* format (the editor) */
-- (IBAction)formatHeading:(id)sender;
+/* format (the editor); the keys are those of Notes */
+- (IBAction)formatTitle:(id)sender;		 // "# "
+- (IBAction)formatHeading:(id)sender;	 // "## "
+- (IBAction)formatSubheading:(id)sender; // "### "
+- (IBAction)formatBody:(id)sender;		 // no heading, list or quote
+- (IBAction)formatMonostyle:(id)sender;	 // `x` for a part of a line, a ``` block for lines
 - (IBAction)formatBold:(id)sender;
 - (IBAction)formatItalic:(id)sender;
 - (IBAction)formatStrikethrough:(id)sender;
-- (IBAction)formatCode:(id)sender;
+- (IBAction)addLink:(id)sender;
+- (IBAction)insertDivider:(id)sender;
+- (IBAction)insertNoteTable:(id)sender; // not insertTable:, which NSTextView has (rich text tables)
+- (IBAction)moveItemUp:(id)sender;
+- (IBAction)moveItemDown:(id)sender;
 - (IBAction)formatChecklist:(id)sender;
 - (IBAction)formatBulletList:(id)sender;
 - (IBAction)formatNumberedList:(id)sender;

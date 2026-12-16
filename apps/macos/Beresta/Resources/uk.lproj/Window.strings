@@ -5,10 +5,13 @@
 "Attach File" = "Вкласти файл";
 "Format" = "Формат";
 "Heading" = "Заголовок";
+"Title" = "Назва";
+"Subheading" = "Підзаголовок";
+"Body" = "Основний текст";
+"Monostyle" = "Моностиль";
 "Bold" = "Жирний";
 "Italic" = "Курсив";
 "Strikethrough" = "Закреслений";
-"Code" = "Код";
 "Bulleted List" = "Маркований список";
 "Numbered List" = "Нумерований список";
 "Quote" = "Цитата";

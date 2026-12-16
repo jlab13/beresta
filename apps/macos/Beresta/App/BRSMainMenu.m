@@ -88,22 +88,32 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(spelling, T(@"Check Document Now"), @selector(checkSpelling:), @";", cmd);
 	item(spelling, T(@"Check Spelling While Typing"), @selector(toggleContinuousSpellChecking:), @"", 0);
 
-	/* format */
+	/* format: the keys of Notes */
 	m = submenu(bar, T(@"Format"));
+	item(m, T(@"Title"), @selector(formatTitle:), @"t", cmd | shift);
 	item(m, T(@"Heading"), @selector(formatHeading:), @"h", cmd | shift);
+	item(m, T(@"Subheading"), @selector(formatSubheading:), @"j", cmd | shift);
+	item(m, T(@"Body"), @selector(formatBody:), @"b", cmd | shift);
+	item(m, T(@"Monostyle"), @selector(formatMonostyle:), @"m", cmd | shift);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Bulleted List"), @selector(formatBulletList:), @"7", cmd | shift);
+	item(m, T(@"Numbered List"), @selector(formatNumberedList:), @"9", cmd | shift);
+	item(m, T(@"Checklist"), @selector(formatChecklist:), @"l", cmd | shift);
+	item(m, T(@"Mark as Checked"), @selector(toggleTaskAtCaret:), @"u", cmd | shift);
+	item(m, T(@"Quote"), @selector(formatQuote:), @"'", cmd);
+	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Bold"), @selector(formatBold:), @"b", cmd);
 	item(m, T(@"Italic"), @selector(formatItalic:), @"i", cmd);
 	item(m, T(@"Strikethrough"), @selector(formatStrikethrough:), @"x", cmd | shift);
-	item(m, T(@"Code"), @selector(formatCode:), @"k", cmd | shift);
 	[m addItem:NSMenuItem.separatorItem];
-	item(m, T(@"Checklist"), @selector(formatChecklist:), @"l", cmd | shift);
-	item(m, T(@"Mark as Checked"), @selector(toggleTaskAtCaret:), @"u", cmd | shift);
-	item(m, T(@"Bulleted List"), @selector(formatBulletList:), @"7", cmd | shift);
-	item(m, T(@"Numbered List"), @selector(formatNumberedList:), @"8", cmd | shift);
-	item(m, T(@"Quote"), @selector(formatQuote:), @"'", cmd);
+	item(m, T(@"Add Link"), @selector(addLink:), @"k", cmd);
+	item(m, T(@"Insert Divider"), @selector(insertDivider:), @"l", cmd);
+	item(m, T(@"Insert Table"), @selector(insertNoteTable:), @"t", cmd | opt);
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Increase Indent"), @selector(indentLines:), @"]", cmd);
 	item(m, T(@"Decrease Indent"), @selector(outdentLines:), @"[", cmd);
+	item(m, T(@"Move Item Up"), @selector(moveItemUp:), [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey], cmd | ctrl);
+	item(m, T(@"Move Item Down"), @selector(moveItemDown:), [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], cmd | ctrl);
 	[m addItem:NSMenuItem.separatorItem];
 	NSMenu *font							  = [[NSMenu alloc] initWithTitle:T(@"Font")];
 	item(m, T(@"Font"), NULL, @"", 0).submenu = font;
@@ -133,7 +143,7 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(m, T(@"Go to Note"), @selector(focusNote:), @"3", cmd);
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Show Sidebar"), @selector(toggleSidebar:), @"s", cmd | ctrl);
-	item(m, T(@"Show Toolbar"), @selector(toggleToolbarShown:), @"t", cmd | opt);
+	item(m, T(@"Show Toolbar"), @selector(toggleToolbarShown:), @"", 0); // ⌥⌘T is Insert Table, as in Notes
 	item(m, T(@"Enter Full Screen"), @selector(toggleFullScreen:), @"f", cmd | ctrl);
 
 	/* window */

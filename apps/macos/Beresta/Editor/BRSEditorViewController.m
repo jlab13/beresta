@@ -757,6 +757,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	_inCommand	 = YES;
 	const int rc = command(_ed, &s, &e);
 	_inCommand	 = NO;
+	if (rc == BRS_DONE)
+		NSBeep(); // not for here: a list command outside a list, a link over lines
 	[self commandDone:rc start:s end:e];
 }
 
@@ -767,15 +769,25 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 - (BOOL)textView:(NSTextView *)tv doCommandBySelector:(SEL)sel {
+	// Shift-Return: a line break inside the list item or quote, as in Notes
+	const BOOL shift = (NSApp.currentEvent.type == NSEventTypeKeyDown) && (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift);
+	if (sel == @selector(insertLineBreak:) || (sel == @selector(insertNewline:) && shift))
+		return [self returnKey:YES];
 	if (sel == @selector(insertNewline:))
-		return [self returnKey];
+		return [self returnKey:NO];
+	// Option-Tab: a tab character even in a list item, as in Notes
+	if (sel == @selector(insertTabIgnoringFieldEditor:)) {
+		[_textView insertText:@"\t" replacementRange:_textView.selectedRange];
+		return YES;
+	}
 	if (sel == @selector(insertTab:) || sel == @selector(insertBacktab:))
 		return [self tabKey:sel == @selector(insertTab:)];
 	return NO;
 }
 
-// Return: the core continues a list or a quote; BRS_DONE: the view breaks the line itself
-- (BOOL)returnKey {
+// Return: the core continues a list or a quote (soft: stays in the item, no new marker);
+// BRS_DONE: the view breaks the line itself
+- (BOOL)returnKey:(BOOL)soft {
 	if (![self commandsAllowed])
 		return NO;
 	NSRange sel = _textView.selectedRange;
@@ -791,8 +803,12 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	}
 	size_t caret = _textView.selectedRange.location;
 	_inCommand	 = YES;
-	const int rc = brs_editor_newline(_ed, caret, &caret);
+	const int rc = soft ? brs_editor_line_break(_ed, caret, &caret) : brs_editor_newline(_ed, caret, &caret);
 	_inCommand	 = NO;
+	if (rc == BRS_DONE && soft) {
+		[_textView insertText:@"\n" replacementRange:_textView.selectedRange]; // NSTextView's would be insertNewline: again
+		return YES;
+	}
 	if (rc == BRS_DONE)
 		return NO;
 	[self commandDone:rc start:caret end:caret];
@@ -1063,8 +1079,38 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	_canRedo = canRedo;
 }
 
+- (IBAction)formatTitle:(id)sender {
+	[self format:BRS_FORMAT_TITLE];
+}
+
 - (IBAction)formatHeading:(id)sender {
-	[self format:BRS_FORMAT_HEADING];
+	[self format:BRS_FORMAT_HEADING2];
+}
+
+- (IBAction)formatSubheading:(id)sender {
+	[self format:BRS_FORMAT_HEADING3];
+}
+
+- (IBAction)formatBody:(id)sender {
+	[self format:BRS_FORMAT_BODY];
+}
+
+// Notes' Monostyle is a block: lines (or the caret's line) become a code block; a part of a line
+// becomes inline code
+- (IBAction)formatMonostyle:(id)sender {
+	const NSRange sel = _textView.selectedRange;
+	NSString *text	  = _storage.string;
+	BOOL inlineCode	  = NO;
+	if (sel.length && NSMaxRange(sel) <= text.length) {
+		NSString *part	 = [text substringWithRange:sel];
+		NSUInteger start = 0, contentsEnd = 0;
+		[text getLineStart:&start end:NULL contentsEnd:&contentsEnd forRange:NSMakeRange(sel.location, 0)];
+		NSCharacterSet *ws = NSCharacterSet.whitespaceCharacterSet;
+		NSString *line	   = [[text substringWithRange:NSMakeRange(start, contentsEnd - start)] stringByTrimmingCharactersInSet:ws];
+		const BOOL oneLine = [part rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+		inlineCode		   = oneLine && ![[part stringByTrimmingCharactersInSet:ws] isEqualToString:line];
+	}
+	[self format:inlineCode ? BRS_FORMAT_CODE : BRS_FORMAT_CODE_BLOCK];
 }
 
 - (IBAction)formatBold:(id)sender {
@@ -1079,8 +1125,37 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	[self format:BRS_FORMAT_STRIKE];
 }
 
-- (IBAction)formatCode:(id)sender {
-	[self format:BRS_FORMAT_CODE];
+- (IBAction)addLink:(id)sender {
+	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
+	  return brs_editor_link(ed, *s, *e, s, e);
+	}];
+}
+
+- (IBAction)insertDivider:(id)sender {
+	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
+	  const int rc = brs_editor_insert_rule(ed, *s, s);
+	  *e		   = *s;
+	  return rc;
+	}];
+}
+
+// two columns, two rows, as Notes starts one
+- (IBAction)insertNoteTable:(id)sender {
+	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
+	  return brs_editor_insert_table(ed, *s, 2, 2, s, e);
+	}];
+}
+
+- (IBAction)moveItemUp:(id)sender {
+	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
+	  return brs_editor_move_item(ed, *s, *e, false, s, e);
+	}];
+}
+
+- (IBAction)moveItemDown:(id)sender {
+	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
+	  return brs_editor_move_item(ed, *s, *e, true, s, e);
+	}];
 }
 
 - (IBAction)formatChecklist:(id)sender {
@@ -1222,8 +1297,10 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return _ed != NULL;
 	if (a == @selector(makeTextBigger:) || a == @selector(makeTextSmaller:) || a == @selector(makeTextStandardSize:))
 		return YES;
-	if (a == @selector(formatHeading:) || a == @selector(formatBold:) || a == @selector(formatItalic:) ||
-			a == @selector(formatStrikethrough:) || a == @selector(formatCode:) || a == @selector(formatChecklist:) ||
+	if (a == @selector(formatTitle:) || a == @selector(formatHeading:) || a == @selector(formatSubheading:) ||
+			a == @selector(formatBody:) || a == @selector(formatMonostyle:) || a == @selector(addLink:) || a == @selector(insertDivider:) ||
+			a == @selector(insertNoteTable:) || a == @selector(moveItemUp:) || a == @selector(moveItemDown:) || a == @selector(formatBold:) ||
+			a == @selector(formatItalic:) || a == @selector(formatStrikethrough:) || a == @selector(formatChecklist:) ||
 			a == @selector(formatBulletList:) || a == @selector(formatNumberedList:) || a == @selector(formatQuote:) ||
 			a == @selector(indentLines:) || a == @selector(outdentLines:) || a == @selector(toggleTaskAtCaret:) ||
 			a == @selector(attachFile:))

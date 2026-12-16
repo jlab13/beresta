@@ -224,17 +224,25 @@ static NSToolbarItem *button(NSToolbarItemIdentifier ident, NSString *label, NSS
 			NSString *title;
 			SEL action;
 		} formats[] = {
+				{T(@"Title"),		  @selector(formatTitle:)		 },
 				{T(@"Heading"),		  @selector(formatHeading:)		 },
+				{T(@"Subheading"),	  @selector(formatSubheading:)	 },
+				{T(@"Body"),		  @selector(formatBody:)		 },
+				{T(@"Monostyle"),	  @selector(formatMonostyle:)	 },
+				{nil,				  NULL							 },
 				{T(@"Bold"),		  @selector(formatBold:)		 },
 				{T(@"Italic"),		  @selector(formatItalic:)		 },
 				{T(@"Strikethrough"), @selector(formatStrikethrough:)},
-				{T(@"Code"),		  @selector(formatCode:)		 },
+				{nil,				  NULL							 },
 				{T(@"Bulleted List"), @selector(formatBulletList:)	 },
 				{T(@"Numbered List"), @selector(formatNumberedList:) },
 				{T(@"Quote"),		  @selector(formatQuote:)		 },
 		};
 		for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++)
-			[menu addItemWithTitle:formats[i].title action:formats[i].action keyEquivalent:@""];
+			if (formats[i].title)
+				[menu addItemWithTitle:formats[i].title action:formats[i].action keyEquivalent:@""];
+			else
+				[menu addItem:NSMenuItem.separatorItem];
 		NSMenuToolbarItem *it = [[NSMenuToolbarItem alloc] initWithItemIdentifier:ident];
 		it.label			  = T(@"Format");
 		it.paletteLabel		  = T(@"Format");
