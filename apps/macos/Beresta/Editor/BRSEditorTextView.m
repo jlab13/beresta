@@ -128,6 +128,17 @@ static BOOL canPaste(NSPasteboard *pb) {
 
 /* ==== keys and menus ==== */
 
+// ⌘Return leaves the note for the list, as in Notes (no menu item has it: one key per item)
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagNumericPad;
+	NSString *chars					= event.charactersIgnoringModifiers;
+	const unichar c					= chars.length ? [chars characterAtIndex:0] : 0;
+	if (self.window.firstResponder == self && mods == NSEventModifierFlagCommand && (c == '\r' || c == NSEnterCharacter) &&
+			[self tryToPerform:@selector(focusNoteList:) with:self])
+		return YES;
+	return [super performKeyEquivalent:event];
+}
+
 - (void)undo:(id)sender {
 	[self.host undo:sender];
 }

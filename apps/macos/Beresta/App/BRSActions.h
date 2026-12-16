@@ -61,6 +61,11 @@
 - (IBAction)sortByCreated:(id)sender;
 - (IBAction)sortByTitle:(id)sender;
 
+/* view (the main window): the focus between its columns */
+- (IBAction)focusFolders:(id)sender;  // ⌘1; Shift-Tab in the list
+- (IBAction)focusNoteList:(id)sender; // ⌘2; ⌘Return in the note, Tab in the sidebar
+- (IBAction)focusNote:(id)sender;	  // ⌘3; Return or Tab in the list
+
 @end
 
 #endif // BRS_APP_BRSACTIONS_H

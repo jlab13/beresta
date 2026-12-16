@@ -93,7 +93,7 @@ typedef NS_ENUM(NSInteger, BRSSidebarRow) {
 @end
 
 
-// ⌫ deletes the selected folder, as in Finder
+// ⌫ deletes the selected folder, as in Finder; Tab moves to the list
 @interface BRSSidebarOutlineView : NSOutlineView
 @end
 
@@ -106,6 +106,10 @@ typedef NS_ENUM(NSInteger, BRSSidebarRow) {
 		[NSApp sendAction:@selector(delete:) to:nil from:self];
 		return;
 	}
+	// Tab goes on to the list
+	if (c == '\t' && !(event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) &&
+			[self tryToPerform:@selector(focusNoteList:) with:self])
+		return;
 	[super keyDown:event];
 }
 

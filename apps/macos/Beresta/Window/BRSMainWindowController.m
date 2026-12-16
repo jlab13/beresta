@@ -25,6 +25,7 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	NSString *_shownNoteID; // what the list last gave the editor
 	BRSLibrary *_library;
 	NSSplitViewController *_split;
+	NSSplitViewItem *_sideItem;
 	BRSSidebarViewController *_sidebar;
 	BRSNoteListViewController *_list;
 	BRSEditorViewController *_editor;
@@ -59,6 +60,7 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	NSSplitViewItem *side		  = [NSSplitViewItem sidebarWithViewController:_sidebar];
 	side.minimumThickness		  = 160;
 	side.maximumThickness		  = 320;
+	_sideItem					  = side;
 	NSSplitViewItem *list		  = [NSSplitViewItem contentListWithViewController:_list];
 	list.minimumThickness		  = 220;
 	list.maximumThickness		  = 420;
@@ -120,6 +122,26 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 		[_editor focusText];
 }
 
+// the focus between the columns, as Tab and ⌘Return move it in Notes
+- (IBAction)focusFolders:(id)sender {
+	if (_sideItem.isCollapsed)
+		_sideItem.collapsed = NO; // without animation: a hidden outline takes no focus
+	[self.window makeFirstResponder:_sidebar.outlineView];
+}
+
+- (IBAction)focusNoteList:(id)sender {
+	NSTableView *table = _list.tableView;
+	[self.window makeFirstResponder:table];
+	if (table.selectedRow >= 0)
+		[table scrollRowToVisible:table.selectedRow];
+	else if (table.numberOfRows)
+		[table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+}
+
+- (IBAction)focusNote:(id)sender {
+	[_editor enterText];
+}
+
 - (IBAction)focusSearch:(id)sender {
 	[_search beginSearchInteraction];
 }
@@ -131,6 +153,8 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
 	if (item.action == @selector(newNote:))
 		return _sidebar.selectedSource.kind != BRSSourceTrash || _list.searchQuery.length;
+	if (item.action == @selector(focusNote:))
+		return _editor.noteID != nil;
 	return YES;
 }
 

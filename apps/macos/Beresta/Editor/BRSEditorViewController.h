@@ -31,6 +31,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(copy, nullable) NSString *noteID;
 // make the text view the first responder; a new note (empty, or "\n#tag ") gets the caret at its start
 - (void)focusText;
+// the focus from the list (Return, Tab, ⌘3): the caret where it was in this note, at its end the
+// first time
+- (void)enterText;
 
 @property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
 // the text view (its window's first responder when the editor has the focus; tests)

@@ -346,6 +346,62 @@ static NSData *pngOfSize(NSInteger width, NSInteger height) {
 	[main close];
 }
 
+static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventModifierFlags mods) {
+	return [NSEvent keyEventWithType:NSEventTypeKeyDown
+							   location:NSZeroPoint
+						  modifierFlags:mods
+							  timestamp:0
+						   windowNumber:w.windowNumber
+								context:nil
+							 characters:chars
+			charactersIgnoringModifiers:chars
+							  isARepeat:NO
+								keyCode:code];
+}
+
+// ⌘1 ⌘2 ⌘3, Tab and Shift-Tab, Return in the list and ⌘Return in the note move the focus between the columns
+- (void)testFocusMovesBetweenColumns {
+	XCTAssertNotNil([_lib createNoteInFolder:nil text:@"one\ntext" error:NULL]);
+	BRSMainWindowController *main = [[BRSMainWindowController alloc] initWithLibrary:_lib sync:nil];
+	NSWindow *w					  = main.window;
+	id<BRSActions> actions		  = (id<BRSActions>)main;
+	[[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+	NSView *outline = nil, *table = nil, *text = nil;
+	[actions focusFolders:nil];
+	outline = (NSView *)w.firstResponder;
+	XCTAssertTrue([outline isKindOfClass:NSOutlineView.class]);
+	[actions focusNoteList:nil];
+	table = (NSView *)w.firstResponder;
+	XCTAssertTrue([table isKindOfClass:NSTableView.class] && ![table isKindOfClass:NSOutlineView.class]);
+	XCTAssertEqual(((NSTableView *)table).selectedRow, 0);
+	[actions focusNote:nil];
+	text = (NSView *)w.firstResponder;
+	XCTAssertTrue([text isKindOfClass:NSTextView.class]);
+	// the first time at the end of the note, then where it was left
+	XCTAssertEqual(((NSTextView *)text).selectedRange.location, 8u);
+	[(NSTextView *)text setSelectedRange:NSMakeRange(2, 0)];
+	[actions focusNoteList:nil];
+	[actions focusNote:nil];
+	XCTAssertEqual(((NSTextView *)text).selectedRange.location, 2u);
+
+	// the keys
+	XCTAssertTrue([text performKeyEquivalent:key(w, @"\r", 36, NSEventModifierFlagCommand)]);
+	XCTAssertEqual(w.firstResponder, table);
+	[table keyDown:key(w, @"\r", 36, 0)];
+	XCTAssertEqual(w.firstResponder, text);
+	[actions focusNoteList:nil];
+	[table keyDown:key(w, @"\t", 48, 0)];
+	XCTAssertEqual(w.firstResponder, text);
+	[actions focusNoteList:nil];
+	[table keyDown:key(w, [NSString stringWithFormat:@"%C", (unichar)NSBackTabCharacter], 48, NSEventModifierFlagShift)];
+	XCTAssertEqual(w.firstResponder, outline);
+	[outline keyDown:key(w, @"\t", 48, 0)];
+	XCTAssertEqual(w.firstResponder, table);
+	// ⌘Return is the note's only while it has the focus
+	XCTAssertFalse([text performKeyEquivalent:key(w, @"\r", 36, NSEventModifierFlagCommand)]);
+	[main close];
+}
+
 - (void)testFormatting {
 	NSCalendar *calendar = NSCalendar.currentCalendar;
 	NSDate *now			 = [calendar dateBySettingHour:12 minute:0 second:0 ofDate:[NSDate date] options:0];

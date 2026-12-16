@@ -54,6 +54,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	BRSLibrary *_library;
 	brs_editor_t *_ed;
 	BRSNote *_note;
+	BOOL _entered; // the note opened has had the focus from the list
 	BRSEditorStyle *_style;
 
 	NSScrollView *_scroll;
@@ -217,6 +218,21 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 
+- (void)enterText {
+	if (!_ed)
+		return;
+	const BOOL first = !_entered;
+	_entered		 = YES;
+	[self focusText];
+	const NSRange sel = _textView.selectedRange;
+	if (first && sel.location == 0 && sel.length == 0 && _storage.length && [_storage.string characterAtIndex:0] != '\n') {
+		[self selectQuietly:NSMakeRange(_storage.length, 0)];
+		[_textView scrollRangeToVisible:_textView.selectedRange];
+		[self saveAnchors];
+	}
+}
+
+
 /* ==== opening and closing ==== */
 
 - (void)setNoteID:(NSString *)noteID {
@@ -247,6 +263,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return NO;
 	_ed = ed;
 	_generation++;
+	_entered = NO;
 	brs_editor_on_remote_edit(ed, remote_edit_cb, (__bridge void *)self);
 	brs_editor_on_undo_state(ed, undo_state_cb, (__bridge void *)self);
 	_canUndo = brs_editor_can_undo(ed);

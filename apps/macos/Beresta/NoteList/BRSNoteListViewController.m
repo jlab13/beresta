@@ -176,6 +176,11 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 		[NSApp sendAction:@selector(trashNote:) to:nil from:self];
 		return;
 	}
+	// Return and Tab go into the note, Shift-Tab back to the folders
+	if ((c == '\r' || c == NSEnterCharacter || c == '\t') && mods == 0 && [self tryToPerform:@selector(focusNote:) with:self])
+		return;
+	if (c == NSBackTabCharacter && [self tryToPerform:@selector(focusFolders:) with:self])
+		return;
 	[super keyDown:event];
 }
 

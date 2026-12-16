@@ -128,6 +128,10 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(sort, T(@"Date Created"), @selector(sortByCreated:), @"", 0);
 	item(sort, T(@"Title"), @selector(sortByTitle:), @"", 0);
 	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Go to Folders"), @selector(focusFolders:), @"1", cmd);
+	item(m, T(@"Go to Notes List"), @selector(focusNoteList:), @"2", cmd);
+	item(m, T(@"Go to Note"), @selector(focusNote:), @"3", cmd);
+	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Show Sidebar"), @selector(toggleSidebar:), @"s", cmd | ctrl);
 	item(m, T(@"Show Toolbar"), @selector(toggleToolbarShown:), @"t", cmd | opt);
 	item(m, T(@"Enter Full Screen"), @selector(toggleFullScreen:), @"f", cmd | ctrl);
