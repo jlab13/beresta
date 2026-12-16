@@ -15,7 +15,7 @@ xcodegen generate --quiet
 case "$action" in
 build | test)
 	xcodebuild -project Beresta.xcodeproj -scheme Beresta -configuration "$config" -derivedDataPath "$root/build/macos/DerivedData" \
-		"$action" 2>&1 | grep -E "(error|warning):|Test Case .*(passed|failed)|\*\* (BUILD|TEST)|Executed|Testing failed" | grep -v "^ld: warning" | sort -u
+		"$action" 2>&1 | grep -E "(error|warning):|Test Case .*(passed|failed)|\*\* (BUILD|TEST)|Executed|Testing failed" | grep -v -e "^ld: warning" -e "\[Connection\]" | sort -u
 	;;
 run)
 	"$here/build.sh" build "$config"

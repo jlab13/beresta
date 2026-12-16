@@ -187,6 +187,11 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 
 	// it makes itself the layout manager's delegate: after the text system is complete
 	_presenter = [[BRSAttachmentPresenter alloc] initWithLibrary:_library textView:tv];
+	// attachments it inserts later (one per turn) came as remote edits: restyle after each
+	__weak BRSEditorViewController *weak = self;
+	_presenter.noteDidChange			 = ^{
+	  [weak libraryDidApplyRemoteChanges:nil];
+	};
 	[self updateEmptyState];
 }
 
@@ -1123,7 +1128,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 			a == @selector(formatBulletList:) || a == @selector(formatNumberedList:) || a == @selector(formatQuote:) ||
 			a == @selector(indentLines:) || a == @selector(outdentLines:) || a == @selector(toggleTaskAtCaret:) ||
 			a == @selector(attachFile:))
-		return [self commandsAllowed];
+		return [self commandsAllowed] && !(a == @selector(attachFile:) && _presenter.inserting);
 	return YES;
 }
 
