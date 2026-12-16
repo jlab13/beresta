@@ -7,6 +7,7 @@
 #import "Editor/BRSEditorLayoutManager.h"
 #import "Editor/BRSEditorStyle.h"
 #import "Editor/BRSEditorTextView.h"
+#import "Editor/BRSPasteMarkdown.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"Editor", nil)
 
@@ -943,24 +944,31 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	}
 }
 
-- (BOOL)textViewPaste:(BRSEditorTextView *)tv {
+- (BOOL)textView:(BRSEditorTextView *)tv paste:(NSPasteboard *)pb plain:(BOOL)plain {
 	if (!_ed || !tv.editable)
 		return NO;
 	brs_editor_break_undo(_ed);
-	NSPasteboard *pb = NSPasteboard.generalPasteboard;
-	if (![_presenter canInsertFromPasteboard:pb])
+	if (!plain && [_presenter canInsertFromPasteboard:pb]) {
+		[self deleteSelectionAsUserEdit];
+		if (!_pending.count && !_needsReload)
+			[self insertAttachments:^BOOL {
+			  return [self->_presenter insertFromPasteboard:pb atPosition:tv.selectedRange.location];
+			}];
+		return YES;
+	}
+	NSString *text = BRSPasteTextFromPasteboard(pb, plain);
+	if (!text)
 		return NO;
-	[self deleteSelectionAsUserEdit];
-	if (!_pending.count && !_needsReload)
-		[self insertAttachments:^BOOL {
-		  return [self->_presenter insertFromPasteboard:pb atPosition:tv.selectedRange.location];
-		}];
+	// as typing does: through the text view, so a part of an attachment link takes the whole
+	const NSRange sel = tv.selectedRange;
+	if ([tv shouldChangeTextInRange:sel replacementString:text]) {
+		[_storage replaceCharactersInRange:sel withString:text];
+		[tv didChangeText];
+		[tv setSelectedRange:NSMakeRange(sel.location + text.length, 0)];
+	}
+	[tv scrollRangeToVisible:tv.selectedRange];
+	brs_editor_break_undo(_ed);
 	return YES;
-}
-
-- (void)textViewDidPaste:(BRSEditorTextView *)tv {
-	if (_ed)
-		brs_editor_break_undo(_ed);
 }
 
 - (BOOL)textView:(BRSEditorTextView *)tv canTakeDrop:(id<NSDraggingInfo>)info {

@@ -1,0 +1,427 @@
+#import "Editor/BRSPasteMarkdown.h"
+
+typedef NS_OPTIONS(unsigned, BRSRunStyle) {
+	BRSRunBold	 = 1 << 0,
+	BRSRunItalic = 1 << 1,
+	BRSRunStrike = 1 << 2,
+	BRSRunCode	 = 1 << 3,
+};
+
+
+/* ==== runs ==== */
+
+static BOOL isSpace(unichar c) { return [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:c] || c == 0x00A0; }
+
+static BRSRunStyle styleOf(NSDictionary<NSAttributedStringKey, id> *attrs) {
+	BRSRunStyle s = 0;
+	NSFont *font  = attrs[NSFontAttributeName];
+	if (font) {
+		const NSFontDescriptorSymbolicTraits t = font.fontDescriptor.symbolicTraits;
+		if (t & NSFontDescriptorTraitBold)
+			s |= BRSRunBold;
+		if (t & NSFontDescriptorTraitItalic)
+			s |= BRSRunItalic;
+		if (font.isFixedPitch || (t & NSFontDescriptorTraitMonoSpace))
+			s |= BRSRunCode;
+	}
+	if ([attrs[NSObliquenessAttributeName] doubleValue] > 0)
+		s |= BRSRunItalic;
+	if ([attrs[NSStrikethroughStyleAttributeName] integerValue] != 0)
+		s |= BRSRunStrike;
+	return s;
+}
+
+static NSString *_Nullable linkOf(NSDictionary<NSAttributedStringKey, id> *attrs) {
+	id link = attrs[NSLinkAttributeName];
+	if ([link isKindOfClass:NSURL.class])
+		return [link absoluteString];
+	if ([link isKindOfClass:NSString.class])
+		return link;
+	return nil;
+}
+
+@interface BRSRun : NSObject
+@property NSString *text;
+@property BRSRunStyle style;
+@property(nullable) NSString *link;
+@end
+
+@implementation BRSRun
+@end
+
+// the runs of a range, attachments (U+FFFC) left out, neighbours of the same look merged
+static NSArray<BRSRun *> *runsIn(NSAttributedString *text, NSRange range) {
+	NSMutableArray<BRSRun *> *runs = [NSMutableArray array];
+	[text enumerateAttributesInRange:range
+							 options:0
+						  usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange r, BOOL *stop) {
+							NSString *s = [[text.string substringWithRange:r] stringByReplacingOccurrencesOfString:@"￼" withString:@""];
+							if (!s.length)
+								return;
+							BRSRunStyle style = styleOf(attrs);
+							NSString *link	  = linkOf(attrs);
+							BRSRun *last	  = runs.lastObject;
+							if (last && last.style == style && (last.link == link || [last.link isEqualToString:link])) {
+								last.text = [last.text stringByAppendingString:s];
+								return;
+							}
+							BRSRun *run = [BRSRun new];
+							run.text	= s;
+							run.style	= style;
+							run.link	= link;
+							[runs addObject:run];
+						  }];
+	return runs;
+}
+
+
+/* ==== inline ==== */
+
+static BOOL isWordChar(unichar c) { return [NSCharacterSet.alphanumericCharacterSet characterIsMember:c]; }
+
+static NSUInteger countOf(NSString *s, unichar c) {
+	NSUInteger n = 0;
+	for (NSUInteger i = 0; i < s.length; i++)
+		n += [s characterAtIndex:i] == c;
+	return n;
+}
+
+// what would read as Markdown in plain words: emphasis marks (an "_" inside a word is not one,
+// a lone mark pairs with nothing: "2*3" stays as it is) and code spans; "]" inside a link's text
+static NSString *escaped(NSString *s, BOOL inLink) {
+	const BOOL stars = countOf(s, '*') > 1, ticks = countOf(s, '`') > 1, lows = countOf(s, '_') > 1;
+	NSMutableString *out = [NSMutableString stringWithCapacity:s.length];
+	for (NSUInteger i = 0; i < s.length; i++) {
+		const unichar c = [s characterAtIndex:i];
+		BOOL esc		= (c == '*' && stars) || (c == '`' && ticks) || (inLink && (c == ']' || c == '['));
+		if (c == '_' && lows) {
+			const BOOL before = i > 0 && isWordChar([s characterAtIndex:i - 1]);
+			const BOOL after  = i + 1 < s.length && isWordChar([s characterAtIndex:i + 1]);
+			esc				  = !(before && after);
+		}
+		if (c == '~' && i + 1 < s.length && [s characterAtIndex:i + 1] == '~')
+			esc = YES;
+		if (esc)
+			[out appendString:@"\\"];
+		[out appendFormat:@"%C", c];
+	}
+	return out;
+}
+
+static NSString *codeSpan(NSString *s) {
+	NSString *fence = @"`";
+	while ([s containsString:fence])
+		fence = [fence stringByAppendingString:@"`"];
+	const BOOL pad = [s hasPrefix:@"`"] || [s hasSuffix:@"`"];
+	return [NSString stringWithFormat:pad ? @"%@ %@ %@" : @"%@%@%@", fence, s, fence];
+}
+
+// a run with its marks around the words, spaces outside: "** x**" would not be bold
+static void appendRun(NSMutableString *out, BRSRun *run, BRSRunStyle mask, BOOL inLink, BOOL *formatted) {
+	NSString *s		= run.text;
+	NSUInteger lead = 0, trail = s.length;
+	while (lead < trail && isSpace([s characterAtIndex:lead]))
+		lead++;
+	while (trail > lead && isSpace([s characterAtIndex:trail - 1]))
+		trail--;
+	const BRSRunStyle style = run.style & mask;
+	if (lead == trail || !style) {
+		[out appendString:(style & BRSRunCode) ? s : escaped(s, inLink)];
+		return;
+	}
+	NSString *words = [s substringWithRange:NSMakeRange(lead, trail - lead)];
+	[out appendString:[s substringToIndex:lead]];
+	if (style & BRSRunCode)
+		[out appendString:codeSpan(words)];
+	else {
+		NSMutableString *open = [NSMutableString string], *close = [NSMutableString string];
+		if (style & BRSRunStrike) {
+			[open appendString:@"~~"];
+			[close insertString:@"~~" atIndex:0];
+		}
+		if (style & BRSRunBold) {
+			[open appendString:@"**"];
+			[close insertString:@"**" atIndex:0];
+		}
+		if (style & BRSRunItalic) {
+			[open appendString:@"*"];
+			[close insertString:@"*" atIndex:0];
+		}
+		[out appendFormat:@"%@%@%@", open, escaped(words, inLink), close];
+	}
+	[out appendString:[s substringFromIndex:trail]];
+	*formatted = YES;
+}
+
+static void appendInline(NSMutableString *out, NSArray<BRSRun *> *runs, BRSRunStyle mask, BOOL *formatted) {
+	for (NSUInteger i = 0; i < runs.count;) {
+		NSString *link = runs[i].link;
+		NSUInteger j   = i + 1;
+		while (j < runs.count && link && [runs[j].link isEqualToString:link])
+			j++;
+		NSMutableString *label = [NSMutableString string];
+		for (NSUInteger k = i; k < j; k++)
+			appendRun(label, runs[k], mask, link != nil, formatted);
+		NSString *plain	  = [[[runs subarrayWithRange:NSMakeRange(i, j - i)] valueForKey:@"text"] componentsJoinedByString:@""];
+		NSString *trimmed = [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		// a bare address is an autolink already; a fragment or javascript: is no use in a note
+		if (!link || [trimmed isEqualToString:link] || [link hasPrefix:@"#"] || [link.lowercaseString hasPrefix:@"javascript:"] ||
+				!trimmed.length) {
+			[out appendString:label];
+		} else {
+			NSString *url = [[link stringByReplacingOccurrencesOfString:@"("
+															 withString:@"%28"] stringByReplacingOccurrencesOfString:@")"
+																										  withString:@"%29"];
+			url			  = [url stringByReplacingOccurrencesOfString:@" " withString:@"%20"];
+			[out appendFormat:@"[%@](%@)", [label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet], url];
+			*formatted = YES;
+		}
+		i = j;
+	}
+}
+
+
+/* ==== blocks ==== */
+
+// the font size most of the text has: headings are what is larger
+static CGFloat bodySize(NSAttributedString *text) {
+	NSCountedSet *sizes = [NSCountedSet set];
+	[text enumerateAttribute:NSFontAttributeName
+					 inRange:NSMakeRange(0, text.length)
+					 options:0
+				  usingBlock:^(NSFont *font, NSRange r, BOOL *stop) {
+					NSUInteger n = 0;
+					for (NSUInteger i = r.location; i < NSMaxRange(r); i++)
+						n += !isSpace([text.string characterAtIndex:i]);
+					for (NSUInteger k = 0; k < n; k++)
+						[sizes addObject:@(font ? font.pointSize : 12)];
+				  }];
+	NSNumber *best = nil;
+	for (NSNumber *s in sizes)
+		if (!best || [sizes countForObject:s] > [sizes countForObject:best])
+			best = s;
+	return best ? best.doubleValue : 12;
+}
+
+// every visible character of a range has the style
+static BOOL allOf(NSArray<BRSRun *> *runs, BRSRunStyle style) {
+	BOOL any = NO;
+	for (BRSRun *r in runs) {
+		NSString *t = [r.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		if (!t.length)
+			continue;
+		if ((r.style & style) != style)
+			return NO;
+		any = YES;
+	}
+	return any;
+}
+
+static CGFloat smallestSize(NSAttributedString *text, NSRange range) {
+	__block CGFloat min = CGFLOAT_MAX;
+	[text enumerateAttribute:NSFontAttributeName
+					 inRange:range
+					 options:0
+				  usingBlock:^(NSFont *font, NSRange r, BOOL *stop) {
+					NSString *s = [[text.string substringWithRange:r]
+							stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+					if (s.length)
+						min = MIN(min, font ? font.pointSize : 12);
+				  }];
+	return min;
+}
+
+static BOOL isOrdered(NSTextList *list) {
+	NSString *f = list.markerFormat;
+	return [f containsString:@"decimal"] || [f containsString:@"alpha"] || [f containsString:@"roman"] || [f containsString:@"latin"];
+}
+
+// "\t•\t", "\t1.\t": the marker text the importers put before an item
+static NSUInteger markerTextLength(NSString *s) {
+	static NSRegularExpression *re;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+	  re = [NSRegularExpression regularExpressionWithPattern:@"^\\t?[^\\t\\n ]{1,8}\\t" options:0 error:NULL];
+	});
+	NSTextCheckingResult *m = [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)];
+	return m ? m.range.length : 0;
+}
+
+NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
+	NSString *string = text.string;
+	if (!string.length)
+		return nil;
+	const CGFloat body = bodySize(text);
+
+	// all monospaced: code copied from an editor, its text as it is
+	if (allOf(runsIn(text, NSMakeRange(0, text.length)), BRSRunCode))
+		return nil;
+
+	NSMutableString *out			 = [NSMutableString string];
+	NSMutableArray<NSNumber *> *cols = [NSMutableArray array]; // the content column of each open list level
+	BOOL formatted = NO, fenced = NO;
+	NSUInteger blanks = 0; // empty lines not yet written: inside a code block or after it
+	NSUInteger at	  = 0;
+	while (at < string.length) {
+		NSUInteger start, end, contentsEnd;
+		[string getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(at, 0)];
+		at						  = end;
+		NSRange range			  = NSMakeRange(start, contentsEnd - start);
+		NSArray<BRSRun *> *runs	  = runsIn(text, range);
+		NSString *plain			  = [[runs valueForKey:@"text"] componentsJoinedByString:@""];
+		NSString *trimmed		  = [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		NSParagraphStyle *para	  = range.length ? [text attribute:NSParagraphStyleAttributeName atIndex:start effectiveRange:NULL] : nil;
+		NSArray<NSTextList *> *ls = para.textLists;
+
+		if (!trimmed.length) {
+			blanks++;
+			continue;
+		}
+		const BOOL code = !ls.count && allOf(runs, BRSRunCode);
+		if (fenced && !code) {
+			[out appendString:@"```\n"];
+			fenced = NO;
+		}
+		for (; blanks; blanks--)
+			[out appendString:@"\n"];
+		if (code) {
+			if (!fenced)
+				[out appendString:@"```\n"];
+			fenced = formatted = YES;
+			[out appendFormat:@"%@\n", plain];
+			continue;
+		}
+
+		if (ls.count) {
+			// the marker the importer wrote goes: the list's own takes its place
+			NSUInteger drop = markerTextLength(plain);
+			if (drop) {
+				range.location += drop;
+				range.length -= drop;
+				runs = runsIn(text, range);
+			}
+			NSTextList *list = ls.lastObject;
+			NSString *marker = @"- ";
+			if ([list.markerFormat containsString:@"check"])
+				marker = @"- [ ] ";
+			else if (isOrdered(list)) {
+				NSInteger n = [text itemNumberInTextList:list atIndex:start];
+				marker		= [NSString stringWithFormat:@"%ld. ", (long)MAX(n, 1)];
+			}
+			// an item sits at the content column of its parent, where Tab puts it
+			while (cols.count > ls.count - 1)
+				[cols removeLastObject];
+			while (cols.count < ls.count - 1)
+				[cols addObject:cols.count ? cols.lastObject : @0];
+			const NSUInteger indent = cols.count ? cols.lastObject.unsignedIntegerValue : 0;
+			[cols addObject:@(indent + marker.length)];
+			[out appendFormat:@"%@%@", [@"" stringByPaddingToLength:indent withString:@" " startingAtIndex:0], marker];
+			appendInline(out, runs, BRSRunBold | BRSRunItalic | BRSRunStrike | BRSRunCode, &formatted);
+			[out appendString:@"\n"];
+			formatted = YES;
+			continue;
+		}
+		[cols removeAllObjects];
+
+		// a heading: a short line, all of it larger than the body
+		const CGFloat ratio = smallestSize(text, range) / body;
+		if (trimmed.length <= 160 && ratio >= 1.15 && ![trimmed containsString:@" "]) {
+			NSString *level = ratio >= 1.7 ? @"# " : ratio >= 1.35 ? @"## " : @"### ";
+			[out appendString:level];
+			NSMutableString *line = [NSMutableString string];
+			appendInline(line, runs, BRSRunItalic | BRSRunStrike | BRSRunCode, &formatted);
+			[out appendFormat:@"%@\n", [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
+			formatted = YES;
+			continue;
+		}
+		appendInline(out, runs, BRSRunBold | BRSRunItalic | BRSRunStrike | BRSRunCode, &formatted);
+		[out appendString:@"\n"];
+	}
+	if (fenced)
+		[out appendString:@"```\n"];
+	if (!formatted)
+		return nil;
+	[out replaceOccurrencesOfString:@" " withString:@"\n" options:0 range:NSMakeRange(0, out.length)];
+	return out;
+}
+
+
+/* ==== the pasteboard ==== */
+
+// HTML without what the importer would load: pictures, frames, style sheets, scripts. nil if it
+// does not parse
+static NSData *_Nullable inertHTML(NSData *html) {
+	// browsers write UTF-8 (UTF-16 with a byte order mark): tidy would guess Latin-1 from bytes
+	NSString *text	 = nil;
+	const uint8_t *b = html.bytes;
+	if (html.length >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)))
+		text = [[NSString alloc] initWithData:html encoding:NSUTF16StringEncoding];
+	if (!text)
+		text = [[NSString alloc] initWithData:html encoding:NSUTF8StringEncoding];
+	if (!text)
+		text = [[NSString alloc] initWithData:html encoding:NSWindowsCP1252StringEncoding];
+	NSXMLDocument *doc = text ? [[NSXMLDocument alloc] initWithXMLString:text options:NSXMLDocumentTidyHTML error:NULL] : nil;
+	if (!doc)
+		return nil;
+	NSString *elements = @"//*[local-name()='img' or local-name()='picture' or local-name()='source' or local-name()='video' or "
+						 @"local-name()='audio' or local-name()='iframe' or local-name()='frame' or local-name()='frameset' or "
+						 @"local-name()='object' or local-name()='embed' or local-name()='link' or local-name()='script' or "
+						 @"local-name()='style' or local-name()='meta' or local-name()='base' or local-name()='svg' or "
+						 @"local-name()='input' or local-name()='form' or local-name()='button' or local-name()='select' or "
+						 @"local-name()='textarea' or local-name()='canvas' or local-name()='template']";
+	for (NSXMLNode *n in [doc nodesForXPath:elements error:NULL] ?: @[])
+		[n detach];
+	NSString *attributes = @"//@*[local-name()='src' or local-name()='srcset' or local-name()='background' or local-name()='poster' or "
+						   @"local-name()='data' or contains(., 'url(') or starts-with(local-name(), 'on')]";
+	for (NSXMLNode *n in [doc nodesForXPath:attributes error:NULL] ?: @[])
+		[n detach];
+	doc.characterEncoding = @"UTF-8";
+	return doc.XMLData;
+}
+
+static NSAttributedString *_Nullable richText(NSPasteboard *pb) {
+	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeRTFD, NSPasteboardTypeRTF, NSPasteboardTypeHTML ]];
+	NSData *data		  = type ? [pb dataForType:type] : nil;
+	if (!data)
+		return nil;
+	NSDictionary *options = nil;
+	if ([type isEqualToString:NSPasteboardTypeRTFD])
+		options = @{NSDocumentTypeDocumentOption : NSRTFDTextDocumentType};
+	else if ([type isEqualToString:NSPasteboardTypeRTF])
+		options = @{NSDocumentTypeDocumentOption : NSRTFTextDocumentType};
+	else {
+		data = inertHTML(data);
+		if (!data)
+			return nil;
+		options = @{
+			NSDocumentTypeDocumentOption : NSHTMLTextDocumentType,
+			NSCharacterEncodingDocumentOption : @(NSUTF8StringEncoding),
+			NSTimeoutDocumentOption : @2,
+		};
+	}
+	return [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+}
+
+static NSString *unixLines(NSString *s) {
+	s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+	return [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+}
+
+NSString *BRSPasteTextFromPasteboard(NSPasteboard *pb, BOOL plain) {
+	NSString *string = [pb stringForType:NSPasteboardTypeString];
+	NSString *md	 = nil;
+	if (!plain) {
+		NSAttributedString *rich = richText(pb);
+		md						 = rich ? BRSMarkdownFromAttributedString(rich) : nil;
+		// the importers end the last paragraph: the copied text may not have
+		if (md && ![string hasSuffix:@"\n"] && ![string hasSuffix:@"\r"])
+			while ([md hasSuffix:@"\n"] && ![md hasSuffix:@"```\n"])
+				md = [md substringToIndex:md.length - 1];
+	}
+	if (!md && !string) {
+		NSAttributedString *rich = richText(pb);
+		string					 = rich.string;
+	}
+	NSString *text = md ?: string;
+	return text.length ? unixLines(text) : nil;
+}

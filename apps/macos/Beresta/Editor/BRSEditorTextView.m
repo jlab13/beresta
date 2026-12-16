@@ -70,25 +70,30 @@
 
 /* ==== paste and drop ==== */
 
+// every paste goes to the host: attachments, the Markdown of rich text, plain text
 - (void)paste:(id)sender {
-	if ([self.host textViewPaste:self])
-		return;
-	[super pasteAsPlainText:sender];
-	[self.host textViewDidPaste:self];
+	[self pasteFromPasteboard:NSPasteboard.generalPasteboard plain:NO];
 }
 
 - (void)pasteAsPlainText:(id)sender {
-	if ([self.host textViewPaste:self])
-		return;
-	[super pasteAsPlainText:sender];
-	[self.host textViewDidPaste:self];
+	[self pasteFromPasteboard:NSPasteboard.generalPasteboard plain:YES];
 }
 
 - (void)pasteAsRichText:(id)sender {
-	if ([self.host textViewPaste:self])
-		return;
-	[super pasteAsPlainText:sender];
-	[self.host textViewDidPaste:self];
+	[self pasteFromPasteboard:NSPasteboard.generalPasteboard plain:NO];
+}
+
+- (void)pasteFromPasteboard:(NSPasteboard *)pasteboard plain:(BOOL)plain {
+	if (!self.isEditable || ![self.host textView:self paste:pasteboard plain:plain])
+		NSBeep();
+}
+
+static BOOL canPaste(NSPasteboard *pb) {
+	NSArray *types = @[
+		NSPasteboardTypeString, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeHTML, NSPasteboardTypeFileURL,
+		NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg"
+	];
+	return [pb availableTypeFromArray:types] != nil;
 }
 
 - (NSArray<NSPasteboardType> *)acceptableDragTypes {
@@ -134,6 +139,9 @@
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
 	if (item.action == @selector(undo:) || item.action == @selector(redo:))
 		return self.host ? [self.host validateMenuItem:item] : NO;
+	// NSTextView enables these by the types it reads itself: plain text only, without rich text
+	if (item.action == @selector(paste:) || item.action == @selector(pasteAsPlainText:) || item.action == @selector(pasteAsRichText:))
+		return self.isEditable && self.host && canPaste(NSPasteboard.generalPasteboard);
 	return [super validateMenuItem:item];
 }
 

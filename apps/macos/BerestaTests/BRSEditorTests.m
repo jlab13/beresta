@@ -411,6 +411,27 @@ static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddee
 	return ok;
 }
 
+- (void)testPasteRichTextAsMarkdown {
+	NSString *note				= [self noteWithText:@"ab"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	[vc.textView setSelectedRange:NSMakeRange(1, 0)];
+	NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+	[pb declareTypes:@[ NSPasteboardTypeHTML, NSPasteboardTypeString ] owner:nil];
+	[pb setData:[@"<b>жир</b>" dataUsingEncoding:NSUTF8StringEncoding] forType:NSPasteboardTypeHTML];
+	[pb setString:@"жир" forType:NSPasteboardTypeString];
+	[(BRSEditorTextView *)vc.textView pasteFromPasteboard:pb plain:NO];
+	XCTAssertEqualObjects(vc.textView.string, @"a**жир**b");
+	XCTAssertEqual(vc.textView.selectedRange.location, 8u);
+	[(BRSEditorTextView *)vc.textView pasteFromPasteboard:pb plain:YES];
+	XCTAssertEqualObjects(vc.textView.string, @"a**жир**жирb");
+	[pb releaseGlobally];
+	[self assertInStep:vc note:note];
+	// one paste, one undo (undo is the core's)
+	[(id<BRSActions>)vc undo:nil];
+	[self spin];
+	XCTAssertEqualObjects(vc.textView.string, @"a**жир**b");
+}
+
 - (void)testDroppedLinkKeepsTheCaretAfterIt {
 	NSString *note			   = [self noteWithText:@"ab"];
 	BRSEditorViewController *a = [self editorOn:note];

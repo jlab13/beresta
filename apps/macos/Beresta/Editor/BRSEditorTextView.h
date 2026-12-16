@@ -20,10 +20,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)textView:(BRSEditorTextView *)textView mouseDown:(NSEvent *)event;
 // the text view tracked a mouse down itself (the caret moved by mouse)
 - (void)textViewDidTrackMouse:(BRSEditorTextView *)textView;
-// paste: YES if the host inserted it (attachments); NO: the text view pastes plain text
-- (BOOL)textViewPaste:(BRSEditorTextView *)textView;
-// the text view pasted plain text (a user edit)
-- (void)textViewDidPaste:(BRSEditorTextView *)textView;
+// paste what a pasteboard has (attachments, rich text as Markdown, text; only text when plain);
+// NO if nothing was pasted
+- (BOOL)textView:(BRSEditorTextView *)textView paste:(NSPasteboard *)pasteboard plain:(BOOL)plain;
 // a drop: YES if the host takes the dragged things (files, images)
 - (BOOL)textView:(BRSEditorTextView *)textView canTakeDrop:(id<NSDraggingInfo>)info;
 - (BOOL)textView:(BRSEditorTextView *)textView takeDrop:(id<NSDraggingInfo>)info atIndex:(NSUInteger)index;
@@ -40,6 +39,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(weak, nullable) id<BRSEditorTextViewHost> host;
 // the character under a point in the view (not the insertion point near it), or NSNotFound
 - (NSUInteger)characterIndexAtPoint:(NSPoint)point;
+// what paste: does, from any pasteboard
+- (void)pasteFromPasteboard:(NSPasteboard *)pasteboard plain:(BOOL)plain;
 @end
 
 NS_ASSUME_NONNULL_END
