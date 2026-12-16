@@ -69,6 +69,8 @@ struct store_t {
 	uint64_t blob_max_len;
 	// GETs and LISTs of paths under this prefix fail as too long
 	const char *too_long;
+	// requests under this prefix are done but their answers lost
+	const char *lost_prefix;
 };
 
 static struct sobj_t *store_find(struct store_t *st, const char *path) {
@@ -171,7 +173,7 @@ static void store_exec(struct store_t *st, const struct brs_req_t *req, struct h
 		h->resp.status = 500;
 		return;
 	}
-	const bool lost = rnd_n(1000) < st->p_lost;
+	const bool lost = rnd_n(1000) < st->p_lost || (st->lost_prefix && strncmp(req->path, st->lost_prefix, strlen(st->lost_prefix)) == 0);
 	struct sobj_t *o;
 	brs_buf_t file = BRS_BUF_INIT;
 	if (req->kind == BRS_REQ_GET || req->kind == BRS_REQ_LIST) {
@@ -358,6 +360,53 @@ static bool op_creation(const uint8_t *data, size_t len, uint64_t *device, uint6
 	return brs_reader_ok(&r) && brs_vv_decode(vv, &r) == BRS_OK;
 }
 
+// what the database of a device held at one moment, with the engine's state
+struct backup_t {
+	size_t n_logs;
+	uint64_t device[MAX_DEV + 1];
+	size_t n[MAX_DEV + 1];
+	brs_vv_t applied;
+	brs_buf_t state;
+	bool has_state;
+};
+
+static void host_backup(const struct host_t *h, struct backup_t *b) {
+	memset(b, 0, sizeof *b);
+	b->n_logs = h->n_logs;
+	for (size_t i = 0; i < h->n_logs; i++) {
+		b->device[i] = h->logs[i].device;
+		b->n[i]		 = h->logs[i].n;
+	}
+	brs_vv_copy(&b->applied, &h->applied);
+	brs_buf_append(&b->state, h->state.data, h->state.len);
+	b->has_state = h->has_state;
+}
+
+// back to the backup: every op since is gone; the engine's state too unless keep_state (it
+// lives elsewhere)
+static void host_restore(struct host_t *h, const struct backup_t *b, bool keep_state) {
+	for (size_t i = 0; i < h->n_logs; i++) {
+		struct dlog_t *l = &h->logs[i];
+		size_t keep		 = 0;
+		for (size_t j = 0; j < b->n_logs; j++)
+			if (b->device[j] == l->device)
+				keep = b->n[j];
+		while (l->n > keep)
+			brs_buf_free(&l->ops[--l->n].data);
+	}
+	brs_vv_copy(&h->applied, &b->applied);
+	if (!keep_state) {
+		brs_buf_reset(&h->state);
+		brs_buf_append(&h->state, b->state.data, b->state.len);
+		h->has_state = b->has_state;
+	}
+}
+
+static void backup_free(struct backup_t *b) {
+	brs_vv_free(&b->applied);
+	brs_buf_free(&b->state);
+}
+
 static int h_own_ops(void *ctx, uint64_t after, brs_op_emit_cb emit, void *arg) {
 	struct host_t *h = ctx;
 	struct dlog_t *l = host_log(h, h->device);
@@ -381,9 +430,8 @@ static int h_apply(void *ctx, const struct brs_op_t *ops, size_t n) {
 	for (size_t i = 0; i < n && !h->bad; i++) {
 		const struct brs_op_t *op = &ops[i];
 		uint64_t dev, seq;
-		if (op->device == h->device)
-			VIOLATION(h, "own op applied");
-		else if (op->seq != brs_vv_get(&tmp, op->device) + 1)
+		// own ops too: after the database lost its last ones
+		if (op->seq != brs_vv_get(&tmp, op->device) + 1)
 			VIOLATION(h, "gap: op %llu after %llu", (unsigned long long)op->seq, (unsigned long long)brs_vv_get(&tmp, op->device));
 		else if (!op_creation(op->data, op->len, &dev, &seq, &cv) || dev != op->device || seq != op->seq)
 			VIOLATION(h, "op data does not match");
@@ -445,7 +493,7 @@ static int h_snapshot_import(void *ctx, const uint8_t *data, size_t len, const b
 			const uint64_t have = brs_vv_get(&h->applied, dev);
 			if (seq + span - 1 <= have)
 				continue;
-			if (dev == h->device || seq != have + 1) {
+			if (seq != have + 1) {
 				VIOLATION(h, "snapshot import: op %llu after %llu", (unsigned long long)seq, (unsigned long long)have);
 				return BRS_ERR_INVALID;
 			}
@@ -580,13 +628,29 @@ static bool hosts_equal(const struct host_t *a, const struct host_t *b) {
 		for (size_t j = 0; j < b->n_logs; j++)
 			if (b->logs[j].device == la->device)
 				lb = &b->logs[j];
-		if (!lb || lb->n != la->n)
+		if (!lb || lb->n != la->n) {
+			if (getenv("BRS_TEST_VERBOSE")) {
+				fprintf(stderr, "  log of %016llx: %zu ops and %zu\n", (unsigned long long)la->device, la->n, lb ? lb->n : 0);
+				for (size_t j = 0; lb && j < la->n && j < lb->n; j++)
+					if (la->ops[j].seq != lb->ops[j].seq || la->ops[j].span != lb->ops[j].span) {
+						fprintf(stderr, "  first difference at op %zu: seq %llu+%llu and %llu+%llu\n", j,
+								(unsigned long long)la->ops[j].seq, (unsigned long long)la->ops[j].span, (unsigned long long)lb->ops[j].seq,
+								(unsigned long long)lb->ops[j].span);
+						break;
+					}
+			}
 			return false;
+		}
 		for (size_t j = 0; j < la->n; j++) {
 			const struct oprec_t *x = &la->ops[j], *y = &lb->ops[j];
 			if (x->seq != y->seq || x->span != y->span || x->data.len != y->data.len ||
-					memcmp(x->data.data, y->data.data, x->data.len) != 0)
+					memcmp(x->data.data, y->data.data, x->data.len) != 0) {
+				if (getenv("BRS_TEST_VERBOSE"))
+					fprintf(stderr, "  log of %016llx differs at op %zu: seq %llu+%llu and %llu+%llu\n", (unsigned long long)la->device, j,
+							(unsigned long long)x->seq, (unsigned long long)x->span, (unsigned long long)y->seq,
+							(unsigned long long)y->span);
 				return false;
+			}
 		}
 	}
 	return true;
@@ -603,6 +667,11 @@ struct dev_t {
 	brs_sync_t *s;
 	uint8_t key[BRS_KEY_BYTES];
 	unsigned max_inflight;
+	// a backup of its database, and after one came back, the own seq on the storage: the store
+	// makes no new ops before it has caught up (the store's part, done by the test here)
+	struct backup_t bk;
+	bool has_bk;
+	uint64_t catchup_to;
 };
 
 struct world_t;
@@ -654,6 +723,8 @@ static void dev_restart(struct dev_t *d) {
 static void dev_free(struct dev_t *d) {
 	brs_sync_free(d->s);
 	host_free(&d->h);
+	if (d->has_bk)
+		backup_free(&d->bk);
 }
 
 static void world_init(struct world_t *w, size_t n_dev) {
@@ -776,6 +847,28 @@ static void dump_storage(struct world_t *w) {
 
 // 2-5 devices, random ops and random rounds (with failures) in random order; then clean rounds:
 // everything converges
+// the last seq of d in its manifest on the storage, 0 if none
+static uint64_t stored_upto(struct world_t *w, struct dev_t *d) {
+	char prefix[64], path[96];
+	dev_tag(d, prefix, sizeof prefix);
+	snprintf(path, sizeof path, "%smanifest", prefix);
+	struct sobj_t *o = store_find(&w->st, path);
+	if (!o)
+		return 0;
+	uint8_t key[BRS_KEY_BYTES];
+	brs_subkey(d->key, BRS_SUBKEY_SEGMENT, key);
+	brs_buf_t pt = BRS_BUF_INIT;
+	struct brs_sync_manifest_t m;
+	brs_sync_manifest_init(&m);
+	uint64_t upto = 0;
+	if (brs_sync_open(key, BRS_OBJ_MANIFEST, path, o->data.data, o->data.len, &pt) == BRS_OK &&
+			brs_sync_manifest_decode(&m, pt.data, pt.len) == BRS_OK && m.n_segs)
+		upto = m.segs[m.n_segs - 1].last;
+	brs_sync_manifest_free(&m);
+	brs_buf_free(&pt);
+	return upto;
+}
+
 static bool converge_run(uint64_t s, int steps, enum order_t order) {
 	rng				  = s ? s : 1;
 	struct world_t *w = malloc(sizeof *w);
@@ -794,9 +887,14 @@ static bool converge_run(uint64_t s, int steps, enum order_t order) {
 	for (int step = 0; step < steps && ok; step++) {
 		struct dev_t *d	 = &w->dev[rnd_n(w->n_dev)];
 		const uint64_t a = rnd_n(14);
-		if (a < 5)
-			host_new_ops(&d->h, 1 + (unsigned)rnd_n(4), 40, 0, false);
-		else if (a < 11) {
+		if (a < 5) {
+			if (brs_vv_get(&d->h.applied, d->h.device) >= d->catchup_to) {
+				host_new_ops(&d->h, 1 + (unsigned)rnd_n(4), 40, 0, false);
+				if (getenv("BRS_TEST_TRACE"))
+					fprintf(stderr, "    dev %d: own ops to %llu\n", (int)(d - w->dev),
+							(unsigned long long)brs_vv_get(&d->h.applied, d->h.device));
+			}
+		} else if (a < 11) {
 			const unsigned flags = flag_choices[rnd_n(BRS_ARRAY_SIZE(flag_choices))];
 			if (getenv("BRS_TEST_TRACE"))
 				fprintf(stderr, "  dev %d: round %x at day %llu\n", (int)(d - w->dev), flags,
@@ -812,6 +910,22 @@ static bool converge_run(uint64_t s, int steps, enum order_t order) {
 			if (getenv("BRS_TEST_TRACE"))
 				fprintf(stderr, "    dev %d: state lost\n", (int)(d - w->dev));
 			d->h.has_state = false, dev_restart(d);
+		} else if (rnd_n(6) == 0) {
+			if (d->has_bk)
+				backup_free(&d->bk);
+			host_backup(&d->h, &d->bk);
+			d->has_bk = true;
+		} else if (d->has_bk && rnd_n(6) == 0) {
+			// the database comes back from the backup, with the engine's state in it (so the own
+			// manifest on the storage says how far the store must catch up before it makes ops)
+			if (getenv("BRS_TEST_TRACE"))
+				fprintf(stderr, "    dev %d: backup restored\n", (int)(d - w->dev));
+			host_restore(&d->h, &d->bk, false);
+			d->catchup_to = stored_upto(w, d);
+			if (getenv("BRS_TEST_TRACE"))
+				fprintf(stderr, "    dev %d: own ops %llu, on the storage %llu\n", (int)(d - w->dev),
+						(unsigned long long)brs_vv_get(&d->h.applied, d->h.device), (unsigned long long)d->catchup_to);
+			dev_restart(d);
 		} else
 			dev_restart(d);
 		ok = ok && check_host(d);
@@ -1136,12 +1250,12 @@ TEST(state_lost_and_recovered) {
 
 	// a PUT that landed but whose answer was lost leaves an orphan; compaction removes it
 	host_new_ops(&a->h, 2, 10, 0, false);
-	w.st.p_lost = 1000;
-	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_ERR_NET);
-	w.st.p_lost = 0;
 	char prefix[64], dir[80];
 	dev_tag(a, prefix, sizeof prefix);
 	snprintf(dir, sizeof dir, "%ss/", prefix);
+	w.st.lost_prefix = dir;
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_ERR_NET);
+	w.st.lost_prefix		 = NULL;
 	const size_t with_orphan = store_count(&w.st, dir);
 	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, &st), BRS_OK);
 	CHECK_EQ_U64(st.ops_sent, 2);
@@ -1475,6 +1589,88 @@ TEST(late_requests) {
 	world_free(&w);
 }
 
+// the database of a device loses its last ops (lost commits, a restored backup): the own ops on
+// the storage come back before anything new goes up, and no seq is taken twice
+TEST(own_ops_rolled_back) {
+	rng = seed;
+	struct world_t w;
+	world_init(&w, 2);
+	struct dev_t *a = &w.dev[0], *b = &w.dev[1];
+	struct backup_t bk;
+
+	// the last commits are lost, the engine's state is not
+	host_new_ops(&a->h, 3, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	host_backup(&a->h, &bk);
+	for (int i = 0; i < 2; i++) {
+		host_new_ops(&a->h, 3, 10, 0, false);
+		CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	}
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	host_restore(&a->h, &bk, true);
+	backup_free(&bk);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK(check_host(a));
+	CHECK(hosts_equal(&a->h, &b->h));
+	host_new_ops(&a->h, 2, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(check_host(b));
+	CHECK(hosts_equal(&a->h, &b->h));
+
+	// a backup comes back: the engine's state too, and the other device's ops since
+	host_backup(&a->h, &bk);
+	for (int i = 0; i < 3; i++) {
+		host_new_ops(&a->h, 2, 10, 0, false);
+		host_new_ops(&b->h, 2, 10, 0, false);
+		CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+		CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+	}
+	host_restore(&a->h, &bk, false);
+	backup_free(&bk);
+	dev_restart(a);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(check_host(a));
+	CHECK(hosts_equal(&a->h, &b->h));
+	host_new_ops(&a->h, 2, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(check_host(b));
+	CHECK(hosts_equal(&a->h, &b->h));
+
+	// the own segments it lacks were collected: the own snapshot brings their ops back
+	host_backup(&a->h, &bk);
+	for (int i = 0; i < 3; i++) {
+		host_new_ops(&a->h, 3, 10, 0, false);
+		CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	}
+	// (a manifest only for a changed applied vector is written at most once an hour)
+	w.clock += 2 * 3600 * 1000;
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+	char pa[64], segs[96];
+	dev_tag(a, pa, sizeof pa);
+	snprintf(segs, sizeof segs, "%ss/", pa);
+	const size_t before = store_count(&w.st, segs);
+	w.clock += 8 * DAY_MS;
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_ALL, NULL), BRS_OK);
+	CHECK(store_count(&w.st, segs) < before);
+	host_restore(&a->h, &bk, false);
+	backup_free(&bk);
+	dev_restart(a);
+	const unsigned imports = a->h.imports;
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PULL | BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK(a->h.imports > imports);
+	CHECK(check_host(a));
+	CHECK(hosts_equal(&a->h, &b->h));
+	host_new_ops(&a->h, 2, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(check_host(b));
+	CHECK(hosts_equal(&a->h, &b->h));
+	world_free(&w);
+}
+
 int main(void) {
 	seed = test_seed(0xbe7e57aull);
 	snprintf(tmp_dir, sizeof tmp_dir, "%s/brs-sync-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
@@ -1496,6 +1692,7 @@ int main(void) {
 		RUN(planted_numbers);
 		RUN(manifest_rollback_refused);
 		RUN(late_requests);
+		RUN(own_ops_rolled_back);
 	}
 	RUN(converge_random);
 	rmdir(tmp_dir);
