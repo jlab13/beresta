@@ -152,11 +152,20 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 @end
 
 
-// ⌫ and ⌦ delete the note, as ⌘⌫ does
+// ⌫ and ⌦ delete the note, as ⌘⌫ does; a click on no row selects nothing
 @interface BRSNoteTableView : NSTableView
 @end
 
 @implementation BRSNoteTableView
+
+// a click below the rows keeps the note open, as in Notes
+- (void)mouseDown:(NSEvent *)event {
+	if ([self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]] < 0) {
+		[self.window makeFirstResponder:self];
+		return;
+	}
+	[super mouseDown:event];
+}
 
 - (void)keyDown:(NSEvent *)event {
 	NSString *chars = event.charactersIgnoringModifiers;
@@ -228,16 +237,22 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	[NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
+- (void)viewDidLayout {
+	[super viewDidLayout];
+	[_table sizeLastColumnToFit]; // the rows' text as wide as the pane
+}
+
 - (void)loadView {
 	NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 400)];
 
 	_table				  = [[BRSNoteTableView alloc] initWithFrame:root.bounds];
 	NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"note"];
 	column.resizingMask	  = NSTableColumnAutoresizingMask;
+	column.width		  = root.bounds.size.width; // the column then follows the table's width, not 100 pt less
 	[_table addTableColumn:column];
 	_table.headerView			   = nil;
 	_table.style				   = NSTableViewStyleInset;
-	_table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+	_table.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
 	_table.allowsTypeSelect		   = NO; // it would read every page
 	_table.dataSource			   = self;
 	_table.delegate				   = self;

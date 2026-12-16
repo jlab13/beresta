@@ -181,13 +181,14 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 	_outline			  = [[BRSSidebarOutlineView alloc] initWithFrame:NSMakeRect(0, 0, 220, 400)];
 	NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"source"];
 	column.resizingMask	  = NSTableColumnAutoresizingMask;
+	column.width		  = _outline.frame.size.width; // the column then follows the outline's width
 	[_outline addTableColumn:column];
 	_outline.outlineTableColumn		 = column;
 	_outline.headerView				 = nil;
 	_outline.style					 = NSTableViewStyleSourceList;
 	_outline.floatsGroupRows		 = NO;
 	_outline.allowsEmptySelection	 = NO;
-	_outline.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+	_outline.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
 	_outline.dataSource				 = self;
 	_outline.delegate				 = self;
 	_outline.target					 = self;
@@ -218,6 +219,11 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 	_scroll	  = scroll;
 	self.view = root;
 	[self reloadOutline];
+}
+
+- (void)viewDidLayout {
+	[super viewDidLayout];
+	[_outline sizeLastColumnToFit]; // the rows' text as wide as the pane
 }
 
 - (void)setFooterView:(NSView *)footer {
