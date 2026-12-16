@@ -77,16 +77,16 @@ Relay — Cloudflare Worker + Durable Object + R2 на безкоштовном�
 
 ## Для UI
 
-Публічний API — [include/beresta/beresta.h](include/beresta/beresta.h); Swift імпортує його як
-модуль `Beresta` (`include/beresta/module.modulemap`, приклад — `tests/api/swift/`). Що в ньому:
+Публічний API — [include/beresta/beresta.h](include/beresta/beresta.h); Objective-C (застосунок
+`apps/macos`) і GTK викликають його напряму. Що в ньому:
 бібліотека, папки, нотатки (сортування, сторінки, теги, мініатюра), пошук, редактор з позиціями в
 UTF-16 (AppKit/UIKit) або в символах (GTK), undo, стилі Markdown, команди редагування (Enter у
 списку, відступи, жирний, заголовки, чеклісти), вкладення, кілька вікон однієї нотатки,
-сполучення пристроїв через QR, синхронізація. На Apple запити до сховища виконує URLSession: ядро
-лише видає їх (`brs_lib_sync_next`) і приймає відповіді; на десктопі синк іде на робочому потоці
-(`brs_lib_sync_start` + `brs_lib_sync_pump`). Як цим користуватися з UI, описано в
+сполучення пристроїв через QR, синхронізація. На macOS і десктопі синк іде на робочому потоці
+(`brs_lib_sync_start` + `brs_lib_sync_pump`); на iOS запити до сховища виконуватиме URLSession:
+ядро лише видає їх (`brs_lib_sync_next`) і приймає відповіді. Як цим користуватися з UI, описано в
 [docs/api.md](docs/api.md): сценарії, потоки, IME, коди помилок.
 
 ## Стан
 
-Розробка ядра, грудень 2026. Що вже зроблено і що лишилось — у [docs/status.md](docs/status.md).
+Розробка ядра й застосунку для macOS, грудень 2026. Що вже зроблено і що лишилось — у [docs/status.md](docs/status.md).

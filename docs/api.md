@@ -1,6 +1,6 @@
 # Beresta: як UI користується API
 
-Цей документ — для того, хто пише UI: SwiftUI/AppKit/UIKit на Apple і GTK на Linux. Він
+Цей документ — для того, хто пише UI: Objective-C + AppKit/UIKit на Apple і GTK на Linux. Він
 пояснює, як складати виклики `include/beresta/beresta.h` у живий застосунок: перший запуск,
 другий пристрій, списки, редактор (набір, IME, undo, чеклісти, вкладення), синхронізація на
 Apple і в GTK, потоки й помилки. Точні контракти функцій — у коментарях заголовка; тут — як їх
@@ -8,18 +8,16 @@ Apple і в GTK, потоки й помилки. Точні контракти �
 
 ## 1. Підключення
 
-- **Swift.** Заголовки — модуль `Beresta` (`include/beresta/module.modulemap`). У Xcode:
-  _Import Paths_ і _Header Search Paths_ — `include` та `include/beresta`; лінкуються статичні
-  бібліотеки `libbrs_*.a` (`api`, `store`, `sync`, `transport`, `blob`, `md`, `search`, `crdt`,
-  `crypto`, `util`, `sqlite`, `tsmd`, `treesitter`, `utf8proc`), libsodium, libzstd, а на macOS
-  ще системний libcurl. Для iOS потрібен xcframework з libsodium і zstd (design.md §12).
-  `tests/api/swift/main.swift` — робочий приклад, ctest компілює й запускає його
-  (`test_api_swift`).
-- **Swift бачить API так:** вказівники без `BRS_NULLABLE` — не опціонали; переліки
-  (`brs_change_t`, `brs_style_t`, `brs_unit_t`, `brs_err_t`, `brs_req_kind_t`) — вичерпні Swift
-  enum (`switch` без `default`); `brs_sync_flags_t` — `OptionSet`. Функції повертають `Int32`:
-  `brs_err_t(rawValue: rc)` дає `.BRS_OK`, `.BRS_WAIT`, `.BRS_ERR_RANGE`... (опціонал: код новішої
-  версії ядра дасть `nil`). `brs_lib_t`, `brs_editor_t`, `brs_storage_t` — `OpaquePointer`.
+- **Objective-C (Apple).** `#include <beresta/beresta.h>`: C API викликається напряму.
+  Застосунок для macOS (`apps/macos`) лінкує один `libberesta.a`, який `apps/macos/build-core.sh`
+  збирає з усіх `libbrs_*.a` (`api`, `store`, `sync`, `transport`, `blob`, `md`, `search`, `crdt`,
+  `crypto`, `util`, `sqlite`, `tsmd`, `treesitter`, `utf8proc`) і статичних libsodium та zstd,
+  плюс системний libcurl. `Core/BRSLibrary.m` там — робочий приклад обгортки бібліотеки. Для iOS
+  потрібен xcframework з libsodium і zstd (design.md §12).
+- **Анотації.** Заголовки позначають nullability (`BRS_NULLABLE`, решта — nonnull) і закриті
+  переліки, тож clang попереджає про `NULL` там, де його не можна, і про неповний `switch`.
+  Заголовки є й модулем clang `Beresta` (`include/beresta/module.modulemap`): ctest перевіряє,
+  що вони імпортуються як модуль (`test_api_swift`).
 - **GTK (C).** `#include <beresta/beresta.h>`, ті самі бібліотеки плюс libcurl і pthreads;
   найпростіше — `add_subdirectory` цього репозиторію в CMake застосунку й
   `target_link_libraries(app brs_api)`.
@@ -30,20 +28,20 @@ Apple і в GTK, потоки й помилки. Точні контракти �
   немає; `BRS_WAIT` — ще не все, виклич знову після події) або від'ємна помилка (§13).
 - **Рядки** — UTF-8 із NUL. **Id** нотаток, папок і вкладень — 32 hex-символи, буфер
   `BRS_ID_LEN + 1`. Тека за замовчуванням («Нотатки») має id `""`.
-- **Час життя.** Рядки й масиви, які дає колбек, живуть лише під час колбеку: Swift одразу
-  робить з них `String`. Те, що повертають out-параметри (`brs_editor_text`, `brs_editor_spans`),
+- **Час життя.** Рядки й масиви, які дає колбек, живуть лише під час колбеку: Objective-C одразу
+  робить з них `NSString` чи об'єкти-значення. Те, що повертають out-параметри (`brs_editor_text`, `brs_editor_spans`),
   живе до наступного виклику на бібліотеці **чи будь-якому її handle**: крок синхронізації
   змінює текст відкритих редакторів.
 - **Колбеки** викликаються на потоці бібліотеки, всередині виклику, який їх спричинив
   (`brs_lib_sync_complete`, `brs_editor_undo`, ...). Колбек не закриває ні бібліотеку, ні
   редактор. У колбеках змін (`brs_lib_on_change`) і правок (`remoteEdit`) виклики редактора й
-  синхронізації дають `BRS_ERR_STATE`: таку роботу UI відкладає (`DispatchQueue.main.async`,
+  синхронізації дають `BRS_ERR_STATE`: таку роботу UI відкладає (`dispatch_async(dispatch_get_main_queue(), …)`,
   `g_idle_add`).
-- **Контекст колбеку** у Swift — `Unmanaged.passUnretained(obj).toOpaque()`, а в колбеку
-  `Unmanaged<T>.fromOpaque(arg!).takeUnretainedValue()`; об'єкт має жити, поки колбек
-  зареєстровано.
-- **Порядок закриття не важливий.** Якщо бібліотеку закрито раніше за редактор (Swift `deinit`
-  іде в будь-якому порядку), редактор від'єднується: його виклики дають `BRS_ERR_STATE`,
+- **Контекст колбеку** в Objective-C — `(__bridge void *)self`, а в колбеку
+  `(__bridge BRSLibrary *)arg`; об'єкт має жити, поки колбек зареєстровано (знімайте колбек у
+  `close`/`dealloc`).
+- **Порядок закриття не важливий.** Якщо бібліотеку закрито раніше за редактор (`dealloc`
+  під ARC іде в будь-якому порядку), редактор від'єднується: його виклики дають `BRS_ERR_STATE`,
   `brs_editor_close` просто звільняє його.
 
 ## 3. Потоки
@@ -52,14 +50,16 @@ Apple і в GTK, потоки й помилки. Точні контракти �
 вимагає, щоб текстове поле й ядро мінялися синхронно (кожна правка — одразу `brs_editor_replace`,
 кожна віддалена зміна — одразу в поле), тому цей потік — той, де живуть текстові поля:
 
-- **Apple:** головний потік (`@MainActor`). Виклики ядра короткі (мілісекунди); мережа йде
-  в URLSession поза головним потоком, а на головний повертаються лише відповіді.
+- **Apple:** головний потік. Виклики ядра короткі (мілісекунди); мережа йде поза головним
+  потоком (на macOS — робочий потік `brs_lib_sync_start`, на iOS — URLSession), а на головний
+  повертаються лише відповіді.
 - **GTK:** потік головного циклу.
 
 Інші потоки:
 
-- **Мережа.** На Apple — URLSession (§9). На десктопі — робочий потік `brs_lib_sync_start`
-  (§10): він викликає лише `wake(arg)`, а той має бути потокобезпечним (`g_idle_add`).
+- **Мережа.** На iOS — URLSession (§9). На macOS і в GTK — робочий потік `brs_lib_sync_start`
+  (§10): він викликає лише `wake(arg)`, а той має бути потокобезпечним (`g_idle_add`,
+  `dispatch_async` на головну чергу).
 - **Relay-слухач** (`brs_storage_listen`) блокує власний потік; `on_poke` біжить там і лише
   планує раунд на головному потоці (§11).
 - **Довгі виклики** на потоці бібліотеки: `brs_editor_attach` шифрує файл (відео на сотні МБ —
@@ -68,14 +68,15 @@ Apple і в GTK, потоки й помилки. Точні контракти �
 
 ## 4. Перший запуск
 
-```swift
-var key = [UInt8](repeating: 0, count: Int(BRS_KEY_LEN))
-brs_key_generate(&key)
-Keychain.save(key)                      // ядро ключ не зберігає
-var lib: OpaquePointer?
-let rc = brs_lib_open(&cfg, &lib)       // cfg: шлях до бази, ключ, назва пристрою ("MacBook")
-var text = [CChar](repeating: 0, count: Int(BRS_RECOVERY_LEN) + 1)
-brs_key_to_recovery(key, &text, text.count)   // показати й попросити зберегти
+```objc
+uint8_t key[BRS_KEY_LEN];
+brs_key_generate(key);
+[BRSKeychain saveKey:[NSData dataWithBytes:key length:sizeof key] error:&error]; // ядро ключ не зберігає
+struct brs_lib_cfg_t cfg = {.path = path.fileSystemRepresentation, .key = key, .device_name = "MacBook"};
+brs_lib_t *lib = NULL;
+int rc = brs_lib_open(&cfg, &lib);
+char text[BRS_RECOVERY_LEN + 1];
+brs_key_to_recovery(key, text, sizeof text); // показати й попросити зберегти
 ```
 
 - База — один файл (на Apple — у _Application Support_); вкладення лежать поруч у
@@ -110,19 +111,18 @@ Keychain/libsecret → `brs_lib_open` з новою базою → (S3/WebDAV: �
   (`brs_folder_move`). `brs_folder_create` з назвою, що вже є (без огляду на регістр), —
   `BRS_ERR_CONFLICT`: UI показує «Папка з такою назвою вже існує».
 - `brs_notes(lib, &query, cb, arg)`: закріплені першими (крім кошика), далі в порядку
-  `query.order`. `query` — `brs_note_query_t()` (у Swift усі поля опціональні): `folder` (`nil` —
+  `query.order`. `query` — `struct brs_note_query_t` (нульові поля — значення за замовчуванням): `folder` (`nil` —
   усі, `""` — тека за замовчуванням), `tag`, `trash` («Нещодавно видалені»), `order`, `limit`,
   `offset`.
-  - **Порядок** (меню «Сортувати»): `.BRS_ORDER_UPDATED` (типовий: остання правка тексту
-    першою), `.BRS_ORDER_CREATED` (найновіші), `.BRS_ORDER_TITLE` (за абеткою: українською — ґ
+  - **Порядок** (меню «Сортувати»): `BRS_ORDER_UPDATED` (типовий: остання правка тексту
+    першою), `BRS_ORDER_CREATED` (найновіші), `BRS_ORDER_TITLE` (за абеткою: українською — ґ
     після г, є після е, і та ї після и; без огляду на регістр і апострофи; без назви — в кінці).
   - **Довгі списки:** `brs_note_count(lib, &query, &n)` дає кількість (без `limit` і `offset`) —
     для `numberOfRows` / `GtkListModel`; рядки тягнуться сторінками: `limit` 100, `offset` — початок
     сторінки. Після події змін сторінки перечитуються.
   - **Поля нотатки:** `updated` — остання правка тексту (дата в списку й порядок за
     замовчуванням); `changed` — будь-яка зміна, зокрема перенесення, закріплення, кошик;
-    `tags`/`n_tags` — теги, як їх уперше написано, без `#` (Swift:
-    `UnsafeBufferPointer(start: n.tags, count: Int(n.n_tags)).map { String(cString: $0) }`);
+    `tags`/`n_tags` — теги, як їх уперше написано, без `#`;
     `first_image` — id першого зображення (мініатюра в рядку списку, `brs_attachment_get`) чи
     `NULL`; `tasks_done`/`tasks_total` — «2 з 5».
 - `brs_tags` — теги з кількістю нотаток; натиск на тег — `brs_notes` з `query.tag`.
@@ -130,8 +130,8 @@ Keychain/libsecret → `brs_lib_open` з новою базою → (S3/WebDAV: �
   `BRS_CHANGE_NOTE_GONE`, `BRS_CHANGE_FOLDER` (папку змінено або змінилася кількість нотаток у
   ній; id `""` — тека за замовчуванням), `BRS_CHANGE_TAGS`, `BRS_CHANGE_ATTACHMENT` (вкладення
   завантажилось — можна показати). Подія приходить після кожної зміни, своєї чи віддаленої, раз
-  на об'єкт. UI збирає їх і перечитує видимі списки раз на кадр (`DispatchQueue.main.async` /
-  `g_idle_add`), а не на кожну подію. Колбек може читати й змінювати папки та нотатки (події
+  на об'єкт. UI збирає їх і перечитує видимі списки раз на кадр (`dispatch_async` на головну
+  чергу / `g_idle_add`), а не на кожну подію. Колбек може читати й змінювати папки та нотатки (події
   його змін приходять одразу, вкладено), але не редагувати текст (§2).
 - Кошик: `brs_note_trash` → «Нещодавно видалені» (`trashed_at`); `brs_lib_maintain` раз на
   день стирає те, що лежить там `BRS_TRASH_DAYS` (30) днів — UI пише «Залишилось N днів»;
@@ -148,12 +148,12 @@ U+0002 і U+0003: UI замінює їх жирним.
 
 ### Відкриття і набір
 
-```swift
-var ed: OpaquePointer?
-brs_editor_open(lib, noteId, .BRS_UNIT_UTF16, &ed)   // GTK: .BRS_UNIT_CODEPOINT
-var p: UnsafePointer<CChar>?
-brs_editor_text(ed!, &p, nil)                       // початковий текст поля
-brs_editor_on_remote_edit(ed!, remoteEdit, ctx)
+```objc
+brs_editor_t *ed = NULL;
+brs_editor_open(lib, noteID.UTF8String, BRS_UNIT_UTF16, &ed); // GTK: BRS_UNIT_CODEPOINT
+const char *text = NULL;
+brs_editor_text(ed, &text, NULL);                             // початковий текст поля
+brs_editor_on_remote_edit(ed, remote_edit, (__bridge void *)self);
 ```
 
 Позиції — в одиницях, вибраних при відкритті: UTF-16 (`NSString`, `NSRange`) на Apple, символи
@@ -164,10 +164,11 @@ brs_editor_on_remote_edit(ed!, remoteEdit, ctx)
 undo, чекліст, вкладення, інше вікно), приходить у `remoteEdit(arg, pos, del, ins, len)` уже
 зробленим у ядрі — поле лише застосовує це до себе, **не** викликаючи `brs_editor_replace`.
 
-- **AppKit/UIKit:** `NSTextStorageDelegate.textStorage(_:didProcessEditing:range:changeInLength:)`
-  з `.editedCharacters`: `pos = range.location`, `del = range.length - delta`, `ins = substring(range)`.
-  Віддалену зміну поле застосовує через `textStorage.replaceCharacters(in:with:)` під прапорцем
-  `applyingRemote`, щоб делегат не відправив її назад. `allowsUndo = false` (§8, undo).
+- **AppKit/UIKit:** `-[NSTextStorageDelegate textStorage:didProcessEditing:range:changeInLength:]`
+  з `NSTextStorageEditedCharacters`: `pos = range.location`, `del = range.length - delta`,
+  `ins = [string substringWithRange:range]`. Віддалену зміну поле застосовує через
+  `-[NSTextStorage replaceCharactersInRange:withString:]` під прапорцем `applyingRemote`, щоб
+  делегат не відправив її назад. `allowsUndo = NO` (§8, undo).
 - **GTK:** `insert-text` (підключений через `g_signal_connect_after`: позиція = зсув ітератора
   мінус кількість вставлених символів) і `delete-range` (зсуви запам'ятати до, викликати
   `brs_editor_replace` після обробника за замовчуванням). Віддалені зміни — `gtk_text_buffer_delete`
@@ -187,9 +188,9 @@ undo, чекліст, вкладення, інше вікно), приходит
 На Apple складений, але ще не підтверджений текст (японська, китайська, корейська, діакритика
 через Option) уже лежить у `NSTextStorage`, тож іде в ядро звичайними `brs_editor_replace` — і
 це правильно: поле й ядро мають однаковий текст. Але віддалена зміна посеред композиції
-зламала б метод введення. Тому, **поки `hasMarkedText()`**, UI відкладає `brs_lib_sync_complete`:
-відповіді URLSession складаються в чергу і віддаються ядру після `unmarkText` (підтвердження чи
-скасування композиції). Undo в цей час теж вимкнене. У GTK preedit не входить у буфер
+зламала б метод введення. Тому, **поки `hasMarkedText`**, UI відкладає `brs_lib_sync_pump` (macOS) чи
+`brs_lib_sync_complete` (iOS: відповіді URLSession складаються в чергу) до `unmarkText`
+(підтвердження чи скасування композиції). Undo в цей час теж вимкнене. У GTK preedit не входить у буфер
 (`GtkIMContext` малює його окремо), тож нічого відкладати не треба.
 
 ### Стилі
@@ -232,11 +233,11 @@ Undo живе в ядрі й скасовує лише свої правки, н
 `remoteEdit` (як і інші вікна цієї нотатки), а потім ставить виділення, яке повернула команда.
 Кожна команда — окремий крок undo.
 
-| Клавіша                          | Виклик                                                              | `BRS_DONE`                    |
-| -------------------------------- | ------------------------------------------------------------------- | ----------------------------- |
-| Return                           | `brs_editor_newline(ed, caret, &caret)`                             | звичайний перенос рядка полем |
-| Tab / Shift-Tab                  | `brs_editor_indent` / `_outdent(ed, start, end, &start, &end)`      | звичайний Tab полем           |
-| Cmd-B, Cmd-I, ..., кнопки панелі | `brs_editor_format(ed, start, end, .BRS_FORMAT_BOLD, &start, &end)` | нічого не змінилось           |
+| Клавіша                          | Виклик                                                             | `BRS_DONE`                    |
+| -------------------------------- | ------------------------------------------------------------------ | ----------------------------- |
+| Return                           | `brs_editor_newline(ed, caret, &caret)`                            | звичайний перенос рядка полем |
+| Tab / Shift-Tab                  | `brs_editor_indent` / `_outdent(ed, start, end, &start, &end)`     | звичайний Tab полем           |
+| Cmd-B, Cmd-I, ..., кнопки панелі | `brs_editor_format(ed, start, end, BRS_FORMAT_BOLD, &start, &end)` | нічого не змінилось           |
 
 - **Return:** у пункті списку — новий пункт («2.» після «1.», новий `- [ ] `), у цитаті — `> `,
   відступ рядка зберігається; на порожньому пункті список закінчується. На звичайному рядку —
@@ -249,10 +250,10 @@ Undo живе в ядрі й скасовує лише свої правки, н
   маркери або знімають їх, якщо вони вже є; без виділення — пара маркерів навколо каретки.
   `HEADING` перебирає рівень рядків (немає, #, ##, ###, немає), `TASK`, `BULLET`, `NUMBERED`,
   `QUOTE` роблять рядки виділення пунктами чи цитатою або знімають це, якщо всі рядки вже такі.
-- **AppKit:** `textView(_:doCommandBy:)` для `insertNewline:`, `insertTab:`, `insertBacktab:`:
-  викликати команду; на `BRS_DONE` повернути `false` (поле зробить своє), інакше `true` і
-  `setSelectedRange`. **UIKit:** Return і Tab — через `UIKeyCommand` /
-  `textView(_:shouldChangeTextIn:replacementText:)` з `"\n"`. **GTK:** `GtkEventControllerKey`
+- **AppKit:** `-[NSTextViewDelegate textView:doCommandBySelector:]` для `insertNewline:`,
+  `insertTab:`, `insertBacktab:`: викликати команду; на `BRS_DONE` повернути `NO` (поле зробить
+  своє), інакше `YES` і `setSelectedRange:`. **UIKit:** Return і Tab — через `UIKeyCommand` /
+  `textView:shouldChangeTextInRange:replacementText:` з `@"\n"`. **GTK:** `GtkEventControllerKey`
   на `Return`, `Tab`, `ISO_Left_Tab` перед обробником `GtkTextView`.
 - Поки триває композиція IME (marked text), Return і Tab належать методу введення: команди не
   викликаються.
@@ -275,7 +276,7 @@ Undo живе в ядрі й скасовує лише свої правки, н
   лишається в полі: UI ховає його символи й малює вкладення на їхньому місці, **не** вставляючи
   в текст поля нічого свого (U+FFFC атачмента був би правкою користувача). Apple: TextKit 2 —
   власний `NSTextLayoutFragment` для абзацу з посиланням, TextKit 1 —
-  `layoutManager(_:shouldGenerateGlyphs:...)` ховає гліфи посилання й ставить на першому
+  `layoutManager:shouldGenerateGlyphs:…` ховає гліфи посилання й ставить на першому
   гліф-атачмент. GTK: тег `invisible` на посиланні, місце під зображення —
   `pixels-below-lines` рядка, а саме зображення — віджет `gtk_text_view_add_overlay` біля
   `gtk_text_view_get_iter_location`.
@@ -305,51 +306,61 @@ Undo живе в ядрі й скасовує лише свої правки, н
 великих нотаток пишуться ліниво: `brs_lib_flush(lib)` ~1 с після паузи в наборі й перед переходом
 застосунку у фон.
 
-## 9. Синхронізація на Apple (URLSession)
+## 9. Синхронізація на iOS (URLSession)
 
 Ядро не ходить у мережу: рушій видає запити (`include/beresta/sync.h`), застосунок виконує їх і
-повертає відповіді в будь-якому порядку.
+повертає відповіді в будь-якому порядку. Так буде на iOS, де потрібні фонові передачі; macOS
+бере десктопний шлях (§10).
 
-```swift
-@MainActor func round(_ flags: brs_sync_flags_t) {
-    guard brs_lib_sync_begin(lib, flags.rawValue) == 0 else { return }  // BRS_ERR_STATE: уже йде
-    pump()
+```objc
+- (void)roundWithFlags:(unsigned)flags {
+	if (brs_lib_sync_begin(lib, flags) != BRS_OK) // BRS_ERR_STATE: уже йде
+		return;
+	[self pump];
 }
 
-@MainActor func pump() {
-    while true {
-        var req = brs_req_t()
-        let rc = brs_lib_sync_next(lib, &req)
-        switch brs_err_t(rawValue: rc) {
-        case .BRS_OK?:   perform(req)    // скопіювати все потрібне з req одразу, запустити task
-        case .BRS_WAIT?: return          // ще прийдуть відповіді
-        default:         finished(); return   // BRS_DONE чи помилка: brs_lib_sync_result
-        }
-    }
+- (void)pump {
+	for (;;) {
+		struct brs_req_t req;
+		int rc = brs_lib_sync_next(lib, &req);
+		if (rc == BRS_OK)
+			[self perform:&req]; // скопіювати все потрібне з req одразу, запустити task
+		else if (rc == BRS_WAIT)
+			return; // ще прийдуть відповіді
+		else {
+			[self finished]; // BRS_DONE чи помилка: brs_lib_sync_result
+			return;
+		}
+	}
 }
 
-@MainActor func completed(_ id: UInt32, _ resp: Response) {
-    if editorHasMarkedText { held.append((id, resp)); return }   // §8, IME
-    resp.withUnsafeResp { brs_lib_sync_complete(lib, id, $0) }  // зміни відкритих нотаток — тут
-    pump()
-    refreshSpans()
+// на головному потоці, з completion handler задачі
+- (void)completed:(uint32_t)reqID response:(BRSResponse *)resp {
+	if (self.editorHasMarkedText) { // §8, IME
+		[held addObject:resp];
+		return;
+	}
+	struct brs_resp_t r = resp.cResponse; // вказівники живуть під час виклику
+	brs_lib_sync_complete(lib, reqID, &r);  // зміни відкритих нотаток — тут
+	[self pump];
+	[self refreshSpans];
 }
 ```
 
 - **Коли:** при запуску, ~2 с після правок, кожні 30–60 с, поки застосунок на екрані, і на
   poke relay (§11). Раз на день — `BRS_SYNC_ALL` (з компактизацією), інакше
-  `[.BRS_SYNC_PULL, .BRS_SYNC_PUSH, .BRS_SYNC_BLOBS]`.
+  `BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS`.
 - **Запит живе до своєї відповіді чи кінця раунду**: шлях, тіло, ETag копіюються в
-  `URLRequest` одразу.
+  `NSURLRequest` одразу.
 - **Відповідь:** `status` — HTTP-код як є (будь-який 2xx — успіх, 401/403 закінчують раунд
   `BRS_ERR_AUTH`, 5xx — `BRS_ERR_NET`); помилка з'єднання — `status` 0 і `err = BRS_ERR_NET`.
   ETag — без лапок HTTP (і назад у `If-None-Match` — з лапками). Тіло GET у пам'яті —
   `body`/`body_len`, достатньо на час `brs_lib_sync_complete`.
 - **`max_len`:** GET чи LIST, чиє тіло більше за `max_len`, переривається й завершується
   `status` 0 з `BRS_ERR_RANGE` — так вороже сховище не забере пам'ять і диск.
-- **Блоби:** PUT з `body_path` — `uploadTask(with:fromFile:)`; GET із `save_path` —
-  `downloadTask`, файл переноситься в `save_path` лише на 200 (інакше його не має бути).
-- **Фонові сесії** (`URLSessionConfiguration.background`) потрібні для великих вкладень, поки
+- **Блоби:** PUT з `body_path` — `uploadTaskWithRequest:fromFile:`; GET із `save_path` —
+  `downloadTaskWithRequest:`, файл переноситься в `save_path` лише на 200 (інакше його не має бути).
+- **Фонові сесії** (`+[NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:]`) потрібні для великих вкладень, поки
   застосунок у фоні. У `taskDescription` — номер раунду і `req.id`. Якщо систему розбудили
   подіями сесії, а процес живий — відповіді йдуть у `brs_lib_sync_complete` як звичайно. Якщо
   процес перезапущено, старого раунду вже немає: результати його задач відкидаються (тимчасові
@@ -358,14 +369,14 @@ Undo живе в ядрі й скасовує лише свої правки, н
 - **Як запит стає HTTP:** для relay — [relay.md](relay.md)
   (`Authorization: Bearer <brs_lib_relay_secret>`, `GET/PUT/DELETE /v1/o/<path>`,
   `GET /v1/l/<dir>` сторінками, `POST /v1/notify`). Для S3 потрібен підпис SigV4, для WebDAV — PROPFIND (207 розбирається в
-  `entries` зі статусом 200). На macOS простіше взяти десктопний шлях (§10): системний libcurl є.
+  `entries` зі статусом 200). macOS тому й бере десктопний шлях (§10): там це вже є в `src/transport`.
   На iOS у v1 найпростіше сховище — relay.
 - **Безпека:** `webdav://` і `relay://` (відкритий http) ядро приймає лише для loopback
   (`localhost`, `127.0.0.0/8`, `[::1]`), інший хост — лише з `?insecure=1` у URI (довірена локальна
   мережа): секрет relay і пароль WebDAV не мають іти відкритим текстом. На Apple той самий
   принцип: ATS і так вимагає https.
 
-## 10. Синхронізація в GTK і на десктопі
+## 10. Синхронізація на macOS, у GTK і на десктопі
 
 Робочий потік виконує запити через `brs_storage_t` (libcurl), а бібліотека лишається на
 головному потоці й не блокується:
@@ -390,6 +401,10 @@ brs_storage_open("s3://bucket/notes?endpoint=https://…&region=auto", secret, &
 int rc = brs_lib_sync_start(app->lib, app->storage, BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS, wake, app);
 ```
 
+На macOS `wake` — `dispatch_async(dispatch_get_main_queue(), ^{ … brs_lib_sync_pump(lib) … })`;
+поки редактор має marked text (IME), застосунок не викликає `brs_lib_sync_pump`, а чекає кінця
+композиції (§8). Реалізація — `apps/macos/Beresta/Sync/BRSSyncController.m`.
+
 - `brs_lib_sync_start` повертає те саме, що `brs_lib_sync_pump`: `BRS_WAIT` (раунд іде, далі
   після кожного `wake`) чи `BRS_DONE` (уже скінчився); `BRS_ERR_STATE`, якщо раунд уже йде.
 - Зміни відкритих нотаток приходять у `remoteEdit` з `brs_lib_sync_pump`; стилі — після нього.
@@ -403,11 +418,12 @@ int rc = brs_lib_sync_start(app->lib, app->storage, BRS_SYNC_PULL | BRS_SYNC_PUS
 
 Пристрій, що записав нове, шле poke; інші одразу роблять раунд на читання.
 
-- **Apple:** `URLSessionWebSocketTask` на `wss://<host>/v1/ws` із заголовком
+- **Apple:** `NSURLSessionWebSocketTask` на `wss://<host>/v1/ws` (macOS теж: системний libcurl
+  без WebSocket) із заголовком
   `Authorization: Bearer <brs_lib_relay_secret>`. Повідомлення `{"type":"poke","from":"<tag>"}`:
   якщо `from` — власний тег (`brs_lib_sync_tag`, перечитувати після кожного раунду: він
   змінюється, §12), ігнорувати, інакше раунд
-  `[.BRS_SYNC_PULL, .BRS_SYNC_BLOBS]`. `ping` раз на 30 с, без `pong` за 10 с — перепідключення з
+  `BRS_SYNC_PULL | BRS_SYNC_BLOBS`. `ping` раз на 30 с, без `pong` за 10 с — перепідключення з
   наростаючою паузою; після кожного підключення — раунд (poke могли загубитись), і все одно
   раунд раз на кілька хвилин.
 - **Десктоп:** `brs_storage_listen(st, on_poke, arg, &stop)` на окремому потоці з окремим
@@ -424,10 +440,10 @@ int rc = brs_lib_sync_start(app->lib, app->storage, BRS_SYNC_PULL | BRS_SYNC_PUS
 пристрою (усі локальні правки лишаються, втрачені приходять як від іншого пристрою), створює
 рушій заново й проходить раунд ще раз. Для UI нового статусу немає:
 
-- **Apple:** `brs_lib_sync_next` повертає `BRS_WAIT`, поки не повернуться всі видані запити
+- **iOS (URLSession):** `brs_lib_sync_next` повертає `BRS_WAIT`, поки не повернуться всі видані запити
   старого рушія, а потім видає запити нового. Тому кожен виданий запит треба завершити
   `brs_lib_sync_complete` (з `err` при збої), навіть якщо раунд, здається, уже скінчився.
-- **Десктоп:** `brs_lib_sync_start` / `_pump` і `brs_lib_sync` роблять те саме самі.
+- **macOS і десктоп:** `brs_lib_sync_start` / `_pump` і `brs_lib_sync` роблять те саме самі.
 - **Відкриті нотатки**, яких це торкнулося, приходять у `remoteEdit` цілим текстом однією
   зміною (як після невдалої правки), їхній undo очищується — `on_undo_state` скаже
   `can_undo = false`.
