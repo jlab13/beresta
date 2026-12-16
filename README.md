@@ -28,7 +28,40 @@ ctest --test-dir build --output-on-failure
 SQLite, tree-sitter, tree-sitter-markdown і utf8proc лежать у `third_party/` (версії в
 [third_party/README.md](third_party/README.md)).
 
-Перевірка під Linux у контейнері Apple: `scripts/linux-test.sh`.
+Перевірка під Linux (Ubuntu 24.04, gcc) у контейнері Apple: `scripts/linux-test.sh`; пакети
+завантажує хост, тож контейнерам мережа не потрібна.
+
+## Спробувати з командного рядка
+
+`beresta` — CLI ядра, для розробки й скриптів (ключ береться з `$BERESTA_KEY` або з файлу
+`<бібліотека>.key`, який робить `init`).
+
+```bash
+B=build/tools/cli/beresta
+$B -l ~/notes.db init                       # нова бібліотека; друкує ключ відновлення
+$B -l ~/notes.db new "# Покупки
+- [ ] молоко #дім"
+$B -l ~/notes.db ls
+$B -l ~/notes.db search мол
+$B -l ~/notes.db edit <id>                  # у $EDITOR
+$B -l ~/notes.db sync dir:/Volumes/Shared/beresta     # або s3://, webdav://, relays://
+```
+
+Другий пристрій: `BERESTA_KEY="<ключ відновлення>" beresta -l other.db sync <той самий URI>`.
+Усі команди — `beresta -h`.
+
+## Синхронізація в реальному часі
+
+Relay — Cloudflare Worker + Durable Object + R2 на безкоштовному плані:
+[relay/README.md](relay/README.md). Його секрет виводиться з ключа бібліотеки
+(`beresta relay-secret`), тож пристрою досить ключа відновлення й адреси.
+
+## Для UI
+
+Публічний API — [include/beresta/beresta.h](include/beresta/beresta.h) (Swift імпортує його
+напряму): бібліотека, папки, нотатки, теги, пошук, редактор з позиціями в UTF-16 (AppKit/UIKit)
+або в символах (GTK), undo, стилі Markdown, вкладення, синхронізація. На Apple запити до сховища
+виконує URLSession: ядро лише видає їх (`brs_lib_sync_next`) і приймає відповіді.
 
 ## Стан
 

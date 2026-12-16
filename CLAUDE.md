@@ -13,7 +13,7 @@ code and comments in English.
 
 ## Layout
 ```
-include/beresta/   public headers (errors.h; beresta.h: the public API, src/api)
+include/beresta/   public headers: beresta.h (the API, src/api), sync.h (requests Apple performs), errors.h
 src/util/          buffers, varint reader, ids, HLC, UTF-8/UTF-16 offsets, version vectors
 src/crypto/        libsodium: subkeys, XChaCha20-Poly1305 seal/open, keyed BLAKE2b
 src/crdt/          text CRDT (YjsMod/FugueMax) of a note
@@ -39,9 +39,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure        # -R <name> for one
 ```
 System libraries via pkg-config (Homebrew here): libsodium, zstd, libcurl. Linux:
-`scripts/linux-test.sh` builds and runs ctest in Apple's `container` (Ubuntu 24.04, gcc). On
-2026-12-16 the containers had no outbound network (vmnet NAT broken, no bridge interface; a
-`container system stop/start` did not help), so the image could not be built yet.
+`scripts/linux-test.sh` builds and runs ctest in Apple's `container` (Ubuntu 24.04, gcc). The
+containers on this Mac have no outbound network (vmnet NAT broken), so the host fetches and
+verifies the .deb packages (`scripts/linux/fetch-debs.sh`, cached in ~/.cache/beresta) and the
+container installs them offline. `tests/cli/test_cli.sh` is the end-to-end test (two or three
+libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 
 ## Code conventions
 - Style: `.clang-format` (the user's, from orion-sw/cored: LLVM, tabs, 140 columns). Run
