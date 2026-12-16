@@ -2,6 +2,7 @@
 
 #import "App/BRSActions.h"
 #import "App/BRSMainMenu.h"
+#import "Attachments/BRSAttachmentPresenter.h"
 #import "Core/BRSKeychain.h"
 #import "Editor/BRSNoteWindowController.h"
 #import "Sync/BRSOnboardingWindowController.h"
@@ -30,6 +31,9 @@ static const NSTimeInterval maintainCheck = 3600;
 	// XCTest loads the app's classes without the app
 	if (NSProcessInfo.processInfo.environment[@"XCTestConfigurationFilePath"])
 		return;
+
+	// decrypted copies left by the last run (Open, Copy, a crash) must not outlive it
+	[BRSAttachmentPresenter removeTemporaryCopies];
 
 	NSError *error = nil;
 	NSData *key	   = [BRSKeychain loadKeyWithError:&error];
@@ -119,6 +123,7 @@ static const NSTimeInterval maintainCheck = 3600;
 	[_main close];
 	[_library flush];
 	[_library close];
+	[BRSAttachmentPresenter removeTemporaryCopies];
 }
 
 
