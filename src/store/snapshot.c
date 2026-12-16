@@ -85,7 +85,8 @@ static int note_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 		BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, col)));
 		BRS_TRY(put_stamp(out, st, col + 1));
 	}
-	// an erased note has no text any more; a purged one keeps it until then (a restore may win)
+	// an erased note (purged by version 1) has no text any more; a purged one keeps it (a restore
+	// may still win)
 	const bool erased = sqlite3_column_int(st, 16) != 0;
 	BRS_TRY(brs_buf_put_varint(out, erased));
 	if (erased)

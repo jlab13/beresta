@@ -1761,7 +1761,7 @@ TEST(migrate_from_1) {
 	CHECK_EQ_INT(sqlite3_exec(brs_store_db(a.s),
 						 "UPDATE notes SET updated = changed; ALTER TABLE notes DROP COLUMN changed; "
 						 "ALTER TABLE notes DROP COLUMN title_key; ALTER TABLE notes DROP COLUMN purge_base; "
-						 "ALTER TABLE notes DROP COLUMN erased; ALTER TABLE notes DROP COLUMN purge_seen_ms; "
+						 "ALTER TABLE notes DROP COLUMN erased; "
 						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; DROP TABLE note_base; PRAGMA user_version = 1",
 						 NULL, NULL, NULL),
 			SQLITE_OK);

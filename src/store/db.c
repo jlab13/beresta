@@ -70,13 +70,13 @@ static const char *const migrations[] = {
 		// 1 -> 2: updated counts the text only (moving or pinning a note does not bring it to
 		// the top), changed any op; the title's sort key. Purges: purged is now whether one is
 		// in force (purge_base, the max-register of the PURGED ops, against the note's placement
-		// stamp); the text goes (erased) only a grace period later; the trash timer counts this
-		// device's own days too (trash_seen_ms). A note purged by version 1 is erased already
+		// stamp), and a purged note keeps its text (a restore may still win); a note purged by
+		// version 1 has lost it (erased). The trash timer counts this device's own days too
+		// (trash_seen_ms). note_base: the text snapshots brought
 		"ALTER TABLE notes ADD COLUMN changed INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN title_key BLOB NOT NULL DEFAULT x'ff';"
 		"ALTER TABLE notes ADD COLUMN purge_base INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;"
-		"ALTER TABLE notes ADD COLUMN purge_seen_ms INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN trash_seen_ms INTEGER NOT NULL DEFAULT 0;"
 		"CREATE TABLE note_base (note BLOB PRIMARY KEY, state BLOB NOT NULL);"
 		"UPDATE notes SET changed = updated, title_key = brs_title_key(title), trash_seen_ms = trash_ms;"

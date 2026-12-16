@@ -166,10 +166,9 @@ int store_note_purge_eval(brs_store_t *s, const brs_id_t *note) {
 	const bool in_force	   = erased || (base != 0 && base >= placed);
 	if (in_force == purged)
 		return BRS_OK;
-	BRS_TRY(store_sql(s, "UPDATE notes SET purged = ?1, purge_seen_ms = ?2 WHERE id = ?3", &st));
+	BRS_TRY(store_sql(s, "UPDATE notes SET purged = ?1 WHERE id = ?2", &st));
 	sqlite3_bind_int(st, 1, in_force);
-	store_bind_u64(st, 2, in_force ? store_now_ms(s) : 0);
-	store_bind_id(st, 3, note);
+	store_bind_id(st, 2, note);
 	BRS_TRY(store_exec_step(s, st));
 	if (in_force)
 		return store_note_hide(s, note);
