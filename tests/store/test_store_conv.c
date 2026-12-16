@@ -53,6 +53,9 @@ struct peer_t {
 	char dir[256], db[300];
 	brs_doc_t *doc;
 	struct ui_t ui;
+	bool has_bak; // bak holds a copy of the database made under this device id
+	bool catchup; // restored: its own segments come back to it, as the engine sends them
+	char bak[320];
 };
 
 static uint64_t peer_clock(void *arg) { return ((struct peer_t *)arg)->now; }
@@ -149,11 +152,62 @@ static int collect_op(void *arg, const struct brs_op_t *op) {
 	return 0;
 }
 
+static void seg_free(struct seg_t *g) {
+	for (size_t k = 0; k < g->n; k++)
+		free(g->data[k]);
+	free(g->ops);
+	free(g->data);
+	brs_vv_free(&g->deps);
+}
+
+// a peer whose stream forked (restored from a backup, wrote before it synced) moves to a new
+// id, as the library does on BRS_ERR_CONFLICT. The old id's segments stay on the network: a
+// ghost peer (no store) stands for it, so everyone, the peer itself too, still gets them
+static int rehome(struct net_t *net, size_t i) {
+	struct peer_t *p = &net->peers[i];
+	bool forked		 = false;
+	BRS_TRY(brs_store_diverged(p->s, &forked));
+	if (!forked)
+		return BRS_ERR_CONFLICT;
+	if (net->n_peers == MAXP)
+		return BRS_ERR_STATE;
+	uint64_t dev;
+	const int rc = brs_store_rehome(p->s, &dev);
+	LOG("p%zu rehome %016llx -> %016llx: %d\n", i, (unsigned long long)p->device, (unsigned long long)dev, rc);
+	BRS_TRY(rc);
+	const size_t k	  = net->n_peers++;
+	struct peer_t *gh = &net->peers[k];
+	memset(gh, 0, sizeof *gh);
+	gh->device = p->device;
+	for (size_t x = 0; x < k; x++) {
+		net->next[x][k] = net->next[x][i];
+		net->next[x][i] = 0;
+	}
+	net->next[i][k]	  = 0;
+	net->published[k] = net->published[i];
+	net->published[i] = 0;
+	p->device		  = dev;
+	p->catchup		  = false;
+	p->has_bak		  = false; // a copy under the old id
+	return BRS_OK;
+}
+
 static int publish(struct net_t *net, size_t i) {
 	struct peer_t *p   = &net->peers[i];
 	struct seg_t g	   = {.device = p->device};
 	struct collect_t c = {.seg = &g};
-	BRS_TRY(brs_store_own_ops(p->s, net->published[i], collect_op, &c));
+	int rc			   = brs_store_own_ops(p->s, net->published[i], collect_op, &c);
+	if (rc == BRS_ERR_CONFLICT) {
+		seg_free(&g);
+		BRS_TRY(rehome(net, i));
+		g  = (struct seg_t){.device = p->device};
+		c  = (struct collect_t){.seg = &g};
+		rc = brs_store_own_ops(p->s, net->published[i], collect_op, &c);
+	}
+	if (rc < 0) {
+		seg_free(&g);
+		return rc;
+	}
 	if (!g.n)
 		return BRS_OK;
 	BRS_TRY(brs_store_applied(p->s, &g.deps));
@@ -175,12 +229,15 @@ static struct seg_t *seg_of(struct net_t *net, uint64_t device, size_t k) {
 }
 
 static int deliver(struct net_t *net, size_t to, size_t from) {
-	if (to == from || !net->peers[to].used)
+	if (!net->peers[to].used || (to == from && !net->peers[to].catchup))
 		return 0;
 	struct peer_t *r = &net->peers[to];
 	struct seg_t *g	 = seg_of(net, net->peers[from].device, net->next[to][from]);
-	if (!g)
+	if (!g) {
+		if (to == from)
+			r->catchup = false;
 		return 0;
+	}
 	brs_vv_t have = BRS_VV_INIT;
 	int rc		  = brs_store_applied(r->s, &have);
 	bool ready	  = rc >= 0 && brs_vv_covers(&have, &g->deps);
@@ -190,6 +247,10 @@ static int deliver(struct net_t *net, size_t to, size_t from) {
 	if (!ready)
 		return 0;
 	rc = brs_store_apply(r->s, g->ops, g->n);
+	if (rc == BRS_ERR_CONFLICT) {
+		LOG("  apply %zu<-%zu: forked\n", to, from);
+		return rehome(net, to);
+	}
 	if (rc < 0) {
 		LOG("  apply %zu<-%zu failed %d\n", to, from, rc);
 		return rc;
@@ -429,6 +490,23 @@ static int take_snapshot(struct net_t *net, size_t j, struct snap_t *out) {
 	return brs_store_snapshot_export(net->peers[j].s, &out->data, &out->covers);
 }
 
+static int copy_file(const char *from, const char *to) {
+	FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+	int rc = in && out ? BRS_OK : BRS_ERR_IO;
+	char buf[65536];
+	size_t n;
+	while (rc >= 0 && (n = fread(buf, 1, sizeof buf, in)) > 0)
+		if (fwrite(buf, 1, n, out) != n)
+			rc = BRS_ERR_IO;
+	if (in && ferror(in))
+		rc = BRS_ERR_IO;
+	if (out && fclose(out) != 0)
+		rc = BRS_ERR_IO;
+	if (in)
+		fclose(in);
+	return rc;
+}
+
 static int open_doc(struct peer_t *p, uint64_t *seed) {
 	if (p->doc)
 		return BRS_OK;
@@ -625,6 +703,42 @@ static int random_action(struct net_t *net, size_t i, uint64_t *seed) {
 		LOG("p%zu restart -> %d\n", i, rc);
 		return rc;
 	}
+	case 24: {
+		// a backup of the closed database
+		doc_close(p);
+		brs_store_close(p->s);
+		p->s = NULL;
+		snprintf(p->bak, sizeof p->bak, "%s/backup.db", p->dir);
+		int rc = copy_file(p->db, p->bak);
+		if (rc >= 0)
+			p->has_bak = true;
+		const int orc = store_open_p(p);
+		LOG("p%zu backup -> %d\n", i, rc);
+		return rc < 0 ? rc : orc;
+	}
+	case 25: {
+		// the database comes back from the backup; the actions after may write before it syncs.
+		// Everything is sent to it again (it lost what came after the backup), its own segments
+		// too, from the first (the engine sends them from own_sent + 1)
+		if (net->n_peers >= MAXP - 1 || !p->has_bak)
+			return BRS_OK;
+		doc_close(p);
+		brs_store_close(p->s);
+		p->s = NULL;
+		char side[340];
+		snprintf(side, sizeof side, "%s-wal", p->db);
+		unlink(side);
+		snprintf(side, sizeof side, "%s-shm", p->db);
+		unlink(side);
+		int rc = copy_file(p->bak, p->db);
+		if (rc >= 0)
+			rc = store_open_p(p);
+		for (size_t k = 0; k < net->n_peers; k++)
+			net->next[i][k] = 0;
+		p->catchup = true;
+		LOG("p%zu restored from its backup -> %d\n", i, rc);
+		return rc;
+	}
 	default:
 		if (getenv("INJECT") && i == 0)
 			sqlite3_exec(brs_store_db(s), "UPDATE notes SET pinned = 1 - pinned WHERE id = (SELECT id FROM notes WHERE purged = 0 LIMIT 1)",
@@ -719,6 +833,8 @@ static int run(uint64_t seed0, int steps) {
 					use = &snaps[test_rand(&seed) % n_snaps];
 				rc = brs_store_snapshot_import(net->peers[i].s, use->data.data, use->data.len, &use->covers);
 				LOG("p%zu import snapshot (%s) of p%zu -> %d\n", i, use == &sn ? "now" : "old", j, rc);
+				if (rc == BRS_ERR_CONFLICT)
+					rc = rehome(net, i);
 				if (n_snaps < 64 && use == &sn)
 					snaps[n_snaps++] = sn;
 				else {
