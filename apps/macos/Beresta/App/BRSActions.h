@@ -47,7 +47,14 @@
 - (IBAction)formatStrikethrough:(id)sender;
 - (IBAction)addLink:(id)sender;
 - (IBAction)insertDivider:(id)sender;
-- (IBAction)insertNoteTable:(id)sender; // not insertTable:, which NSTextView has (rich text tables)
+- (IBAction)insertNoteTable:(id)sender;		// not insertTable:, which NSTextView has (rich text tables)
+- (IBAction)tableAddRowAbove:(id)sender;	// ⌥⌘↑ in a table
+- (IBAction)tableAddRowBelow:(id)sender;	// ⌥⌘↓
+- (IBAction)tableAddColumnLeft:(id)sender;	// ⌥⌘←
+- (IBAction)tableAddColumnRight:(id)sender; // ⌥⌘→
+- (IBAction)tableDeleteRow:(id)sender;
+- (IBAction)tableDeleteColumn:(id)sender;
+- (IBAction)tableAlign:(id)sender;
 - (IBAction)moveItemUp:(id)sender;
 - (IBAction)moveItemDown:(id)sender;
 - (IBAction)formatChecklist:(id)sender;

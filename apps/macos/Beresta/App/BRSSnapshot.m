@@ -177,6 +177,15 @@ static void dumpTree(NSView *v, NSUInteger depth, NSMutableString *out) {
 		NSMutableString *out = [NSMutableString string];
 		dumpTree(self.window.contentView.superview, 0, out);
 		[out writeToFile:[_dir stringByAppendingPathComponent:@"tree.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	} else if ([verb isEqualToString:@"text"]) {
+		// the first responder's text with its selection, to check what a picture shows
+		NSResponder *r = self.window.firstResponder;
+		NSString *out  = @"(no text view)\n";
+		if ([r isKindOfClass:NSTextView.class]) {
+			NSTextView *tv = (NSTextView *)r;
+			out			   = [NSString stringWithFormat:@"%@\n%@", NSStringFromRange(tv.selectedRange), tv.string];
+		}
+		[out writeToFile:[_dir stringByAppendingPathComponent:@"text.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 	} else if ([verb isEqualToString:@"crop"] && words.count == 4)
 		_crop = NSMakeRect([words[0] doubleValue], [words[1] doubleValue], [words[2] doubleValue], [words[3] doubleValue]);
 	else if ([verb isEqualToString:@"wait"])

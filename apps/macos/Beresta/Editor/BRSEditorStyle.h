@@ -17,6 +17,7 @@ extern NSAttributedStringKey const BRSTaskAttribute;	  // NSNumber: the checkbox
 extern NSAttributedStringKey const BRSCodeBlockAttribute; // @YES: a fenced or indented code block
 extern NSAttributedStringKey const BRSQuoteAttribute;	  // @YES: a block quote
 extern NSAttributedStringKey const BRSRuleAttribute;	  // @YES: a thematic break
+extern NSAttributedStringKey const BRSTableAttribute;	  // @YES: a pipe table (its keys are the core's table commands)
 extern NSAttributedStringKey const BRSURLAttribute;		  // NSURL: Command-click opens it
 
 // the text size changed (Format > Font): every editor restyles itself

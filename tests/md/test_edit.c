@@ -1001,24 +1001,6 @@ TEST(test_table_outside) {
 	TBL(NEXT_CELL, "| a |\n|-|\n|-¦|", "| a   |\n| --- |\n| -   |\n| ¦    |");
 }
 
-// a line of nothing but pipes and white space (after its containers)
-static bool empty_row(const char *s, size_t len) {
-	for (size_t i = 0; i < len;) {
-		size_t j  = i;
-		bool pipe = false, other = false;
-		while (j < len && (s[j] == ' ' || s[j] == '>' || s[j] == '-'))
-			j++;
-		for (; j < len && s[j] != '\n' && s[j] != '\r'; j++) {
-			pipe |= s[j] == '|';
-			other |= s[j] != '|' && s[j] != ' ';
-		}
-		if (pipe && !other)
-			return true;
-		i = j + 1;
-	}
-	return false;
-}
-
 // tables of random cells: the commands give valid text and selections, a table stays a table,
 // aligning what a command aligned changes nothing
 TEST(test_fuzz_table) {
@@ -1089,9 +1071,8 @@ TEST(test_fuzz_table) {
 		if (rc != BRS_OK || ed.del || ins.len)
 			goto fail;
 		// md's parser sees the caret in a table too (tree-sitter-markdown takes none that ends the
-		// text at the delimiter row without a line break, and it starts another table at a row of
-		// empty cells after a body row)
-		if (l1 && once[l1 - 1] == '\n' && !empty_row(once, l1)) {
+		// text at the delimiter row without a line break)
+		if (l1 && once[l1 - 1] == '\n') {
 			size_t n;
 			bool in = false;
 			CHECK_OK(brs_md_parse(m, once, l1));

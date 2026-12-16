@@ -12,6 +12,8 @@
  *   key <name>             return, tab, backtab, escape, delete, up, down, left, right
  *   paste <type> <file>    a file's bytes pasted as the type, from a pasteboard of its own
  *   crop <x> <y> <w> <h>  the next picture of the front window only that part (points, top left)
+ *   tree                   <dir>/tree.txt: the window's views and layers
+ *   text                   <dir>/text.txt: the first responder's selection and text
  *   wait <seconds>
  * `-BRSSnapshotQuit YES` quits after the first picture.
  * ========================================================= */

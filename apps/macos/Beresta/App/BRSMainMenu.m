@@ -4,6 +4,8 @@
 #define T(s) NSLocalizedStringFromTable(s, @"Menu", nil)
 
 
+static NSString *arrow(unichar key) { return [NSString stringWithFormat:@"%C", key]; }
+
 static NSMenuItem *item(NSMenu *menu, NSString *title, SEL action, NSString *key, NSEventModifierFlags mods) {
 	NSMenuItem *it				 = [menu addItemWithTitle:title action:action keyEquivalent:key];
 	it.keyEquivalentModifierMask = mods;
@@ -108,12 +110,24 @@ NSMenu *BRSMakeMainMenu(void) {
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Add Link"), @selector(addLink:), @"k", cmd);
 	item(m, T(@"Insert Divider"), @selector(insertDivider:), @"l", cmd);
-	item(m, T(@"Insert Table"), @selector(insertNoteTable:), @"t", cmd | opt);
+	NSMenu *table							   = [[NSMenu alloc] initWithTitle:T(@"Table")];
+	item(m, T(@"Table"), NULL, @"", 0).submenu = table;
+	item(table, T(@"Insert Table"), @selector(insertNoteTable:), @"t", cmd | opt);
+	[table addItem:NSMenuItem.separatorItem];
+	item(table, T(@"Add Row Above"), @selector(tableAddRowAbove:), arrow(NSUpArrowFunctionKey), cmd | opt);
+	item(table, T(@"Add Row Below"), @selector(tableAddRowBelow:), arrow(NSDownArrowFunctionKey), cmd | opt);
+	item(table, T(@"Add Column Before"), @selector(tableAddColumnLeft:), arrow(NSLeftArrowFunctionKey), cmd | opt);
+	item(table, T(@"Add Column After"), @selector(tableAddColumnRight:), arrow(NSRightArrowFunctionKey), cmd | opt);
+	[table addItem:NSMenuItem.separatorItem];
+	item(table, T(@"Delete Row"), @selector(tableDeleteRow:), @"", 0);
+	item(table, T(@"Delete Column"), @selector(tableDeleteColumn:), @"", 0);
+	[table addItem:NSMenuItem.separatorItem];
+	item(table, T(@"Align Columns"), @selector(tableAlign:), @"", 0);
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Increase Indent"), @selector(indentLines:), @"]", cmd);
 	item(m, T(@"Decrease Indent"), @selector(outdentLines:), @"[", cmd);
-	item(m, T(@"Move Item Up"), @selector(moveItemUp:), [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey], cmd | ctrl);
-	item(m, T(@"Move Item Down"), @selector(moveItemDown:), [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], cmd | ctrl);
+	item(m, T(@"Move Item Up"), @selector(moveItemUp:), arrow(NSUpArrowFunctionKey), cmd | ctrl);
+	item(m, T(@"Move Item Down"), @selector(moveItemDown:), arrow(NSDownArrowFunctionKey), cmd | ctrl);
 	[m addItem:NSMenuItem.separatorItem];
 	NSMenu *font							  = [[NSMenu alloc] initWithTitle:T(@"Font")];
 	item(m, T(@"Font"), NULL, @"", 0).submenu = font;

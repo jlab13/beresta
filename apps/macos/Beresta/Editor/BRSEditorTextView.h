@@ -23,6 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
 // paste what a pasteboard has (attachments, rich text as Markdown, text; only text when plain);
 // NO if nothing was pasted
 - (BOOL)textView:(BRSEditorTextView *)textView paste:(NSPasteboard *)pasteboard plain:(BOOL)plain;
+// Select All: YES if the host selected something smaller (a table cell, the table)
+- (BOOL)textViewSelectAll:(BRSEditorTextView *)textView;
 // a drop: YES if the host takes the dragged things (files, images)
 - (BOOL)textView:(BRSEditorTextView *)textView canTakeDrop:(id<NSDraggingInfo>)info;
 - (BOOL)textView:(BRSEditorTextView *)textView takeDrop:(id<NSDraggingInfo>)info atIndex:(NSUInteger)index;

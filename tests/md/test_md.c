@@ -471,6 +471,15 @@ TEST(test_tables) {
 	HAS_L(BRS_MD_TABLE_CELL, "`b", 1);
 	CHECK(has(BRS_MD_TABLE_CELL, "`", 1, 2) || (dump(), 0));
 	CHECK_EQ_STR(plain(), "Хто Що #ui a `b ` c e x y after");
+	// rows of empty cells are rows: a delimiter cell needs a '-' (third_party patch), else the
+	// row above one would start a new table
+	CHECK_OK(parse("| a | b |\n| --- | --- |\n|   | c |\n|   |   |\n"));
+	HAS(BRS_MD_TABLE, "| a | b |\n| --- | --- |\n|   | c |\n|   |   |");
+	CHECK_EQ_INT(count(BRS_MD_TABLE), 1);
+	CHECK_EQ_INT(count(BRS_MD_TABLE_HEADER), 1);
+	HAS_L(BRS_MD_TABLE_CELL, "c", 1);
+	CHECK_OK(parse("a|b\n|  |  |\n"));
+	CHECK_EQ_INT(count(BRS_MD_TABLE), 0);
 	// a cell may start with a tag
 	CHECK_OK(parse("a|b\n-|-\n#t|#u\n"));
 	CHECK_EQ_STR(tags(), "t,u");

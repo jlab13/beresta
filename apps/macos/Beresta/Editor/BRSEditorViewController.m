@@ -771,7 +771,19 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 - (BOOL)textView:(NSTextView *)tv doCommandBySelector:(SEL)sel {
 	// Shift-Return: a line break inside the list item or quote, as in Notes
 	const BOOL shift = (NSApp.currentEvent.type == NSEventTypeKeyDown) && (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift);
-	if (sel == @selector(insertLineBreak:) || (sel == @selector(insertNewline:) && shift))
+	// in a table first (Return, Tab: the next cell or row, as in Notes), else the list commands
+	const BOOL up = sel == @selector(insertLineBreak:) || (sel == @selector(insertNewline:) && shift);
+	if (sel == @selector(insertNewline:) && [self tableKey:up ? BRS_TABLE_ROW_UP : BRS_TABLE_ROW_DOWN])
+		return YES;
+	if (sel == @selector(insertLineBreak:) && [self tableKey:BRS_TABLE_ROW_UP])
+		return YES;
+	if (sel == @selector(insertNewlineIgnoringFieldEditor:) && [self tableKey:BRS_TABLE_LINE_BREAK])
+		return YES;
+	if (sel == @selector(insertTab:) && [self tableKey:BRS_TABLE_NEXT_CELL])
+		return YES;
+	if (sel == @selector(insertBacktab:) && [self tableKey:BRS_TABLE_PREV_CELL])
+		return YES;
+	if (up)
 		return [self returnKey:YES];
 	if (sel == @selector(insertNewline:))
 		return [self returnKey:NO];
@@ -816,6 +828,38 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 // Tab and Shift-Tab: list items move in and out; BRS_DONE (no list): the view's own tab
+// the caret is in a pipe table (the style marks it; the core decides the rest)
+- (BOOL)caretInTable {
+	const NSRange sel	 = _textView.selectedRange;
+	const NSUInteger len = _storage.length;
+	if (!_ed || !len)
+		return NO;
+	NSUInteger i = MIN(sel.location, len - 1);
+	if ([_storage attribute:BRSTableAttribute atIndex:i effectiveRange:NULL])
+		return YES;
+	// at the end of a table line: the character before
+	return i > 0 && [_storage attribute:BRSTableAttribute atIndex:i - 1 effectiveRange:NULL] != nil;
+}
+
+// a key in a table: NO (nothing done) outside one, for the key's usual meaning
+- (BOOL)tableKey:(enum brs_table_op_t)op {
+	if (![self commandsAllowed] || ![self caretInTable])
+		return NO;
+	const NSRange sel = _textView.selectedRange;
+	size_t s = sel.location, e = NSMaxRange(sel);
+	_inCommand	 = YES;
+	const int rc = brs_editor_table(_ed, s, e, op, &s, &e);
+	_inCommand	 = NO;
+	if (rc == BRS_DONE)
+		return NO;
+	[self commandDone:rc start:s end:e];
+	return YES;
+}
+
+- (BOOL)textViewSelectAll:(BRSEditorTextView *)tv {
+	return _ed && [self caretInTable] && [self tableKey:BRS_TABLE_SELECT];
+}
+
 - (BOOL)tabKey:(BOOL)inward {
 	if (![self commandsAllowed])
 		return NO;
@@ -1146,6 +1190,39 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	}];
 }
 
+- (void)tableCommand:(enum brs_table_op_t)op {
+	if (![self tableKey:op])
+		NSBeep();
+}
+
+- (IBAction)tableAddRowAbove:(id)sender {
+	[self tableCommand:BRS_TABLE_ADD_ROW_ABOVE];
+}
+
+- (IBAction)tableAddRowBelow:(id)sender {
+	[self tableCommand:BRS_TABLE_ADD_ROW_BELOW];
+}
+
+- (IBAction)tableAddColumnLeft:(id)sender {
+	[self tableCommand:BRS_TABLE_ADD_COLUMN_LEFT];
+}
+
+- (IBAction)tableAddColumnRight:(id)sender {
+	[self tableCommand:BRS_TABLE_ADD_COLUMN_RIGHT];
+}
+
+- (IBAction)tableDeleteRow:(id)sender {
+	[self tableCommand:BRS_TABLE_DELETE_ROW];
+}
+
+- (IBAction)tableDeleteColumn:(id)sender {
+	[self tableCommand:BRS_TABLE_DELETE_COLUMN];
+}
+
+- (IBAction)tableAlign:(id)sender {
+	[self tableCommand:BRS_TABLE_ALIGN];
+}
+
 - (IBAction)moveItemUp:(id)sender {
 	[self runCommand:^int(brs_editor_t *ed, size_t *s, size_t *e) {
 	  return brs_editor_move_item(ed, *s, *e, false, s, e);
@@ -1297,13 +1374,18 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return _ed != NULL;
 	if (a == @selector(makeTextBigger:) || a == @selector(makeTextSmaller:) || a == @selector(makeTextStandardSize:))
 		return YES;
+	// the table items only in a table: their keys (⌥⌘ arrows) stay the text view's elsewhere
+	if (a == @selector(tableAddRowAbove:) || a == @selector(tableAddRowBelow:) || a == @selector(tableAddColumnLeft:) ||
+			a == @selector(tableAddColumnRight:) || a == @selector(tableDeleteRow:) || a == @selector(tableDeleteColumn:) ||
+			a == @selector(tableAlign:))
+		return [self commandsAllowed] && [self caretInTable];
 	if (a == @selector(formatTitle:) || a == @selector(formatHeading:) || a == @selector(formatSubheading:) ||
 			a == @selector(formatBody:) || a == @selector(formatMonostyle:) || a == @selector(addLink:) || a == @selector(insertDivider:) ||
-			a == @selector(insertNoteTable:) || a == @selector(moveItemUp:) || a == @selector(moveItemDown:) || a == @selector(formatBold:) ||
-			a == @selector(formatItalic:) || a == @selector(formatStrikethrough:) || a == @selector(formatChecklist:) ||
-			a == @selector(formatBulletList:) || a == @selector(formatNumberedList:) || a == @selector(formatQuote:) ||
-			a == @selector(indentLines:) || a == @selector(outdentLines:) || a == @selector(toggleTaskAtCaret:) ||
-			a == @selector(attachFile:))
+			a == @selector(insertNoteTable:) || a == @selector(moveItemUp:) || a == @selector(moveItemDown:) ||
+			a == @selector(formatBold:) || a == @selector(formatItalic:) || a == @selector(formatStrikethrough:) ||
+			a == @selector(formatChecklist:) || a == @selector(formatBulletList:) || a == @selector(formatNumberedList:) ||
+			a == @selector(formatQuote:) || a == @selector(indentLines:) || a == @selector(outdentLines:) ||
+			a == @selector(toggleTaskAtCaret:) || a == @selector(attachFile:))
 		return [self commandsAllowed] && !(a == @selector(attachFile:) && _presenter.inserting);
 	return YES;
 }

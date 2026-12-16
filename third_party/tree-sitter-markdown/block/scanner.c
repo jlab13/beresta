@@ -1336,9 +1336,9 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
             advance(s, lexer);
         }
         if (lexer->lookahead == '|') {
-            delimiter_cell_count++;
-            advance(s, lexer);
-            continue;
+            // beresta: a delimiter cell needs a '-' (GFM); "| |" is a row of
+            // empty cells, not the delimiter row of a new table
+            return false;
         }
         if (lexer->lookahead == ':') {
             advance(s, lexer);
@@ -1365,7 +1365,7 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
         }
         if (lexer->lookahead == '|') {
             if (!had_one_minus) {
-                delimiter_cell_count++;
+                return false; // beresta: see above
             }
             advance(s, lexer);
             continue;

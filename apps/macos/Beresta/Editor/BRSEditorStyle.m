@@ -4,6 +4,7 @@ NSAttributedStringKey const BRSTaskAttribute				 = @"BRSTask";
 NSAttributedStringKey const BRSCodeBlockAttribute			 = @"BRSCodeBlock";
 NSAttributedStringKey const BRSQuoteAttribute				 = @"BRSQuote";
 NSAttributedStringKey const BRSRuleAttribute				 = @"BRSRule";
+NSAttributedStringKey const BRSTableAttribute				 = @"BRSTable";
 NSAttributedStringKey const BRSURLAttribute					 = @"BRSURL";
 NSNotificationName const BRSEditorStyleDidChangeNotification = @"BRSEditorStyleDidChange";
 
@@ -114,6 +115,32 @@ static NSURL *linkURL(NSString *s) {
 /* ==== spans to attributes ==== */
 
 // changes the font of every run in r
+// a table is aligned in character cells (the core counts wide characters as two): a glyph of
+// another font (emoji, CJK) gets the kerning that makes it a whole number of the font's cells
+static void snapToCells(NSMutableAttributedString *s, NSRange table) {
+	NSString *str				   = s.string;
+	NSMutableDictionary *cellWidth = [NSMutableDictionary dictionary];
+	for (NSUInteger i = table.location; i < NSMaxRange(table);) {
+		const NSRange c = [str rangeOfComposedCharacterSequenceAtIndex:i];
+		i				= NSMaxRange(c);
+		if (c.length == 1 && [str characterAtIndex:c.location] < 0x80)
+			continue;
+		NSFont *f = [s attribute:NSFontAttributeName atIndex:c.location effectiveRange:NULL];
+		if (!f)
+			continue;
+		NSNumber *cell = cellWidth[f];
+		if (!cell)
+			cellWidth[f] = cell = @([@"0" sizeWithAttributes:@{NSFontAttributeName : f}].width);
+		const CGFloat w		= cell.doubleValue;
+		const CGFloat glyph = [[str substringWithRange:c] sizeWithAttributes:@{NSFontAttributeName : f}].width;
+		if (w <= 0 || glyph <= 0)
+			continue;
+		const CGFloat want = MAX(1.0, round(glyph / w)) * w;
+		if (fabs(want - glyph) > 0.25)
+			[s addAttribute:NSKernAttributeName value:@(want - glyph) range:c];
+	}
+}
+
 static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFont *)) {
 	[s enumerateAttribute:NSFontAttributeName
 				  inRange:r
@@ -204,6 +231,7 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 			mapFont(s, r, ^(NSFont *f) {
 			  return monospaced(f, round(size * 0.9));
 			});
+			[s addAttribute:BRSTableAttribute value:@YES range:r];
 			break;
 		case BRS_STYLE_TABLE_HEADER:
 			mapFont(s, r, ^(NSFont *f) {
@@ -227,6 +255,13 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 				 if (v)
 					 [s addAttribute:NSForegroundColorAttributeName value:NSColor.clearColor range:r];
 			   }];
+	[s enumerateAttribute:BRSTableAttribute
+				  inRange:NSMakeRange(0, len)
+				  options:0
+			   usingBlock:^(id v, NSRange r, BOOL *stop) {
+				 if (v)
+					 snapToCells(s, r);
+			   }];
 	return s;
 }
 
@@ -239,7 +274,7 @@ static NSSet<NSAttributedStringKey> *ownedKeys(void) {
 	dispatch_once(&once, ^{
 	  keys = [NSSet setWithObjects:NSFontAttributeName, NSForegroundColorAttributeName, NSBackgroundColorAttributeName,
 			  NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, BRSTaskAttribute, BRSCodeBlockAttribute, BRSQuoteAttribute,
-			  BRSRuleAttribute, BRSURLAttribute, nil];
+			  BRSRuleAttribute, BRSURLAttribute, BRSTableAttribute, NSKernAttributeName, nil];
 	});
 	return keys;
 }

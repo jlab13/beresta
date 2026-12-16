@@ -46,6 +46,14 @@
 "Add Link" = "Додати посилання";
 "Insert Divider" = "Вставити роздільну лінію";
 "Insert Table" = "Вставити таблицю";
+"Table" = "Таблиця";
+"Add Row Above" = "Додати рядок вище";
+"Add Row Below" = "Додати рядок нижче";
+"Add Column Before" = "Додати стовпчик ліворуч";
+"Add Column After" = "Додати стовпчик праворуч";
+"Delete Row" = "Видалити рядок";
+"Delete Column" = "Видалити стовпчик";
+"Align Columns" = "Вирівняти стовпчики";
 "Move Item Up" = "Перемістити елемент угору";
 "Move Item Down" = "Перемістити елемент униз";
 "Bold" = "Жирний";

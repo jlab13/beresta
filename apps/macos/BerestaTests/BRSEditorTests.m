@@ -496,6 +496,54 @@ static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddee
 	[self assertInStep:two note:other];
 }
 
+// a table as in Notes: Tab and Return move through the cells and add rows, ⌘A takes the cell,
+// then the table, then everything; outside a table the keys keep their meaning
+- (void)testTableKeys {
+	NSString *note				= [self noteWithText:@"x"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	id<BRSActions> act			= (id<BRSActions>)vc;
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(1, 0)];
+	[act insertNoteTable:nil];
+	[self spin];
+	[self type:@"a" in:vc];
+	[tv doCommandBySelector:@selector(insertTab:)];
+	[self type:@"bb" in:vc];
+	[tv doCommandBySelector:@selector(insertNewline:)]; // the cell below
+	[self type:@"c" in:vc];
+	[self spin];
+	NSArray<NSString *> *lines = [tv.string componentsSeparatedByString:@"\n"];
+	XCTAssertEqualObjects(lines[2], @"| a   | bb  |", @"%@", tv.string);
+	XCTAssertTrue([lines[4] hasPrefix:@"|     | c"], @"%@", tv.string);
+	[self assertInStep:vc note:note];
+
+	// ⌘A: the cell, the table, all of it
+	[tv selectAll:nil];
+	XCTAssertEqualObjects([tv.string substringWithRange:tv.selectedRange], @"c");
+	[tv selectAll:nil];
+	XCTAssertTrue([[tv.string substringWithRange:tv.selectedRange] hasPrefix:@"| a"]);
+	[tv selectAll:nil];
+	XCTAssertEqual(tv.selectedRange.length, tv.string.length);
+
+	// the menu: a column, and its validation outside the table
+	[tv setSelectedRange:NSMakeRange([tv.string rangeOfString:@"bb"].location, 0)];
+	NSMenuItem *add = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(tableAddColumnRight:) keyEquivalent:@""];
+	XCTAssertTrue([(id)vc validateMenuItem:add]);
+	[act tableAddColumnRight:nil];
+	XCTAssertTrue([tv.string containsString:@"| a   | bb  |     |"], @"%@", tv.string);
+	[tv setSelectedRange:NSMakeRange(0, 0)];
+	XCTAssertFalse([(id)vc validateMenuItem:add]);
+	[self assertInStep:vc note:note];
+
+	// the table gone, its keys are the text's again
+	[tv setSelectedRange:NSMakeRange(0, tv.string.length)];
+	[self type:@"plain" in:vc];
+	[self spin];
+	XCTAssertFalse([(id)vc validateMenuItem:add]);
+	[tv doCommandBySelector:@selector(insertTab:)];
+	XCTAssertEqualObjects(tv.string, @"plain\t");
+}
+
 - (void)testDroppedLinkKeepsTheCaretAfterIt {
 	NSString *note			   = [self noteWithText:@"ab"];
 	BRSEditorViewController *a = [self editorOn:note];

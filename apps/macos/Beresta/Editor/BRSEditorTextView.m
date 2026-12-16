@@ -128,6 +128,12 @@ static BOOL canPaste(NSPasteboard *pb) {
 
 /* ==== keys and menus ==== */
 
+// ⌘A in a table: the cell, then the table, then everything, as in Notes
+- (void)selectAll:(id)sender {
+	if (![self.host textViewSelectAll:self])
+		[super selectAll:sender];
+}
+
 // ⌘Return leaves the note for the list, as in Notes (no menu item has it: one key per item)
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
 	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagNumericPad;
