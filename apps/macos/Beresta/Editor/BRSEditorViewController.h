@@ -3,6 +3,12 @@
 
 /* =========================================================
  * the editor of one note: an NSTextView (TextKit 1) kept in step with brs_editor_t
+ *
+ * The one rule of docs/api.md §8: the view changes its text itself and then tells the core
+ * (brs_editor_replace); everything it did not type (sync, undo, commands, checkboxes,
+ * attachments, another window of the note) comes through the remote-edit callback, already made
+ * in the core, and is applied to the view without being sent back. Styles and attachment links
+ * are asked for after each batch of changes.
  * ========================================================= */
 
 #import <AppKit/AppKit.h>
@@ -11,12 +17,24 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class BRSEditorViewController;
+
+@protocol BRSEditorViewControllerDelegate <NSObject>
+@optional
+// the note shown was purged (here or on another device): the editor is empty now
+- (void)editorViewControllerNoteDidGoAway:(BRSEditorViewController *)editor;
+@end
+
 @interface BRSEditorViewController : NSViewController
 - (instancetype)initWithLibrary:(BRSLibrary *)library;
 // the note shown; nil: none (an empty view). Setting it closes the previous editor
 @property(copy, nullable) NSString *noteID;
 // make the text view the first responder, the caret at the end of an empty note
 - (void)focusText;
+
+@property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
+// the text view (its window's first responder when the editor has the focus; tests)
+@property(readonly) NSTextView *textView;
 @end
 
 NS_ASSUME_NONNULL_END
