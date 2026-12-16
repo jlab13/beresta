@@ -257,6 +257,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	[_table addTableColumn:column];
 	_table.headerView			   = nil;
 	_table.style				   = NSTableViewStyleInset;
+	_table.gridStyleMask		   = NSTableViewSolidHorizontalGridLineMask; // separators, as in Notes
 	_table.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
 	_table.allowsTypeSelect		   = NO; // it would read every page
 	_table.dataSource			   = self;
