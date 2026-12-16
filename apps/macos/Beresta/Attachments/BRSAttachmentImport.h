@@ -37,6 +37,9 @@ BRSImageInfo *_Nullable BRSImageInfoForFile(NSString *path);
 // the icon of a file kind, from its name or else its MIME type
 NSImage *BRSIconForFile(NSString *name, NSString *mime);
 
+// where pasted image data is written (one folder per paste, removed once attached)
+NSString *BRSPastedFilesDirectory(void);
+
 // YES if the pasteboard has files, an image or a copied attachment link
 BOOL BRSPasteboardHasAttachments(NSPasteboard *pasteboard);
 // the files of the pasteboard; image data is written to temporary files (temporary = YES).

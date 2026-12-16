@@ -72,7 +72,9 @@ static const NSUInteger kFullImagePixels = 2048;	 // a cached image drawn sharpe
 
 	// files being attached, one per turn
 	NSMutableArray<BRSAttachmentFile *> *_queue;
-	brs_editor_t *_queueEditor;
+	NSUInteger _generation;		 // bumped whenever the editor is set: a pointer may be reused by the next note
+	NSUInteger _queueGeneration; // of the note the queue is for
+	BOOL _waitingForComposition;
 	brs_cursor_t _queueCursor; // where the next one goes: follows edits made between the turns
 	BOOL _queueInserted;
 	NSMutableArray<NSString *> *_failedNames;
@@ -102,6 +104,7 @@ static const NSUInteger kFullImagePixels = 2048;	 // a cached image drawn sharpe
 				  object:textView.textStorage];
 		[nc addObserver:self selector:@selector(selectionDidChange:) name:NSTextViewDidChangeSelectionNotification object:textView];
 		[nc addObserver:self selector:@selector(libraryDidChange:) name:BRSLibraryDidChangeNotification object:library];
+		[nc addObserver:self selector:@selector(compositionDidEnd:) name:BRSLibraryCompositionDidEndNotification object:library];
 	}
 	return self;
 }
@@ -111,6 +114,7 @@ static const NSUInteger kFullImagePixels = 2048;	 // a cached image drawn sharpe
 	[NSObject cancelPreviousPerformRequestsWithTarget:self];
 	if (_textView.layoutManager.delegate == self)
 		_textView.layoutManager.delegate = nil;
+	[self releasePreviewPanel];
 	for (BRSAttachmentRef *r in _refs)
 		[r->view removeFromSuperview];
 	[self removeTemporaryFiles];
@@ -120,6 +124,8 @@ static const NSUInteger kFullImagePixels = 2048;	 // a cached image drawn sharpe
 	if (editor == _editor)
 		return;
 	_editor = editor;
+	_generation++;
+	[self releasePreviewPanel];
 	// another note: its links come with the next update
 	for (BRSAttachmentRef *r in _refs) {
 		[r->view removeFromSuperview];
@@ -775,17 +781,49 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), decrypt);
 }
 
+// where the named copies go: decrypted files, so they never outlive the app for long
++ (NSString *)copiesDirectory {
+	return [NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Open"];
+}
+
++ (void)removeTemporaryCopies {
+	NSFileManager *fm = NSFileManager.defaultManager;
+	[fm removeItemAtPath:self.copiesDirectory error:NULL];
+	[fm removeItemAtPath:BRSPastedFilesDirectory() error:NULL];
+}
+
+// copies made more than a day ago, unless the pasteboard still offers one: an app has long read
+// what it opened by then
+- (void)removeOldCopies {
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSString *root	  = BRSAttachmentPresenter.copiesDirectory;
+	NSURL *offered	  = [NSURL URLWithString:[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeFileURL] ?: @""];
+	NSDate *limit	  = [NSDate dateWithTimeIntervalSinceNow:-24 * 3600];
+	for (NSString *name in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+		NSString *dir = [root stringByAppendingPathComponent:name];
+		NSDate *made  = [fm attributesOfItemAtPath:dir error:NULL].fileModificationDate;
+		if (!made || [made compare:limit] != NSOrderedAscending)
+			continue;
+		if (offered.isFileURL && [offered.path.stringByStandardizingPath hasPrefix:dir.stringByStandardizingPath])
+			continue;
+		[fm removeItemAtPath:dir error:NULL];
+	}
+}
+
 // a copy named as the attachment (the cache names files by id), for other apps
 - (NSURL *)namedCopyOf:(NSString *)path attachment:(BRSAttachment *)a error:(NSError **)error {
+	[self removeOldCopies];
 	NSString *name = [[a.name stringByReplacingOccurrencesOfString:@"/" withString:@"-"] stringByReplacingOccurrencesOfString:@":"
 																												   withString:@"-"];
 	if (!name.length || [name hasPrefix:@"."])
 		name = [a.attachmentID stringByAppendingPathExtension:path.pathExtension];
-	NSString *dir = [[NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Open"] stringByAppendingPathComponent:a.attachmentID];
+	NSString *dir	  = [BRSAttachmentPresenter.copiesDirectory stringByAppendingPathComponent:a.attachmentID];
 	NSString *dest	  = [dir stringByAppendingPathComponent:name];
 	NSFileManager *fm = NSFileManager.defaultManager;
-	if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:error])
+	if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions : @0700} error:error])
 		return nil;
+	// the folder's date says when the last copy was made (removeOldCopies)
+	[fm setAttributes:@{NSFileModificationDate : [NSDate date]} ofItemAtPath:dir error:NULL];
 	// a fresh copy each time (a clone on APFS): an app may have changed the last one
 	[fm removeItemAtPath:dest error:NULL];
 	if (![fm copyItemAtPath:path toPath:dest error:error])
@@ -948,6 +986,22 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 	panel.delegate	 = nil;
 }
 
+// the panel's data source and delegate are not retained: it must not keep pointing here once the
+// note is gone
+- (void)releasePreviewPanel {
+	_preview = nil;
+	if (![QLPreviewPanel sharedPreviewPanelExists])
+		return;
+	QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+	if (_panel != panel && panel.dataSource != (id)self && panel.delegate != (id)self)
+		return;
+	_panel			 = nil;
+	panel.dataSource = nil;
+	panel.delegate	 = nil;
+	if (panel.isVisible)
+		[panel orderOut:nil];
+}
+
 - (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
 	return _preview ? 1 : 0;
 }
@@ -970,8 +1024,13 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 
 /* ==== inserting ==== */
 
+// a note shown and open to edits (not in the trash)
+- (BOOL)canEdit {
+	return _editor && _textView.isEditable;
+}
+
 - (BOOL)canInsertFromPasteboard:(NSPasteboard *)pasteboard {
-	return _editor && BRSPasteboardHasAttachments(pasteboard);
+	return self.canEdit && BRSPasteboardHasAttachments(pasteboard);
 }
 
 - (BOOL)isInserting {
@@ -979,7 +1038,7 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 }
 
 - (BOOL)insertFromPasteboard:(NSPasteboard *)pasteboard atPosition:(NSUInteger)position {
-	if (!_editor)
+	if (!self.canEdit)
 		return NO;
 	NSString *link = [pasteboard stringForType:BRSAttachmentLinkPasteboardType];
 	if (link.length) {
@@ -1005,7 +1064,7 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 }
 
 - (void)chooseFilesAndInsertAtPosition:(NSUInteger)position {
-	if (!_editor)
+	if (!self.canEdit)
 		return;
 	NSOpenPanel *panel			  = [NSOpenPanel openPanel];
 	panel.allowsMultipleSelection = YES;
@@ -1014,24 +1073,12 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 	panel.prompt				  = NSLocalizedStringFromTable(@"Attach", @"Attachments", nil);
 	panel.message				  = NSLocalizedStringFromTable(@"Choose files to attach to the note.", @"Attachments", nil);
 	// the text may change while the panel is open (sync): the position follows it
-	brs_editor_t *editor = _editor;
 	brs_cursor_t cursor;
-	BOOL anchored				  = brs_editor_cursor_save(editor, MIN(position, brs_editor_length(editor)), &cursor) >= 0;
+	BOOL anchored				  = brs_editor_cursor_save(_editor, MIN(position, brs_editor_length(_editor)), &cursor) >= 0;
+	NSUInteger generation		  = _generation;
 	void (^done)(NSModalResponse) = ^(NSModalResponse response) {
-	  if (response != NSModalResponseOK || self->_editor != editor)
-		  return;
-	  size_t pos = position;
-	  if (anchored)
-		  brs_editor_cursor_pos(editor, &cursor, &pos);
-	  NSMutableArray<BRSAttachmentFile *> *files = [NSMutableArray array];
-	  for (NSURL *url in panel.URLs) {
-		  BRSAttachmentFile *f = [BRSAttachmentFile new];
-		  f.path			   = url.path;
-		  f.name			   = url.lastPathComponent;
-		  f.mime			   = BRSMimeTypeForFileName(f.name);
-		  [files addObject:f];
-	  }
-	  [self enqueue:files atPosition:pos];
+	  if (response == NSModalResponseOK)
+		  [self insertFiles:panel.URLs generation:generation cursor:anchored ? &cursor : NULL position:position];
 	};
 	if (self.window)
 		[panel beginSheetModalForWindow:self.window completionHandler:done];
@@ -1039,8 +1086,31 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 		done([panel runModal]);
 }
 
+// chosen files, if the note they were chosen for is still shown and editable (another note may
+// have the same editor pointer by now: the generation tells)
+- (BOOL)insertFiles:(NSArray<NSURL *> *)urls
+		 generation:(NSUInteger)generation
+			 cursor:(const brs_cursor_t *)cursor
+		   position:(NSUInteger)position {
+	if (generation != _generation || !self.canEdit)
+		return NO;
+	size_t pos = position;
+	if (cursor)
+		brs_editor_cursor_pos(_editor, cursor, &pos);
+	NSMutableArray<BRSAttachmentFile *> *files = [NSMutableArray array];
+	for (NSURL *url in urls) {
+		BRSAttachmentFile *f = [BRSAttachmentFile new];
+		f.path				 = url.path;
+		f.name				 = url.lastPathComponent;
+		f.mime				 = BRSMimeTypeForFileName(f.name);
+		[files addObject:f];
+	}
+	[self enqueue:files atPosition:pos];
+	return files.count > 0;
+}
+
 - (void)enqueue:(NSArray<BRSAttachmentFile *> *)files atPosition:(NSUInteger)position {
-	if (!files.count || !_editor)
+	if (!files.count || !self.canEdit)
 		return;
 	if (_queue.count) {
 		// still attaching others: these follow them
@@ -1048,10 +1118,10 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 		return;
 	}
 	[_queue addObjectsFromArray:files];
-	_queueEditor   = _editor;
-	_queueInserted = NO;
-	_failedNames   = [NSMutableArray array];
-	_failure	   = nil;
+	_queueGeneration = _generation;
+	_queueInserted	 = NO;
+	_failedNames	 = [NSMutableArray array];
+	_failure		 = nil;
 	if (brs_editor_cursor_save(_editor, MIN(position, brs_editor_length(_editor)), &_queueCursor) < 0) {
 		[self abandonQueue];
 		return;
@@ -1078,10 +1148,18 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 
 - (void)attachNext {
 	BRSAttachmentFile *f = _queue.firstObject;
-	if (!f)
+	if (!f || _waitingForComposition)
 		return;
-	if (!_editor || _editor != _queueEditor) {
+	// another note, or this one went read-only (the trash): the rest is not attached
+	if (_queueGeneration != _generation || !self.canEdit) {
 		[self abandonQueue];
+		return;
+	}
+	// the link would come as a remote edit in the middle of a composition (docs/api.md §8): wait
+	// for it to end
+	if (_textView.hasMarkedText) {
+		_waitingForComposition = YES;
+		[self performSelector:@selector(checkComposition) withObject:nil afterDelay:0.5];
 		return;
 	}
 	[_queue removeObjectAtIndex:0];
@@ -1116,11 +1194,27 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 	[self takeRefs];
 }
 
+- (void)compositionDidEnd:(NSNotification *)note {
+	[self checkComposition];
+}
+
+// resumes the queue once the composition is over (also polled, should the notification not come)
+- (void)checkComposition {
+	if (!_waitingForComposition)
+		return;
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkComposition) object:nil];
+	if (_textView.hasMarkedText && _queueGeneration == _generation) {
+		[self performSelector:@selector(checkComposition) withObject:nil afterDelay:0.5];
+		return;
+	}
+	_waitingForComposition = NO;
+	[self attachNext];
+}
+
 - (void)finishQueue {
 	[self hideProgress];
-	brs_editor_t *ed = _queueEditor;
-	_queueEditor	 = NULL;
-	if (_queueInserted && ed == _editor) {
+	brs_editor_t *ed = _editor;
+	if (_queueInserted && _queueGeneration == _generation && ed) {
 		size_t pos = 0;
 		if (brs_editor_cursor_pos(ed, &_queueCursor, &pos) >= 0 && pos <= _textView.textStorage.length) {
 			[_textView setSelectedRange:NSMakeRange(pos, 0)];
@@ -1151,7 +1245,8 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 - (void)abandonQueue {
 	[self removeTemporaryFiles];
 	[_queue removeAllObjects];
-	_queueEditor = NULL;
+	_waitingForComposition = NO;
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkComposition) object:nil];
 	_failedNames = nil;
 	[self hideProgress];
 }

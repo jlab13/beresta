@@ -143,9 +143,10 @@ BOOL BRSPasteboardHasAttachments(NSPasteboard *pb) {
 }
 
 // a new empty directory for pasted data, so the file keeps its plain name
+NSString *BRSPastedFilesDirectory(void) { return [NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Paste"]; }
+
 static NSString *tempDirectory(NSError **error) {
-	NSString *dir = [[NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Paste"]
-			stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+	NSString *dir = [BRSPastedFilesDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
 	return [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:error] ? dir : nil;
 }
 
