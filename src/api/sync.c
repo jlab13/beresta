@@ -38,49 +38,141 @@ static int engine(brs_lib_t *lib) {
 void api_sync_free(brs_lib_t *lib) {
 	brs_sync_free(lib->sync);
 	lib->sync = NULL;
+	free(lib->out);
+	lib->out   = NULL;
+	lib->n_out = lib->cap_out = 0;
 	brs_storage_free(lib->storage);
 	lib->storage = NULL;
 	free(lib->storage_uri);
 	lib->storage_uri = NULL;
 }
 
+/* =========================================================
+ * a restored backup
+ *
+ * A database that comes back from a backup and writes before it syncs reuses the sequence
+ * numbers of ops the storage has from its lost future: the store refuses to sync then
+ * (BRS_ERR_CONFLICT) and records the fork. Within the round the library moves the store to a
+ * new device id (brs_store_rehome: the local ops are made again under it, the lost ones come in
+ * as another device's), drops the engine, whose state was the old device's, and runs the round
+ * again with a new one. The requests of the old engine must all be back first: the new one
+ * numbers its requests from 1 again. Once per round: a second fork ends it.
+ * ========================================================= */
+
+static void round_begin(brs_lib_t *lib, unsigned flags) {
+	lib->round_flags = flags;
+	lib->rehome_due	 = false;
+	lib->rehomed	 = false;
+	lib->round_err	 = 0;
+}
+
+// the round ended with rc: is it a fork this round can leave?
+static bool forked(brs_lib_t *lib, int rc) {
+	bool diverged = false;
+	return rc == BRS_ERR_CONFLICT && !lib->rehomed && brs_store_diverged(lib->store, &diverged) >= 0 && diverged;
+}
+
+// a new device id and a new engine; begin its round unless the caller does (brs_transport_sync)
+static int rehome(brs_lib_t *lib, bool begin) {
+	lib->rehome_due = false;
+	lib->rehomed	= true;
+	uint64_t device;
+	int rc = brs_store_rehome(lib->store, &device);
+	if (rc >= 0) {
+		brs_sync_free(lib->sync);
+		lib->sync = NULL;
+		rc		  = engine(lib);
+	}
+	// the store loaded the touched notes again: each view gets the whole text, the Edit menu
+	// loses its undo
+	api_docs_settle(lib);
+	if (rc >= 0 && begin)
+		rc = brs_sync_begin(lib->sync, lib->round_flags);
+	if (rc < 0)
+		lib->round_err = rc;
+	return rc;
+}
+
+static void out_remove(brs_lib_t *lib, uint32_t id) {
+	for (size_t i = 0; i < lib->n_out; i++)
+		if (lib->out[i] == id) {
+			lib->out[i] = lib->out[--lib->n_out];
+			return;
+		}
+}
+
+
+/* =========================================================
+ * the round of the platform (Apple)
+ * ========================================================= */
+
 int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags) {
 	if (lib->worker)
 		return BRS_ERR_STATE;
 	BRS_TRY(engine(lib));
-	return brs_sync_begin(lib->sync, flags);
+	BRS_TRY(brs_sync_begin(lib->sync, flags));
+	round_begin(lib, flags);
+	return BRS_OK;
 }
 
 int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req) {
 	// the requests of a worker's round are the worker's
 	if (!lib->sync || lib->worker)
 		return BRS_ERR_STATE;
-	// waiting is no error for the platform: a positive status (Swift sees it as such)
-	const int rc = brs_sync_next(lib->sync, req);
-	return rc == BRS_ERR_BUSY ? BRS_WAIT : rc;
+	for (;;) {
+		if (lib->rehome_due) {
+			if (lib->n_out)
+				return BRS_WAIT;
+			BRS_TRY(rehome(lib, true));
+		}
+		// room for the id first: a request handed out is always tracked
+		if (lib->n_out == lib->cap_out) {
+			const size_t cap = lib->cap_out ? lib->cap_out * 2 : 8;
+			uint32_t *out	 = realloc(lib->out, cap * sizeof *out);
+			if (!out)
+				return BRS_ERR_NOMEM;
+			lib->out	 = out;
+			lib->cap_out = cap;
+		}
+		const int rc = brs_sync_next(lib->sync, req);
+		if (rc == BRS_OK)
+			lib->out[lib->n_out++] = req->id;
+		if (forked(lib, rc)) {
+			lib->rehome_due = true;
+			continue;
+		}
+		// waiting is no error for the platform: a positive status (Swift sees it as such)
+		return rc == BRS_ERR_BUSY ? BRS_WAIT : rc;
+	}
 }
 
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp) {
 	if (!lib->sync || lib->worker)
 		return BRS_ERR_STATE;
-	const int rc = brs_sync_complete(lib->sync, id, resp);
+	if (!resp)
+		return BRS_ERR_INVALID;
+	out_remove(lib, id);
+	int rc = brs_sync_complete(lib->sync, id, resp);
 	api_docs_settle(lib);
+	// the round goes on under a new device id (brs_lib_sync_next() sees to it)
+	if (forked(lib, rc))
+		rc = BRS_OK;
 	return rc;
 }
 
 int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *stats) {
-	if (!lib->sync) {
-		if (stats)
-			memset(stats, 0, sizeof *stats);
-		return BRS_OK;
-	}
 	struct brs_sync_stats_t ignored;
-	return brs_sync_result(lib->sync, stats ? stats : &ignored);
+	if (!stats)
+		stats = &ignored;
+	memset(stats, 0, sizeof *stats);
+	const int rc = lib->sync ? brs_sync_result(lib->sync, stats) : BRS_OK;
+	return lib->round_err < 0 ? lib->round_err : rc;
 }
 
 void brs_lib_sync_cancel(brs_lib_t *lib) {
 	if (lib->sync)
 		brs_sync_cancel(lib->sync);
+	lib->rehome_due = false;
 	api_worker_stop(lib);
 }
 
@@ -184,10 +276,14 @@ int brs_lib_sync(brs_lib_t *lib, const char *uri, unsigned flags, struct brs_syn
 		if (rc < 0)
 			return rc;
 	}
-	const int rc = brs_transport_sync(lib->storage->t, lib->sync, flags);
+	round_begin(lib, flags);
+	int rc = brs_transport_sync(lib->storage->t, lib->sync, flags);
+	// a fork: once more under the new device id (the transport completed what it was given)
+	if (forked(lib, rc) && (rc = rehome(lib, false)) >= 0)
+		rc = brs_transport_sync(lib->storage->t, lib->sync, flags);
 	api_docs_settle(lib);
-	brs_lib_sync_result(lib, stats);
-	return rc;
+	const int result = brs_lib_sync_result(lib, stats);
+	return rc < 0 ? rc : result;
 }
 
 
@@ -359,6 +455,23 @@ static int hand_out(brs_lib_t *lib, struct api_worker_t *w, const struct brs_req
 	return BRS_OK;
 }
 
+// the engine took an error that ends the round: its next request call finishes the round (the
+// result, the requests still out become late ones)
+static void round_failed(brs_lib_t *lib, struct api_worker_t *w) {
+	struct brs_req_t req;
+	if (brs_sync_next(lib->sync, &req) == BRS_OK)
+		brs_sync_cancel(lib->sync); // never: an engine with an error hands nothing out
+	w->over = true;
+}
+
+// responses for the engine; those of an ended round only free their requests
+static void complete_jobs(brs_lib_t *lib, struct api_worker_t *w, struct job_t *done) {
+	for (struct job_t *j = done; j; j = j->next)
+		if (brs_sync_complete(lib->sync, j->req.id, &j->resp) < 0 && !w->over)
+			round_failed(lib, w);
+	jobs_free(done);
+}
+
 int brs_lib_sync_pump(brs_lib_t *lib) {
 	struct api_worker_t *w = lib->worker;
 	if (!w)
@@ -371,31 +484,43 @@ int brs_lib_sync_pump(brs_lib_t *lib) {
 	w->done			   = NULL;
 	w->done_end		   = &w->done;
 	pthread_mutex_unlock(&w->mu);
-	for (struct job_t *j = done; j && !w->over; j = j->next)
-		if (brs_sync_complete(lib->sync, j->req.id, &j->resp) < 0)
-			w->over = true; // the round failed: the rest is forgotten
-	jobs_free(done);
+	complete_jobs(lib, w, done);
 	// what comes next
 	while (!w->over) {
 		struct brs_req_t req;
 		const int rc = brs_sync_next(lib->sync, &req);
 		if (rc == BRS_ERR_BUSY)
 			break;
-		if (rc != BRS_OK || hand_out(lib, w, &req) < 0)
+		if (rc != BRS_OK)
 			w->over = true; // over (BRS_DONE) or failed: brs_lib_sync_result() says which
+		else if (hand_out(lib, w, &req) < 0)
+			round_failed(lib, w);
 	}
 	api_docs_settle(lib);
 	if (!w->over)
 		return BRS_WAIT;
-	// the round is over: what was not started is dropped, a request in flight is waited for
+	// the round is over: what was not started is dropped, a request in flight is waited for;
+	// the engine has them as late requests, which their completion frees
 	pthread_mutex_lock(&w->mu);
-	jobs_free(w->todo);
-	w->todo			= NULL;
-	w->todo_end		= &w->todo;
-	const bool busy = w->busy;
+	struct job_t *todo = w->todo;
+	w->todo			   = NULL;
+	w->todo_end		   = &w->todo;
+	done			   = w->done;
+	w->done			   = NULL;
+	w->done_end		   = &w->done;
+	const bool busy	   = w->busy;
 	pthread_mutex_unlock(&w->mu);
+	for (struct job_t *j = todo; j; j = j->next)
+		j->resp = (struct brs_resp_t){.err = BRS_ERR_STATE};
+	complete_jobs(lib, w, todo);
+	complete_jobs(lib, w, done);
 	if (busy)
 		return BRS_WAIT;
+	// the worker is idle and holds nothing of the old engine: a fork can start over
+	if (forked(lib, brs_sync_result(lib->sync, NULL)) && rehome(lib, true) >= 0) {
+		w->over = false;
+		return brs_lib_sync_pump(lib);
+	}
 	api_worker_stop(lib);
 	return BRS_DONE;
 }
@@ -424,6 +549,8 @@ int brs_lib_sync_start(brs_lib_t *lib, brs_storage_t *st, unsigned flags, void (
 		return BRS_ERR_NOMEM;
 	}
 	int rc = brs_sync_begin(lib->sync, flags);
+	if (rc >= 0)
+		round_begin(lib, flags);
 	if (rc >= 0 && pthread_create(&w->thread, NULL, worker_main, w)) {
 		brs_sync_cancel(lib->sync);
 		rc = BRS_ERR_NOMEM;

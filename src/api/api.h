@@ -37,6 +37,14 @@ struct brs_lib_t {
 	brs_storage_t *storage; // of brs_lib_sync(), kept for the next round to the same URI
 	char *storage_uri;
 	struct api_worker_t *worker; // the round of brs_lib_sync_start(), NULL if none
+	// a round that finds this device's stream forked (a restored backup that wrote before it
+	// synced) moves the store to a new device id and runs again with a new engine (sync.c)
+	unsigned round_flags;
+	bool rehome_due; // forked: rehome once the requests of brs_lib_sync_next() are back
+	bool rehomed;	 // this round did already: a second fork ends it
+	int round_err;	 // the error that ended the round in the library (a failed rehome), or 0
+	uint32_t *out;	 // ids of the requests brs_lib_sync_next() handed out, not completed yet
+	size_t n_out, cap_out;
 };
 
 // a public id: NULL or "" is the zero id (the default folder); else exactly 32 hex characters
