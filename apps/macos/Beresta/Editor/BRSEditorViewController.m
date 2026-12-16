@@ -198,7 +198,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	if (!_ed)
 		return;
 	[self.view.window makeFirstResponder:_textView];
-	if (!_storage.length)
+	// a new note: empty, or "\n#tag " made in a tag's list, waits for its title on the first line
+	if (!_storage.length || [_storage.string characterAtIndex:0] == '\n')
 		[self selectQuietly:NSMakeRange(0, 0)];
 }
 

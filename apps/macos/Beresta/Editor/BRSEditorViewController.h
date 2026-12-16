@@ -29,7 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithLibrary:(BRSLibrary *)library;
 // the note shown; nil: none (an empty view). Setting it closes the previous editor
 @property(copy, nullable) NSString *noteID;
-// make the text view the first responder, the caret at the end of an empty note
+// make the text view the first responder; a new note (empty, or "\n#tag ") gets the caret at its start
 - (void)focusText;
 
 @property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
