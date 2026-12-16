@@ -9,9 +9,11 @@
  * and libsecret).
  * ========================================================= */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +49,8 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"  attach <id> <file> [mime]  attach a file at the end of the note\n"
 							"  attachment <id>            name, type, size and the decrypted file of an attachment\n"
 							"  tags                       list the tags\n"
+							"  import <dir>               <dir>/*.md into Notes, <dir>/<folder>/*.md into folders\n"
+							"  export <dir>               every note as <dir>/<folder>/<title>.md\n"
 							"  search <query>             full-text search\n"
 							"sync\n"
 							"  sync <uri> [pull|push|blobs|compact|all]   one round (default all but compact)\n"
@@ -361,6 +365,179 @@ static int cmd_attach(brs_lib_t *lib, const char *id, const char *file, const ch
 
 
 /* =========================================================
+ * import and export of plain Markdown files
+ * ========================================================= */
+
+static bool is_note_file(const char *name) {
+	const char *dot = strrchr(name, '.');
+	return name[0] != '.' && dot && (!strcmp(dot, ".md") || !strcmp(dot, ".markdown") || !strcmp(dot, ".txt"));
+}
+
+struct find_folder {
+	const char *name;
+	char id[BRS_ID_LEN + 1];
+	bool found;
+};
+
+static int match_folder(void *arg, const struct brs_folder_t *f) {
+	struct find_folder *ff = arg;
+	if (*f->id && !strcmp(f->name, ff->name)) {
+		snprintf(ff->id, sizeof ff->id, "%s", f->id);
+		ff->found = true;
+		return 1;
+	}
+	return 0;
+}
+
+// the files of dir (one level) into folder; returns how many failed
+static int import_files(brs_lib_t *lib, const char *dir, const char *folder, int *count) {
+	DIR *d = opendir(dir);
+	if (!d) {
+		fprintf(stderr, "beresta: %s: %s\n", dir, strerror(errno));
+		return 1;
+	}
+	int failed = 0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		char path[4096];
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		struct stat st;
+		if (!is_note_file(e->d_name) || stat(path, &st) || !S_ISREG(st.st_mode))
+			continue;
+		FILE *f = fopen(path, "r");
+		size_t len;
+		char *text = f ? slurp(f, &len) : NULL;
+		if (f)
+			fclose(f);
+		char id[BRS_ID_LEN + 1];
+		const int rc = text ? brs_note_create(lib, folder, text, id) : BRS_ERR_IO;
+		free(text);
+		if (rc < 0) {
+			fprintf(stderr, "beresta: %s: %s\n", path, brs_strerror(rc));
+			failed++;
+		} else
+			(*count)++;
+	}
+	closedir(d);
+	return failed;
+}
+
+// <dir>/*.md into the default folder, <dir>/<sub>/*.md into the folder <sub>
+static int cmd_import(brs_lib_t *lib, const char *dir) {
+	int count = 0, failed = import_files(lib, dir, NULL, &count);
+	DIR *d = opendir(dir);
+	if (!d)
+		return fail(dir, BRS_ERR_IO);
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		char path[4096];
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		struct stat st;
+		if (e->d_name[0] == '.' || stat(path, &st) || !S_ISDIR(st.st_mode))
+			continue;
+		struct find_folder ff = {.name = e->d_name};
+		int rc				  = brs_folder_create(lib, e->d_name, ff.id);
+		if (rc == BRS_ERR_CONFLICT) {
+			brs_folders(lib, match_folder, &ff);
+			rc = ff.found ? BRS_OK : rc;
+		}
+		if (rc < 0) {
+			fprintf(stderr, "beresta: folder %s: %s\n", e->d_name, brs_strerror(rc));
+			failed++;
+			continue;
+		}
+		failed += import_files(lib, path, ff.id, &count);
+	}
+	closedir(d);
+	fprintf(stderr, "beresta: imported %d notes%s\n", count, failed ? ", some failed" : "");
+	return failed ? 1 : 0;
+}
+
+struct export_ctx {
+	brs_lib_t *lib;
+	const char *dir;
+	char folders[256][BRS_ID_LEN + 1];
+	char names[256][256];
+	int n_folders;
+	int count, failed;
+};
+
+static int collect_folder(void *arg, const struct brs_folder_t *f) {
+	struct export_ctx *c = arg;
+	if (c->n_folders < 256) {
+		snprintf(c->folders[c->n_folders], sizeof c->folders[0], "%s", f->id);
+		snprintf(c->names[c->n_folders], sizeof c->names[0], "%s", *f->id ? f->name : "");
+		c->n_folders++;
+	}
+	return 0;
+}
+
+// a file name from a title: no '/', no leading dot, not empty, at most ~120 bytes of whole
+// characters
+static void file_name(const char *title, char *out, size_t cap) {
+	size_t n = 0;
+	for (const unsigned char *p = (const unsigned char *)title; *p;) {
+		size_t len = *p < 0x80 ? 1 : *p >= 0xf0 ? 4 : *p >= 0xe0 ? 3 : 2;
+		if (n + len >= cap || n + len > 120)
+			break;
+		for (size_t i = 0; i < len && p[i]; i++)
+			out[n++] = p[i] == '/' || p[i] == '\\' || p[i] == ':' ? '-' : (char)p[i];
+		p += len;
+	}
+	out[n] = 0;
+	if (!n || out[0] == '.')
+		snprintf(out, cap, "%s", "Без назви");
+}
+
+static void write_text(void *arg, const char *text, size_t len) {
+	if (fwrite(text, 1, len, arg) != len)
+		fputs("beresta: short write\n", stderr);
+}
+
+static int export_note(void *arg, const struct brs_note_t *n) {
+	struct export_ctx *c = arg;
+	const char *sub		 = "";
+	for (int i = 0; i < c->n_folders; i++)
+		if (!strcmp(c->folders[i], n->folder))
+			sub = c->names[i];
+	char dir[4096], name[512], path[4096];
+	snprintf(dir, sizeof dir, "%s%s%s", c->dir, *sub ? "/" : "", sub);
+	mkdir(dir, 0755);
+	file_name(n->title, name, sizeof name);
+	snprintf(path, sizeof path, "%s/%s.md", dir, name);
+	for (int i = 2; access(path, F_OK) == 0; i++)
+		snprintf(path, sizeof path, "%s/%s (%d).md", dir, name, i);
+	FILE *f = fopen(path, "w");
+	if (!f || brs_note_text(c->lib, n->id, write_text, f) < 0) {
+		fprintf(stderr, "beresta: %s: %s\n", path, strerror(errno));
+		c->failed++;
+	} else
+		c->count++;
+	if (f)
+		fclose(f);
+	return 0;
+}
+
+// every live note as <dir>/<folder>/<title>.md (the default folder at the top)
+static int cmd_export(brs_lib_t *lib, const char *dir) {
+	if (mkdir(dir, 0755) && errno != EEXIST)
+		return fail(dir, BRS_ERR_IO);
+	struct export_ctx *c = calloc(1, sizeof *c);
+	if (!c)
+		return fail("export", BRS_ERR_NOMEM);
+	c->lib = lib;
+	c->dir = dir;
+	int rc = brs_folders(lib, collect_folder, c);
+	if (rc >= 0)
+		rc = brs_notes(lib, NULL, export_note, c);
+	fprintf(stderr, "beresta: exported %d notes to %s%s\n", c->count, dir, c->failed ? ", some failed" : "");
+	const int ret = rc < 0 ? fail("export", rc) : c->failed ? 1 : 0;
+	free(c);
+	return ret;
+}
+
+
+/* =========================================================
  * sync
  * ========================================================= */
 
@@ -596,6 +773,12 @@ int main(int argc, char **argv) {
 		NEED(1);
 		rc = brs_attachment_get(lib, argv[1], print_attachment, NULL);
 		CHECK_RC("attachment");
+	} else if (!strcmp(cmd, "import")) {
+		NEED(1);
+		ret = cmd_import(lib, argv[1]);
+	} else if (!strcmp(cmd, "export")) {
+		NEED(1);
+		ret = cmd_export(lib, argv[1]);
 	} else if (!strcmp(cmd, "tags")) {
 		rc = brs_tags(lib, print_tag, NULL);
 		CHECK_RC("tags");
