@@ -8,8 +8,9 @@ Backblaze B2, MinIO), WebDAV (Nextcloud, Synology), теки Syncthing або Dr
 
 Назва — від берестяних грамот: записок, списків і листів на корі берези часів Русі.
 
-Цей репозиторій — ядро на C11 (усе, крім UI): сховище, текстовий CRDT, Markdown, пошук,
-шифрування, синхронізація, транспорти, CLI та relay-Worker. Як усе влаштовано і чому —
+Цей репозиторій — ядро на C11 (сховище, текстовий CRDT, Markdown, пошук, шифрування,
+синхронізація, транспорти, CLI та relay-Worker) і застосунок для macOS на Objective-C + Cocoa
+(`apps/macos`). Як усе влаштовано і чому —
 [docs/design.md](docs/design.md); формати — [docs/format.md](docs/format.md).
 
 ## Збірка
@@ -30,6 +31,20 @@ SQLite, tree-sitter, tree-sitter-markdown і utf8proc лежать у `third_par
 
 Перевірка під Linux (Ubuntu 24.04, gcc) у контейнері Apple: `scripts/linux-test.sh`; пакети
 завантажує хост, тож контейнерам мережа не потрібна.
+
+## Застосунок для macOS
+
+Потрібні Xcode і `brew install xcodegen` (на додачу до залежностей ядра). macOS 14+, Apple
+silicon.
+
+```bash
+apps/macos/build.sh            # збірка: build/macos/DerivedData/Build/Products/Debug/Beresta.app
+apps/macos/build.sh test       # тести XCTest
+apps/macos/build.sh run        # запуск на окремій тестовій бібліотеці (build/macos/testlib)
+```
+
+Проєкт Xcode генерується з `apps/macos/project.yml` і в git не лежить. Ключ справжньої бібліотеки
+застосунок тримає в Keychain.
 
 ## Спробувати з командного рядка
 

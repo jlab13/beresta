@@ -1,0 +1,200 @@
+#import "Window/BRSMainWindowController.h"
+
+#import "App/BRSActions.h"
+#import "Editor/BRSEditorViewController.h"
+#import "NoteList/BRSNoteListViewController.h"
+#import "Sidebar/BRSSidebarViewController.h"
+
+#define T(s) NSLocalizedStringFromTable(s, @"Window", nil)
+
+static NSToolbarItemIdentifier const itemNewNote   = @"newNote";
+static NSToolbarItemIdentifier const itemTrash	   = @"trash";
+static NSToolbarItemIdentifier const itemFormat	   = @"format";
+static NSToolbarItemIdentifier const itemChecklist = @"checklist";
+static NSToolbarItemIdentifier const itemAttach	   = @"attach";
+static NSToolbarItemIdentifier const itemSearch	   = @"search";
+static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
+
+
+@interface BRSMainWindowController () <BRSSidebarDelegate, BRSNoteListDelegate, NSToolbarDelegate, NSSearchFieldDelegate,
+		NSMenuItemValidation, BRSActions>
+@end
+
+@implementation BRSMainWindowController {
+	BRSLibrary *_library;
+	NSSplitViewController *_split;
+	BRSSidebarViewController *_sidebar;
+	BRSNoteListViewController *_list;
+	BRSEditorViewController *_editor;
+	NSSearchToolbarItem *_search;
+}
+
+- (instancetype)initWithLibrary:(BRSLibrary *)library {
+	NSWindow *window =
+			[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 700)
+										styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+												  NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
+										  backing:NSBackingStoreBuffered
+											defer:YES];
+	if (!(self = [super initWithWindow:window]))
+		return nil;
+	_library			   = library;
+	window.title		   = @"Beresta";
+	window.titleVisibility = NSWindowTitleHidden;
+	window.minSize		   = NSMakeSize(700, 400);
+	window.tabbingMode	   = NSWindowTabbingModeDisallowed;
+
+	_sidebar		  = [[BRSSidebarViewController alloc] initWithLibrary:library];
+	_list			  = [[BRSNoteListViewController alloc] initWithLibrary:library];
+	_editor			  = [[BRSEditorViewController alloc] initWithLibrary:library];
+	_sidebar.delegate = self;
+	_list.delegate	  = self;
+
+	_split						  = [[NSSplitViewController alloc] init];
+	NSSplitViewItem *side		  = [NSSplitViewItem sidebarWithViewController:_sidebar];
+	side.minimumThickness		  = 160;
+	side.maximumThickness		  = 320;
+	NSSplitViewItem *list		  = [NSSplitViewItem contentListWithViewController:_list];
+	list.minimumThickness		  = 220;
+	list.maximumThickness		  = 420;
+	NSSplitViewItem *editor		  = [NSSplitViewItem splitViewItemWithViewController:_editor];
+	editor.minimumThickness		  = 300;
+	editor.titlebarSeparatorStyle = NSTitlebarSeparatorStyleLine;
+	[_split addSplitViewItem:side];
+	[_split addSplitViewItem:list];
+	[_split addSplitViewItem:editor];
+	_split.splitView.autosaveName = @"BRSMainSplit";
+	window.contentViewController  = _split;
+
+	NSToolbar *toolbar				= [[NSToolbar alloc] initWithIdentifier:@"BRSMainToolbar"];
+	toolbar.delegate				= self;
+	toolbar.displayMode				= NSToolbarDisplayModeIconOnly;
+	toolbar.allowsUserCustomization = YES;
+	toolbar.autosavesConfiguration	= YES;
+	window.toolbar					= toolbar;
+	window.toolbarStyle				= NSWindowToolbarStyleUnified;
+
+	[window setFrameAutosaveName:@"BRSMainWindow"];
+	if (![window setFrameUsingName:@"BRSMainWindow"])
+		[window center];
+
+	[_list setSource:_sidebar.selectedSource];
+	return self;
+}
+
+
+/* ==== the panes ==== */
+
+- (void)sidebar:(BRSSidebarViewController *)sidebar didSelectSource:(BRSSource *)source {
+	_search.searchField.stringValue = @"";
+	_list.searchQuery				= nil;
+	_list.source					= source;
+}
+
+- (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID {
+	_editor.noteID = noteID;
+}
+
+
+/* ==== actions ==== */
+
+- (IBAction)newNote:(id)sender {
+	if (_list.searchQuery.length) {
+		_search.searchField.stringValue = @"";
+		_list.searchQuery				= nil;
+	}
+	if ([_list createNote])
+		[_editor focusText];
+}
+
+- (IBAction)focusSearch:(id)sender {
+	[_search beginSearchInteraction];
+}
+
+- (void)searchChanged:(NSSearchField *)field {
+	_list.searchQuery = field.stringValue;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+	if (item.action == @selector(newNote:))
+		return _sidebar.selectedSource.kind != BRSSourceTrash || _list.searchQuery.length;
+	return YES;
+}
+
+
+/* ==== the toolbar ==== */
+
+- (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
+	return @[
+		NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, itemTrash,
+		NSToolbarFlexibleSpaceItemIdentifier, itemNewNote, itemListSep, itemFormat, itemChecklist, itemAttach,
+		NSToolbarFlexibleSpaceItemIdentifier, itemSearch
+	];
+}
+
+- (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
+	return [[self toolbarDefaultItemIdentifiers:toolbar] arrayByAddingObject:NSToolbarSpaceItemIdentifier];
+}
+
+static NSToolbarItem *button(NSToolbarItemIdentifier ident, NSString *label, NSString *symbol, SEL action) {
+	NSToolbarItem *it = [[NSToolbarItem alloc] initWithItemIdentifier:ident];
+	it.label		  = label;
+	it.paletteLabel	  = label;
+	it.toolTip		  = label;
+	it.image		  = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
+	it.action		  = action; // to the first responder
+	it.bordered		  = YES;
+	return it;
+}
+
+- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSToolbarItemIdentifier)ident willBeInsertedIntoToolbar:(BOOL)flag {
+	if ([ident isEqualToString:itemNewNote])
+		return button(ident, T(@"New Note"), @"square.and.pencil", @selector(newNote:));
+	if ([ident isEqualToString:itemTrash])
+		return button(ident, T(@"Delete"), @"trash", @selector(trashNote:));
+	if ([ident isEqualToString:itemChecklist])
+		return button(ident, T(@"Checklist"), @"checklist", @selector(formatChecklist:));
+	if ([ident isEqualToString:itemAttach])
+		return button(ident, T(@"Attach File"), @"paperclip", @selector(attachFile:));
+	if ([ident isEqualToString:itemListSep])
+		return [NSTrackingSeparatorToolbarItem trackingSeparatorToolbarItemWithIdentifier:ident splitView:_split.splitView dividerIndex:1];
+	if ([ident isEqualToString:itemFormat]) {
+		NSMenu *menu = [[NSMenu alloc] initWithTitle:T(@"Format")];
+		struct {
+			NSString *title;
+			SEL action;
+		} formats[] = {
+				{T(@"Heading"),		  @selector(formatHeading:)		 },
+				{T(@"Bold"),		  @selector(formatBold:)		 },
+				{T(@"Italic"),		  @selector(formatItalic:)		 },
+				{T(@"Strikethrough"), @selector(formatStrikethrough:)},
+				{T(@"Code"),		  @selector(formatCode:)		 },
+				{T(@"Bulleted List"), @selector(formatBulletList:)	 },
+				{T(@"Numbered List"), @selector(formatNumberedList:) },
+				{T(@"Quote"),		  @selector(formatQuote:)		 },
+		};
+		for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++)
+			[menu addItemWithTitle:formats[i].title action:formats[i].action keyEquivalent:@""];
+		NSMenuToolbarItem *it = [[NSMenuToolbarItem alloc] initWithItemIdentifier:ident];
+		it.label			  = T(@"Format");
+		it.paletteLabel		  = T(@"Format");
+		it.toolTip			  = T(@"Format");
+		it.image			  = [NSImage imageWithSystemSymbolName:@"textformat" accessibilityDescription:T(@"Format")];
+		it.menu				  = menu;
+		it.showsIndicator	  = YES;
+		return it;
+	}
+	if ([ident isEqualToString:itemSearch]) {
+		_search											 = [[NSSearchToolbarItem alloc] initWithItemIdentifier:ident];
+		_search.label									 = T(@"Search");
+		_search.searchField.delegate					 = self;
+		_search.searchField.target						 = self;
+		_search.searchField.action						 = @selector(searchChanged:);
+		_search.searchField.sendsSearchStringImmediately = YES;
+		_search.searchField.placeholderString			 = T(@"Search");
+		return _search;
+	}
+	return nil;
+}
+
+@end

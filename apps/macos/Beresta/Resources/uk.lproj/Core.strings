@@ -1,0 +1,14 @@
+/* errors of the core for the user (Core/BRSLibrary.m) */
+"Out of memory." = "Бракує пам'яті.";
+"The data is damaged." = "Дані пошкоджено.";
+"The database or the storage belongs to another library." = "База чи сховище належить іншій бібліотеці.";
+"It no longer exists." = "Цього вже немає.";
+"The file could not be read or written. The disk may be full." = "Не вдалося прочитати чи записати файл. Можливо, диск заповнений.";
+"The database failed." = "Збій бази даних.";
+"It has not been downloaded yet." = "Ще не завантажено.";
+"A newer version of Beresta is needed." = "Потрібна новіша версія Beresta.";
+"Another copy of Beresta holds the database. Try again." = "Базу тримає інша копія Beresta. Спробуйте ще раз.";
+"The storage cannot be reached." = "Сховище недоступне.";
+"The storage refused the credentials." = "Сховище не прийняло облікові дані.";
+"A folder with this name already exists." = "Папка з такою назвою вже існує.";
+"Something went wrong (%s)." = "Щось пішло не так (%s).";

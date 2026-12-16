@@ -1,0 +1,83 @@
+# The macOS app. Generate the Xcode project with `xcodegen` here (Beresta.xcodeproj is not in
+# git); the core is built by build-core.sh before each build of the app.
+name: Beresta
+options:
+  bundleIdPrefix: net.jlab13
+  deploymentTarget:
+    macOS: "14.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    ARCHS: arm64
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_ENABLE_MODULES: YES
+    GCC_C_LANGUAGE_STANDARD: gnu11
+    # the core's headers (beresta/beresta.h) and the app's own ("Core/BRSLibrary.h")
+    HEADER_SEARCH_PATHS: ["$(SRCROOT)/../../include"]
+    USER_HEADER_SEARCH_PATHS: ["$(SRCROOT)/Beresta"]
+    ALWAYS_SEARCH_USER_PATHS: NO
+    LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/../../build/macos/$(CONFIGURATION)/lib"]
+    # personal use: an ad-hoc signature, no sandbox, no hardened runtime
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    # Homebrew's static libsodium and zstd are built for this macOS: quiet the linker about it
+    OTHER_LDFLAGS: ["-lberesta", "-lcurl", "-Wl,-w"]
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+    CLANG_WARN_DOCUMENTATION_COMMENTS: NO
+    GCC_WARN_UNUSED_VARIABLE: YES
+    CLANG_WARN_STRICT_PROTOTYPES: YES
+    CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF: YES
+    CLANG_ANALYZER_NONNULL: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  Beresta:
+    type: application
+    platform: macOS
+    sources:
+      - path: Beresta
+    info:
+      path: Beresta/Info.plist
+      properties:
+        CFBundleName: Beresta
+        CFBundleDisplayName: Beresta
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, uk]
+        LSApplicationCategoryType: public.app-category.productivity
+        LSMinimumSystemVersion: "14.0"
+        NSHumanReadableCopyright: "© 2026 JLab13"
+        NSPrincipalClass: NSApplication
+        NSSupportsAutomaticTermination: NO
+        NSSupportsSuddenTermination: NO
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta
+        PRODUCT_NAME: Beresta
+    preBuildScripts:
+      - name: Build the core
+        script: '"$SRCROOT/build-core.sh" "$CONFIGURATION"'
+        basedOnDependencyAnalysis: false
+    scheme:
+      testTargets: [BerestaTests]
+
+  # hosted by the app, which sees XCTest and opens no library or window
+  BerestaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: BerestaTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Beresta

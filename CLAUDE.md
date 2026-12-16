@@ -2,14 +2,14 @@
 
 Apple Notes–like notes for Linux, macOS, iOS and iPadOS. This repo is the core: a C11 library
 (storage, text CRDT, Markdown, search, E2EE sync) plus the desktop transports, a CLI and the
-relay Worker. No UI here. Talk to the user in Ukrainian; docs/ and README.md are in Ukrainian,
-code and comments in English.
+relay Worker, and the macOS app (`apps/macos`: Objective-C + Cocoa/AppKit; never SwiftUI). Talk
+to the user in Ukrainian; docs/ and README.md are in Ukrainian, code and comments in English.
 
 - `docs/design.md`: the architecture and every decision (the user's marked **(К)**: don't
   change those unless asked). `docs/format.md`: the binary formats (ops, CRDT, storage objects,
   blobs, the local database). `docs/relay.md`: the relay protocol.
-- The user put Claude in charge of everything but the UI (2026-12-16). Decisions made on the way
-  go into docs/design.md §11 with the reason.
+- The user put Claude in charge of everything (2026-12-16; the UI too, in its absence). Decisions
+  made on the way go into docs/design.md §11 with the reason; the app's architecture is §13.
 
 ## Layout
 
@@ -27,6 +27,7 @@ src/transport/     desktop storages: dir, S3 (SigV4), WebDAV, relay (libcurl)
 src/api/           libberesta: the public API over store + sync
 tools/cli/         `beresta`, the command line client
 relay/             Cloudflare Worker + Durable Object (storage in R2, realtime pokes)
+apps/macos/        the macOS app: project.yml (xcodegen), Beresta/<part>/ (ObjC), BerestaTests/
 tests/<module>/    one test directory per module; tests/test.h is the harness
 third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
 ```
@@ -49,6 +50,11 @@ verifies the .deb packages (`scripts/linux/fetch-debs.sh`, cached in ~/.cache/be
 container installs them offline. `tests/cli/test_cli.sh` is the end-to-end test (two or three
 libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 
+The app: `apps/macos/build.sh [build|test|run]` (xcodegen, then build-core.sh builds the core
+into build/macos/<config>/lib/libberesta.a, then xcodebuild; `run` opens it on the test library
+build/macos/testlib via `-BRSLibraryPath`/`-BRSKeyFile`, never the real one in the Keychain).
+Beresta.xcodeproj is generated, not in git: add files on disk, never edit the project.
+
 ## Code conventions
 
 - Style: `.clang-format` (the user's, from orion-sw/cored: LLVM, tabs, 140 columns). Run
@@ -67,6 +73,13 @@ libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 - Comments say why, lower-case start, as in cored; sections separated by
   `/* ==== title ==== */` blocks and two blank lines.
 - Header guards `BRS_<DIR>_<FILE>_H`; system includes first, then ours.
+- The app (Objective-C, ARC): classes `BRS<Name>`, one part per directory (`Core`, `Window`,
+  `Sidebar`, `NoteList`, `Editor`, `Attachments`, `Sync`), imports as `"Core/BRSLibrary.h"`.
+  Everything runs on the main thread. Menu and toolbar actions are the selectors of
+  `App/BRSActions.h`, sent to the first responder. User-visible strings:
+  `NSLocalizedStringFromTable(@"English text", @"<Part>", nil)` (English is the development
+  language), translated in `Resources/uk.lproj/<Part>.strings`, one table per part. Same
+  `.clang-format`.
 - Markdown (docs/, README.md): `prettier --write <files>` (Homebrew, Prettier 3 with its
   defaults: the same as the user's Zed does on save); never on third_party/. Don't break a line
   inside an inline `code` span: Prettier then prints the next line unindented (it renders the

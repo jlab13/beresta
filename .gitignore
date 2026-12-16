@@ -4,3 +4,5 @@ compile_commands.json
 .DS_Store
 /relay/node_modules/
 /relay/.wrangler/
+/apps/macos/Beresta.xcodeproj/
+/apps/macos/Beresta/Info.plist

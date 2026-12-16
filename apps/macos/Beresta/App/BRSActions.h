@@ -1,0 +1,66 @@
+#ifndef BRS_APP_BRSACTIONS_H
+#define BRS_APP_BRSACTIONS_H
+
+/* =========================================================
+ * the actions of the menus and the toolbar: sent to the first responder, so whoever handles one
+ * (the text view, the list, the window, the app delegate) implements it and validates its item
+ * (NSMenuItemValidation). Declared here once for every part of the app.
+ * ========================================================= */
+
+#import <AppKit/AppKit.h>
+
+@protocol BRSActions <NSObject>
+@optional
+
+/* AppKit's own, not declared in its headers */
+- (IBAction)undo:(id)sender;
+- (IBAction)redo:(id)sender;
+- (IBAction)makeTextBigger:(id)sender;
+- (IBAction)makeTextSmaller:(id)sender;
+- (IBAction)makeTextStandardSize:(id)sender;
+
+/* app (BRSAppDelegate, Sync/) */
+- (IBAction)showSettings:(id)sender;
+- (IBAction)syncNow:(id)sender;
+- (IBAction)showRecoveryKey:(id)sender;
+- (IBAction)showPairing:(id)sender;
+
+/* file */
+- (IBAction)newNote:(id)sender;				// the main window
+- (IBAction)newFolder:(id)sender;			// the sidebar
+- (IBAction)openNoteInNewWindow:(id)sender; // the list (the selected note)
+- (IBAction)attachFile:(id)sender;			// the editor
+- (IBAction)importMarkdown:(id)sender;		// the list
+- (IBAction)exportMarkdown:(id)sender;		// the list or the editor
+
+/* edit */
+- (IBAction)focusSearch:(id)sender; // the main window: the search field
+
+/* format (the editor) */
+- (IBAction)formatHeading:(id)sender;
+- (IBAction)formatBold:(id)sender;
+- (IBAction)formatItalic:(id)sender;
+- (IBAction)formatStrikethrough:(id)sender;
+- (IBAction)formatCode:(id)sender;
+- (IBAction)formatChecklist:(id)sender;
+- (IBAction)formatBulletList:(id)sender;
+- (IBAction)formatNumberedList:(id)sender;
+- (IBAction)formatQuote:(id)sender;
+- (IBAction)indentLines:(id)sender;
+- (IBAction)outdentLines:(id)sender;
+- (IBAction)toggleTaskAtCaret:(id)sender;
+
+/* note (the list, or the editor for its note) */
+- (IBAction)togglePinned:(id)sender;
+- (IBAction)trashNote:(id)sender;
+- (IBAction)restoreNote:(id)sender;
+- (IBAction)purgeNote:(id)sender;
+
+/* view (the list) */
+- (IBAction)sortByUpdated:(id)sender;
+- (IBAction)sortByCreated:(id)sender;
+- (IBAction)sortByTitle:(id)sender;
+
+@end
+
+#endif // BRS_APP_BRSACTIONS_H

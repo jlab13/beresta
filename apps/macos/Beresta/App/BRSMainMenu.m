@@ -1,0 +1,146 @@
+#import "App/BRSMainMenu.h"
+#import "App/BRSActions.h"
+
+#define T(s) NSLocalizedStringFromTable(s, @"Menu", nil)
+
+
+static NSMenuItem *item(NSMenu *menu, NSString *title, SEL action, NSString *key, NSEventModifierFlags mods) {
+	NSMenuItem *it				 = [menu addItemWithTitle:title action:action keyEquivalent:key];
+	it.keyEquivalentModifierMask = mods;
+	return it;
+}
+
+static NSMenu *submenu(NSMenu *bar, NSString *title) {
+	NSMenuItem *it = [bar addItemWithTitle:title action:NULL keyEquivalent:@""];
+	NSMenu *menu   = [[NSMenu alloc] initWithTitle:title];
+	it.submenu	   = menu;
+	return menu;
+}
+
+static const NSEventModifierFlags cmd = NSEventModifierFlagCommand, shift = NSEventModifierFlagShift, opt = NSEventModifierFlagOption,
+								  ctrl = NSEventModifierFlagControl;
+
+
+NSMenu *BRSMakeMainMenu(void) {
+	NSMenu *bar	   = [[NSMenu alloc] initWithTitle:@"Main"];
+	NSString *name = @"Beresta";
+
+	/* the app menu */
+	NSMenu *m = submenu(bar, name);
+	item(m, [NSString stringWithFormat:T(@"About %@"), name], @selector(orderFrontStandardAboutPanel:), @"", 0);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Settings…"), @selector(showSettings:), @",", cmd);
+	[m addItem:NSMenuItem.separatorItem];
+	NSMenu *services							  = [[NSMenu alloc] initWithTitle:T(@"Services")];
+	item(m, T(@"Services"), NULL, @"", 0).submenu = services;
+	NSApp.servicesMenu							  = services;
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, [NSString stringWithFormat:T(@"Hide %@"), name], @selector(hide:), @"h", cmd);
+	item(m, T(@"Hide Others"), @selector(hideOtherApplications:), @"h", cmd | opt);
+	item(m, T(@"Show All"), @selector(unhideAllApplications:), @"", 0);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, [NSString stringWithFormat:T(@"Quit %@"), name], @selector(terminate:), @"q", cmd);
+
+	/* file */
+	m = submenu(bar, T(@"File"));
+	item(m, T(@"New Note"), @selector(newNote:), @"n", cmd);
+	item(m, T(@"New Folder"), @selector(newFolder:), @"n", cmd | shift);
+	item(m, T(@"Open Note in New Window"), @selector(openNoteInNewWindow:), @"o", cmd | opt);
+	item(m, T(@"Close"), @selector(performClose:), @"w", cmd);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Attach File…"), @selector(attachFile:), @"a", cmd | shift);
+	item(m, T(@"Import Markdown…"), @selector(importMarkdown:), @"", 0);
+	item(m, T(@"Export as Markdown…"), @selector(exportMarkdown:), @"", 0);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Sync Now"), @selector(syncNow:), @"r", cmd);
+	item(m, T(@"Show Recovery Key…"), @selector(showRecoveryKey:), @"", 0);
+	item(m, T(@"Add Another Device…"), @selector(showPairing:), @"", 0);
+
+	/* edit */
+	m = submenu(bar, T(@"Edit"));
+	item(m, T(@"Undo"), @selector(undo:), @"z", cmd);
+	item(m, T(@"Redo"), @selector(redo:), @"z", cmd | shift);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Cut"), @selector(cut:), @"x", cmd);
+	item(m, T(@"Copy"), @selector(copy:), @"c", cmd);
+	item(m, T(@"Paste"), @selector(paste:), @"v", cmd);
+	item(m, T(@"Paste and Match Style"), @selector(pasteAsPlainText:), @"v", cmd | shift | opt);
+	item(m, T(@"Delete"), @selector(delete:), @"", 0);
+	item(m, T(@"Select All"), @selector(selectAll:), @"a", cmd);
+	[m addItem:NSMenuItem.separatorItem];
+	NSMenu *find							  = [[NSMenu alloc] initWithTitle:T(@"Find")];
+	item(m, T(@"Find"), NULL, @"", 0).submenu = find;
+	item(find, T(@"Search Notes"), @selector(focusSearch:), @"f", cmd | opt);
+	NSMenuItem *it;
+	it				 = item(find, T(@"Find…"), @selector(performTextFinderAction:), @"f", cmd);
+	it.tag			 = NSTextFinderActionShowFindInterface;
+	it				 = item(find, T(@"Find and Replace…"), @selector(performTextFinderAction:), @"f", cmd | opt | ctrl);
+	it.tag			 = NSTextFinderActionShowReplaceInterface;
+	it				 = item(find, T(@"Find Next"), @selector(performTextFinderAction:), @"g", cmd);
+	it.tag			 = NSTextFinderActionNextMatch;
+	it				 = item(find, T(@"Find Previous"), @selector(performTextFinderAction:), @"g", cmd | shift);
+	it.tag			 = NSTextFinderActionPreviousMatch;
+	it				 = item(find, T(@"Use Selection for Find"), @selector(performTextFinderAction:), @"e", cmd);
+	it.tag			 = NSTextFinderActionSetSearchString;
+	NSMenu *spelling = [[NSMenu alloc] initWithTitle:T(@"Spelling and Grammar")];
+	item(m, T(@"Spelling and Grammar"), NULL, @"", 0).submenu = spelling;
+	item(spelling, T(@"Show Spelling and Grammar"), @selector(showGuessPanel:), @":", cmd);
+	item(spelling, T(@"Check Document Now"), @selector(checkSpelling:), @";", cmd);
+	item(spelling, T(@"Check Spelling While Typing"), @selector(toggleContinuousSpellChecking:), @"", 0);
+
+	/* format */
+	m = submenu(bar, T(@"Format"));
+	item(m, T(@"Heading"), @selector(formatHeading:), @"h", cmd | shift);
+	item(m, T(@"Bold"), @selector(formatBold:), @"b", cmd);
+	item(m, T(@"Italic"), @selector(formatItalic:), @"i", cmd);
+	item(m, T(@"Strikethrough"), @selector(formatStrikethrough:), @"x", cmd | shift);
+	item(m, T(@"Code"), @selector(formatCode:), @"k", cmd | shift);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Checklist"), @selector(formatChecklist:), @"l", cmd | shift);
+	item(m, T(@"Mark as Checked"), @selector(toggleTaskAtCaret:), @"u", cmd | shift);
+	item(m, T(@"Bulleted List"), @selector(formatBulletList:), @"7", cmd | shift);
+	item(m, T(@"Numbered List"), @selector(formatNumberedList:), @"8", cmd | shift);
+	item(m, T(@"Quote"), @selector(formatQuote:), @"'", cmd);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Increase Indent"), @selector(indentLines:), @"]", cmd);
+	item(m, T(@"Decrease Indent"), @selector(outdentLines:), @"[", cmd);
+	[m addItem:NSMenuItem.separatorItem];
+	NSMenu *font							  = [[NSMenu alloc] initWithTitle:T(@"Font")];
+	item(m, T(@"Font"), NULL, @"", 0).submenu = font;
+	item(font, T(@"Bigger"), @selector(makeTextBigger:), @"+", cmd);
+	item(font, T(@"Smaller"), @selector(makeTextSmaller:), @"-", cmd);
+	item(font, T(@"Default Size"), @selector(makeTextStandardSize:), @"0", cmd);
+
+	/* note */
+	m = submenu(bar, T(@"Note"));
+	item(m, T(@"Pin Note"), @selector(togglePinned:), @"p", cmd | opt);
+	item(m, T(@"Delete Note"), @selector(trashNote:), @"\b", cmd);
+	item(m, T(@"Recover Note"), @selector(restoreNote:), @"", 0);
+	item(m, T(@"Delete Permanently"), @selector(purgeNote:), @"", 0);
+
+	/* view */
+	m												   = submenu(bar, T(@"View"));
+	NSMenu *sort									   = [[NSMenu alloc] initWithTitle:T(@"Sort Notes By")];
+	item(m, T(@"Sort Notes By"), NULL, @"", 0).submenu = sort;
+	item(sort, T(@"Date Edited"), @selector(sortByUpdated:), @"", 0);
+	item(sort, T(@"Date Created"), @selector(sortByCreated:), @"", 0);
+	item(sort, T(@"Title"), @selector(sortByTitle:), @"", 0);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Show Sidebar"), @selector(toggleSidebar:), @"s", cmd | ctrl);
+	item(m, T(@"Show Toolbar"), @selector(toggleToolbarShown:), @"t", cmd | opt);
+	item(m, T(@"Enter Full Screen"), @selector(toggleFullScreen:), @"f", cmd | ctrl);
+
+	/* window */
+	m = submenu(bar, T(@"Window"));
+	item(m, T(@"Minimize"), @selector(performMiniaturize:), @"m", cmd);
+	item(m, T(@"Zoom"), @selector(performZoom:), @"", 0);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Bring All to Front"), @selector(arrangeInFront:), @"", 0);
+	NSApp.windowsMenu = m;
+
+	/* help */
+	m			   = submenu(bar, T(@"Help"));
+	NSApp.helpMenu = m;
+
+	return bar;
+}
