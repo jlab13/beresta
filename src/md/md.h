@@ -2,6 +2,7 @@
 #define BRS_MD_MD_H
 
 #include "util/buf.h"
+#include "util/id.h"
 
 
 /* =========================================================
@@ -101,5 +102,17 @@ int brs_md_tags(const brs_md_t *m, brs_buf_t *out, size_t *n);
 // "[ref]: blob:<hex>" definitions), 32 lowercase hex each followed by a NUL, in text order
 // without duplicates, the count in *n
 int brs_md_blobs(const brs_md_t *m, brs_buf_t *out, size_t *n);
+
+// an attachment link where the editor draws the attachment in place of the text
+struct brs_md_blob_ref_t {
+	uint32_t start;				 // the whole link: ![alt](blob:<hex>), [text](blob:<hex>), [text][ref] or ![alt][ref]
+	uint32_t end;				 // whose definition is a blob, <blob:<hex>>
+	char id[BRS_ID_HEX_LEN + 1]; // lowercase hex and a NUL
+	bool image;					 // ![...]
+};
+
+// the attachment links in text order (by start, an outer link before an image inside it), every
+// occurrence; definitions are not links. Valid until the next parse
+const struct brs_md_blob_ref_t *brs_md_blob_refs(const brs_md_t *m, size_t *n);
 
 #endif // BRS_MD_MD_H

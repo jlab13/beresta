@@ -42,6 +42,14 @@ struct md_ranges {
 	size_t cap;
 };
 
+// a link reference definition: the hash of its normalized label, where it is (the first of equal
+// labels wins), the byte offset of the hex of its blob destination or UINT32_MAX
+struct md_label {
+	uint64_t hash;
+	uint32_t pos;
+	uint32_t blob;
+};
+
 // a style span in bytes while it is collected; seq is the order of creation, so of two spans with
 // the same range the outer one (made first, in a pre-order walk) comes first
 struct md_raw_span {
@@ -142,8 +150,10 @@ struct brs_md_t {
 	struct md_ranges tags;
 	// byte offsets of the 32 hex digits of blob links
 	MD_VEC(uint32_t) blobs;
-	// hashes of the normalized labels of the link reference definitions, sorted
-	MD_VEC(uint64_t) labels;
+	// attachment links, in bytes until finish() converts them
+	MD_VEC(struct brs_md_blob_ref_t) refs;
+	// the link reference definitions, sorted by hash, then position
+	MD_VEC(struct md_label) labels;
 
 	// scratch
 	MD_VEC(uint32_t) bounds;

@@ -102,6 +102,24 @@ static const char *invariants(void) {
 		for (size_t j = 0; j < i; j++)
 			if (!memcmp(out.data + 33 * i, out.data + 33 * j, 32))
 				return "duplicate blob";
+	// every attachment link is in bounds, in order, starts with its syntax and names a blob of brs_md_blobs()
+	const struct brs_md_blob_ref_t *r = brs_md_blob_refs(M, &k);
+	for (size_t i = 0; i < k; i++) {
+		if (r[i].start >= r[i].end || r[i].end > ncp)
+			return "blob ref out of bounds";
+		if (i && (r[i].start < r[i - 1].start || (r[i].start == r[i - 1].start && r[i].end > r[i - 1].end)))
+			return "blob refs not sorted";
+		const char c = T[brs_utf8_offset(T, TLEN, r[i].start)];
+		if (r[i].image ? c != '!' : c != '[' && c != '<')
+			return "blob ref not on a link";
+		if (strlen(r[i].id) != 32 || strspn(r[i].id, "0123456789abcdef") != 32)
+			return "blob ref id not lowercase hex";
+		bool found = false;
+		for (size_t j = 0; j < n && !found; j++)
+			found = !memcmp(out.data + 33 * j, r[i].id, 32);
+		if (!found)
+			return "blob ref not in blobs";
+	}
 	return NULL;
 }
 
@@ -194,6 +212,19 @@ static const char *blobs(void) {
 	if (k)
 		k--;
 	str[k] = 0;
+	return str;
+}
+
+// the attachment links of the last parse: "start-end id" with i for an image, comma-separated, the
+// id shortened to its first 4 hex digits
+static const char *refs(void) {
+	static char str[4096];
+	size_t n, k = 0;
+	const struct brs_md_blob_ref_t *r = brs_md_blob_refs(M, &n);
+	str[0]							  = 0;
+	for (size_t i = 0; i < n && k + 64 < sizeof str; i++)
+		k += (size_t)snprintf(str + k, sizeof str - k, "%s%u-%u %.4s%s", i ? "," : "", r[i].start, r[i].end, r[i].id,
+				r[i].image ? " i" : "");
 	return str;
 }
 
@@ -579,6 +610,27 @@ TEST(test_images_and_blobs) {
 						  "22222222222222222222222222222222");
 	CHECK_EQ_STR(title(), "Фото файл");
 	CHECK_EQ_STR(plain(), "Фото файл again bad bad blob:00000000000000000000000000000000 ![x](blob:11111111111111111111111111111111) r");
+}
+
+TEST(test_blob_refs) {
+	// positions in code points: Cyrillic and an emoji before the links
+	CHECK_OK(parse("Фото 🙂 ![кіт](blob:0123456789ABCDEF0123456789abcdef) і [звіт.pdf](<blob:ffffffffffffffffffffffffffffffff> \"t\")\n"
+				   "<blob:00000000000000000000000000000000> [ref][d] ![r][img] [img] [no][nope]\n"
+				   "`![x](blob:11111111111111111111111111111111)` ![bad](blob:0123) [web](https://a.b)\n\n"
+				   "[img]: blob:22222222222222222222222222222222\n[d]: <blob:33333333333333333333333333333333>\n"
+				   "[IMG]: blob:44444444444444444444444444444444\n"));
+	CHECK_EQ_STR(refs(), "7-52 0123 i,55-110 ffff,111-150 0000,151-159 3333,160-169 2222 i,170-175 2222");
+	// an image inside a link: both, the outer first
+	CHECK_OK(parse("[![a](blob:0123456789abcdef0123456789abcdef)](blob:ffffffffffffffffffffffffffffffff)"));
+	CHECK_EQ_STR(refs(), "0-84 ffff,1-44 0123 i");
+	// a definition alone is no link to draw; CRLF counts as two code points
+	CHECK_OK(parse("[a]: blob:0123456789abcdef0123456789abcdef\r\n\r\n![x][a]"));
+	CHECK_EQ_STR(refs(), "46-53 0123 i");
+	CHECK_EQ_STR(blobs(), "0123456789abcdef0123456789abcdef");
+	CHECK_OK(parse("> - [ ] ![скан](blob:0123456789abcdef0123456789abcdef)\n> | a | ![b](blob:ffffffffffffffffffffffffffffffff) |\n"));
+	CHECK_EQ_STR(refs(), "8-54 0123 i,63-106 ffff i");
+	CHECK_OK(parse(""));
+	CHECK_EQ_STR(refs(), "");
 }
 
 TEST(test_escapes) {
@@ -999,6 +1051,7 @@ int main(void) {
 	RUN(test_links);
 	RUN(test_autolinks);
 	RUN(test_images_and_blobs);
+	RUN(test_blob_refs);
 	RUN(test_escapes);
 	RUN(test_tags);
 	RUN(test_title);

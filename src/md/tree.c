@@ -104,19 +104,44 @@ static bool ascii_ieq(const uint8_t *s, const char *lit, size_t n) {
 
 static bool is_hex(uint8_t x) { return (x >= '0' && x <= '9') || (x >= 'a' && x <= 'f') || (x >= 'A' && x <= 'F'); }
 
-// a link destination [a, b) that is "blob:" and 32 hex digits, maybe in <>
-static int blob_link(struct ctx *c, uint32_t a, uint32_t b) {
+// the byte offset of the hex digits if the link destination [a, b) is "blob:" and 32 hex digits,
+// maybe in <>; UINT32_MAX if not
+static uint32_t blob_hex(const struct ctx *c, uint32_t a, uint32_t b) {
 	if (b - a >= 2 && c->s[a] == '<' && c->s[b - 1] == '>') {
 		a++;
 		b--;
 	}
 	if (b - a != 5 + BRS_ID_HEX_LEN || !ascii_ieq(c->s + a, "blob:", 5))
-		return BRS_OK;
+		return UINT32_MAX;
 	for (uint32_t i = a + 5; i < b; i++)
 		if (!is_hex(c->s[i]))
-			return BRS_OK;
+			return UINT32_MAX;
+	return a + 5;
+}
+
+static int blob_link(struct ctx *c, uint32_t a, uint32_t b) {
+	const uint32_t hex = blob_hex(c, a, b);
+	if (hex == UINT32_MAX)
+		return BRS_OK;
 	BRS_TRY(MD_RESERVE(&c->m->blobs, 1));
-	c->m->blobs.v[c->m->blobs.n++] = a + 5;
+	c->m->blobs.v[c->m->blobs.n++] = hex;
+	return BRS_OK;
+}
+
+// an attachment link [a, e) to the blob whose hex starts at byte hex (UINT32_MAX: none)
+static int blob_ref(struct ctx *c, uint32_t a, uint32_t e, uint32_t hex, bool image) {
+	if (hex == UINT32_MAX)
+		return BRS_OK;
+	BRS_TRY(MD_RESERVE(&c->m->refs, 1));
+	struct brs_md_blob_ref_t *r = &c->m->refs.v[c->m->refs.n++];
+	r->start					= a;
+	r->end						= e;
+	r->image					= image;
+	for (uint32_t i = 0; i < BRS_ID_HEX_LEN; i++) {
+		const uint8_t x = c->s[hex + i];
+		r->id[i]		= (char)(x >= 'A' && x <= 'F' ? x - 'A' + 'a' : x);
+	}
+	r->id[BRS_ID_HEX_LEN] = 0;
 	return BRS_OK;
 }
 
@@ -154,16 +179,28 @@ static uint64_t label_hash(const uint8_t *s, uint32_t a, uint32_t b) {
 	return h;
 }
 
-static int u64_cmp(const void *pa, const void *pb) {
-	const uint64_t a = *(const uint64_t *)pa, b = *(const uint64_t *)pb;
-	return a < b ? -1 : a > b;
+static int label_cmp(const void *pa, const void *pb) {
+	const struct md_label *a = pa, *b = pb;
+	if (a->hash != b->hash)
+		return a->hash < b->hash ? -1 : 1;
+	return a->pos < b->pos ? -1 : a->pos > b->pos;
 }
 
-static bool label_defined(const struct ctx *c, uint32_t a, uint32_t b) {
-	if (a >= b || !c->m->labels.n) // bsearch's array is nonnull in glibc, even when empty
-		return false;
-	const uint64_t h = label_hash(c->s, a, b);
-	return bsearch(&h, c->m->labels.v, c->m->labels.n, sizeof h, u64_cmp) != NULL;
+// the first definition of the label [a, b), or NULL
+static const struct md_label *label_find(const struct ctx *c, uint32_t a, uint32_t b) {
+	if (a >= b || !c->m->labels.n)
+		return NULL;
+	const uint64_t h		 = label_hash(c->s, a, b);
+	const struct md_label *v = c->m->labels.v;
+	size_t lo = 0, hi = c->m->labels.n;
+	while (lo < hi) {
+		const size_t mid = lo + (hi - lo) / 2;
+		if (v[mid].hash < h)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < c->m->labels.n && v[lo].hash == h ? &v[lo] : NULL;
 }
 
 // definitions may follow their use, so they are collected first; they live in container blocks only
@@ -177,18 +214,23 @@ static int collect_labels(struct ctx *c, TSNode root) {
 		bool descend =
 				t == bs->document || t == bs->section || t == bs->block_quote || t == bs->list || t == bs->list_item || ts_node_is_error(n);
 		if (t == bs->linkdef) {
-			descend = false;
+			descend			  = false;
+			struct md_label l = {0, ts_node_start_byte(n), UINT32_MAX};
+			bool named		  = false;
 			ts_tree_cursor_reset(&c->aux, n);
 			if (ts_tree_cursor_goto_first_child(&c->aux))
 				do {
-					const TSNode ch = ts_tree_cursor_current_node(&c->aux);
-					if (ts_node_symbol(ch) != bs->link_label)
-						continue;
+					const TSNode ch	  = ts_tree_cursor_current_node(&c->aux);
+					const TSSymbol cs = ts_node_symbol(ch);
 					const uint32_t a = ts_node_start_byte(ch), b = ts_node_end_byte(ch);
-					if (b - a >= 2 && (rc = MD_RESERVE(&c->m->labels, 1)) >= 0)
-						c->m->labels.v[c->m->labels.n++] = label_hash(c->s, a + 1, b - 1);
-					break;
+					if (cs == bs->link_label && !named && b - a >= 2) {
+						l.hash = label_hash(c->s, a + 1, b - 1);
+						named  = true;
+					} else if (cs == bs->link_dest)
+						l.blob = blob_hex(c, a, b);
 				} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+			if (named && (rc = MD_RESERVE(&c->m->labels, 1)) >= 0)
+				c->m->labels.v[c->m->labels.n++] = l;
 			if (rc < 0)
 				break;
 		}
@@ -201,7 +243,7 @@ static int collect_labels(struct ctx *c, TSNode root) {
 done:
 	ts_tree_cursor_delete(&cur);
 	if (c->m->labels.n > 1)
-		qsort(c->m->labels.v, c->m->labels.n, sizeof *c->m->labels.v, u64_cmp);
+		qsort(c->m->labels.v, c->m->labels.n, sizeof *c->m->labels.v, label_cmp);
 	return rc;
 }
 
@@ -250,13 +292,14 @@ static int link(struct ctx *c, TSNode n, bool image, bool *descend) {
 			}
 		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
 
-	bool resolved = paren;
-	if (!resolved && label)
-		resolved = label_defined(c, label_a + 1, label_b > label_a ? label_b - 1 : label_a);
-	else if (!resolved && text)
-		resolved = label_defined(c, text_a, text_b);
-	if (!resolved)
+	const struct md_label *def = NULL;
+	if (!paren && label)
+		def = label_find(c, label_a + 1, label_b > label_a ? label_b - 1 : label_a);
+	else if (!paren && text)
+		def = label_find(c, text_a, text_b);
+	if (!paren && !def)
 		return BRS_OK;
+	BRS_TRY(blob_ref(c, a, e, paren ? (dest ? blob_hex(c, dest_a, dest_b) : UINT32_MAX) : def->blob, image));
 
 	if (image)
 		BRS_TRY(span(c, a, e, BRS_MD_IMAGE, 0));
@@ -332,7 +375,10 @@ static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 		BRS_TRY(span(c, a + 1, e - 1, BRS_MD_LINK, 0));
 		BRS_TRY(marker(c, e - 1, e, false));
 		BRS_TRY(opaque(c, a, e));
-		return t == is->uri_autolink ? blob_link(c, a + 1, e - 1) : BRS_OK;
+		if (t != is->uri_autolink)
+			return BRS_OK;
+		BRS_TRY(blob_ref(c, a, e, blob_hex(c, a + 1, e - 1), false));
+		return blob_link(c, a + 1, e - 1);
 	}
 	if (t == is->html_tag) {
 		*descend = false;

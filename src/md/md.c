@@ -217,6 +217,7 @@ void brs_md_free(brs_md_t *m) {
 	free(m->opaque.v);
 	free(m->tags.v);
 	free(m->blobs.v);
+	free(m->refs.v);
 	free(m->labels.v);
 	free(m->bounds.v);
 	free(m->stack.v);
@@ -240,6 +241,7 @@ static void reset(brs_md_t *m) {
 	m->opaque.n = 0;
 	m->tags.n	= 0;
 	m->blobs.n	= 0;
+	m->refs.n	= 0;
 	m->labels.n = 0;
 	m->bounds.n = 0;
 }
@@ -324,6 +326,10 @@ static int finish(brs_md_t *m) {
 	m->spans.n = m->raw.n;
 	for (size_t i = 0; i < m->tasks.n; i++)
 		m->tasks.v[i].pos = to_cp(m, m->tasks.v[i].pos);
+	for (size_t i = 0; i < m->refs.n; i++) {
+		m->refs.v[i].start = to_cp(m, m->refs.v[i].start);
+		m->refs.v[i].end   = to_cp(m, m->refs.v[i].end);
+	}
 	return BRS_OK;
 }
 
@@ -357,6 +363,11 @@ int brs_md_parse(brs_md_t *m, const char *utf8, size_t len) {
 const struct brs_md_span_t *brs_md_spans(const brs_md_t *m, size_t *n) {
 	*n = m->spans.n;
 	return m->spans.v;
+}
+
+const struct brs_md_blob_ref_t *brs_md_blob_refs(const brs_md_t *m, size_t *n) {
+	*n = m->refs.n;
+	return m->refs.v;
 }
 
 const struct brs_md_task_t *brs_md_tasks(const brs_md_t *m, size_t *n) {
