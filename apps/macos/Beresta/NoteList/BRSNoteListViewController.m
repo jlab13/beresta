@@ -161,7 +161,9 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 - (void)keyDown:(NSEvent *)event {
 	NSString *chars = event.charactersIgnoringModifiers;
 	unichar c		= chars.length ? [chars characterAtIndex:0] : 0;
-	if ((c == NSDeleteCharacter || c == NSDeleteFunctionKey) && !(event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask)) {
+	// ⌫ and ⌘⌫ here only: as a menu key equivalent ⌘⌫ would trash the note from any text field
+	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagFunction;
+	if ((c == NSDeleteCharacter || c == NSDeleteFunctionKey) && (mods == 0 || mods == NSEventModifierFlagCommand)) {
 		[NSApp sendAction:@selector(trashNote:) to:nil from:self];
 		return;
 	}

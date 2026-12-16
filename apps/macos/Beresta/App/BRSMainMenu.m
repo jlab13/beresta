@@ -114,7 +114,9 @@ NSMenu *BRSMakeMainMenu(void) {
 	/* note */
 	m = submenu(bar, T(@"Note"));
 	item(m, T(@"Pin Note"), @selector(togglePinned:), @"p", cmd | opt);
-	item(m, T(@"Delete Note"), @selector(trashNote:), @"\b", cmd);
+	// no ⌘⌫: in a text field (search, rename, find) it deletes to the line start; the list
+	// takes ⌫ and ⌘⌫ itself
+	item(m, T(@"Delete Note"), @selector(trashNote:), @"", 0);
 	item(m, T(@"Recover Note"), @selector(restoreNote:), @"", 0);
 	item(m, T(@"Delete Permanently"), @selector(purgeNote:), @"", 0);
 
