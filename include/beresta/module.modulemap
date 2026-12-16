@@ -1,0 +1,8 @@
+// Swift: `import Beresta` with include/ and include/beresta/ on the search path
+// (swiftc -I include -I include/beresta; in Xcode: Import Paths and Header Search Paths)
+module Beresta {
+    header "beresta.h"
+    header "errors.h"
+    header "sync.h"
+    export *
+}

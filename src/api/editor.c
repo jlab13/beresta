@@ -8,22 +8,50 @@
 
 
 /* =========================================================
- * the editor of one note
+ * the editors of the notes
  *
- * The store works in code points; UIKit and AppKit count UTF-16 code units. The editor keeps a
- * mirror of the text as the UI has it, so it can convert the positions of a change against the
+ * The store works in code points; UIKit and AppKit count UTF-16 code units. Each editor keeps a
+ * mirror of the text as its UI has it, so it can convert the positions of a change against the
  * text before the change (a deletion's length in UTF-16 needs the deleted characters).
+ *
+ * The editors of one note (two windows) share one store document: an edit made through one
+ * reaches the others like a remote one, each in its own unit. Undo is the document's.
+ *
+ * Outside a remote-edit callback every mirror equals the document's text, except a stale one
+ * (it missed a change: out of memory, or a failed edit the UI had made already): settle() gives
+ * its UI the whole text in one delta and takes the document's text again.
  * ========================================================= */
 
-struct brs_editor_t {
+typedef void (*undo_state_cb)(void *arg, bool can_undo, bool can_redo);
+
+struct api_doc_t {
 	brs_lib_t *lib;
+	struct api_doc_t *next;
+	brs_id_t note;
 	brs_doc_t *doc;
+	brs_editor_t *editors;
+	// the store's deltas are not for the mirrors: an edit through an editor is under way, and
+	// the editor tells the others itself (or puts its UI's text back if the edit fails)
+	bool quiet;
+	bool can_undo, can_redo; // as the editors were last told
+};
+
+struct brs_editor_t {
+	struct api_doc_t *doc; // NULL once the library is closed (detached)
+	brs_editor_t *next;	   // the other editors of the note
 	enum brs_unit_t unit;
-	brs_buf_t text; // the mirror, UTF-8
+	brs_buf_t text; // the mirror, UTF-8 (never NULL data)
 	size_t cps;		// its length in code points
-	bool stale;		// the mirror missed a change (out of memory): take the document's text again
+	size_t u16;		// and in UTF-16 code units
+	bool stale;		// the mirror missed a change: its UI has ui_len units, settle() fixes it
+	size_t ui_len;
 	brs_remote_edit_cb cb;
 	void *cb_arg;
+	undo_state_cb undo_cb;
+	void *undo_arg;
+	// what an undo or redo of this editor changed, in its unit
+	bool tracking, touched;
+	size_t r_start, r_end;
 	struct brs_span_t *spans; // in the editor's unit, valid while spans_ok
 	size_t n_spans, cap_spans;
 	bool spans_ok;
@@ -36,54 +64,111 @@ struct brs_editor_t {
  * the mirror and units
  * ========================================================= */
 
+static const char *mirror(const brs_editor_t *ed) { return (const char *)ed->text.data; }
+
+static size_t units_of(const brs_editor_t *ed, const char *s, size_t len) {
+	return ed->unit == BRS_UNIT_UTF16 ? brs_utf16_len(s, len) : brs_utf8_count(s, len);
+}
+
+// the length of the UI's text
+static size_t ui_length(const brs_editor_t *ed) {
+	if (ed->stale)
+		return ed->ui_len;
+	return ed->unit == BRS_UNIT_UTF16 ? ed->u16 : ed->cps;
+}
+
+// the mirror becomes the document's text (on failure it stays stale)
 static int mirror_reset(brs_editor_t *ed) {
 	size_t len;
-	const char *text = brs_doc_text(ed->doc, &len);
+	const char *text = brs_doc_text(ed->doc->doc, &len);
+	ed->spans_ok	 = false;
+	if (!text)
+		return BRS_ERR_NOMEM;
 	brs_buf_reset(&ed->text);
 	BRS_TRY(brs_buf_append(&ed->text, text, len));
-	ed->cps		 = brs_doc_length(ed->doc);
-	ed->stale	 = false;
-	ed->spans_ok = false;
+	BRS_TRY(brs_buf_cstr(&ed->text));
+	ed->cps	  = brs_utf8_count(text, len);
+	ed->u16	  = brs_utf16_len(text, len);
+	ed->stale = false;
 	return BRS_OK;
 }
 
-static int mirror_sync(brs_editor_t *ed) { return ed->stale ? mirror_reset(ed) : BRS_OK; }
-
-static const char *mirror(const brs_editor_t *ed) { return ed->text.len ? (const char *)ed->text.data : ""; }
-
-// replace del code points at pos with ins
+// replace del code points at pos with ins; pos + del <= cps. Nothing changes on failure
 static int mirror_splice(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t len) {
-	const size_t b0 = brs_utf8_offset(mirror(ed), ed->text.len, pos);
-	const size_t b1 = brs_utf8_offset(mirror(ed), ed->text.len, pos + del);
-	const size_t n	= ed->text.len - (b1 - b0) + len;
-	if (len > b1 - b0)
-		BRS_TRY(brs_buf_reserve(&ed->text, len - (b1 - b0)));
+	const char *m	   = mirror(ed);
+	const size_t b0	   = brs_utf8_offset(m, ed->text.len, pos);
+	const size_t b1	   = brs_utf8_offset(m, ed->text.len, pos + del);
+	const size_t gone  = brs_utf16_len(m + b0, b1 - b0);
+	const size_t added = len > b1 - b0 ? len - (b1 - b0) : 0;
+	// one more for the NUL of brs_editor_text()
+	BRS_TRY(brs_buf_reserve(&ed->text, added + 1));
 	memmove(ed->text.data + b0 + len, ed->text.data + b1, ed->text.len - b1);
-	memcpy(ed->text.data + b0, ins, len);
-	ed->text.len = n;
-	ed->cps		 = ed->cps - del + brs_utf8_count(ins, len);
+	if (len)
+		memcpy(ed->text.data + b0, ins, len);
+	ed->text.len				= ed->text.len - (b1 - b0) + len;
+	ed->text.data[ed->text.len] = 0;
+	ed->cps						= ed->cps - del + brs_utf8_count(ins, len);
+	ed->u16						= ed->u16 - gone + brs_utf16_len(ins, len);
+	ed->spans_ok				= false;
 	return BRS_OK;
 }
 
+// a position in the editor's unit as a code point: BRS_ERR_RANGE past the end or between the
+// two halves of a surrogate pair (half a character, which the core cannot hold)
 static int unit_to_cp(const brs_editor_t *ed, size_t pos, size_t *cp) {
+	if (pos > ui_length(ed))
+		return BRS_ERR_RANGE;
 	if (ed->unit == BRS_UNIT_CODEPOINT) {
-		if (pos > ed->cps)
-			return BRS_ERR_RANGE;
 		*cp = pos;
 		return BRS_OK;
 	}
-	if (pos > brs_utf16_len(mirror(ed), ed->text.len))
+	const uint8_t *p = (const uint8_t *)mirror(ed), *end = p + ed->text.len;
+	size_t u = 0, c = 0;
+	while (u < pos && p < end) {
+		uint32_t v;
+		const size_t n = brs_utf8_decode(p, (size_t)(end - p), &v);
+		p += n ? n : 1;
+		u += n && v >= 0x10000 ? 2 : 1;
+		c++;
+	}
+	if (u != pos)
 		return BRS_ERR_RANGE;
-	*cp = brs_utf16_to_cp(mirror(ed), ed->text.len, pos);
+	*cp = c;
 	return BRS_OK;
 }
 
 static size_t cp_to_unit(const brs_editor_t *ed, size_t cp) {
+	cp = MIN(cp, ed->cps);
 	return ed->unit == BRS_UNIT_CODEPOINT ? cp : brs_cp_to_utf16(mirror(ed), ed->text.len, cp);
 }
 
-// a change the UI did not make: convert it against the mirror, apply it there, tell the UI
+// p after the change "del units at pos replaced by ins units"; inside the deleted part it goes
+// to the start (or the end) of the insert
+static size_t map_through(size_t p, size_t pos, size_t del, size_t ins, bool to_end) {
+	if (p <= pos)
+		return p;
+	if (p >= pos + del)
+		return p - del + ins;
+	return to_end ? pos + ins : pos;
+}
+
+static void deliver(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t len) {
+	if (!ed->cb)
+		return;
+	brs_lib_t *lib = ed->doc->lib;
+	lib->delivering++;
+	ed->cb(ed->cb_arg, pos, del, ins, len);
+	lib->delivering--;
+}
+
+// a change the UI did not make, in code points of the mirror: convert it against the mirror,
+// apply it there, tell the UI
 static void report(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t len) {
+	if (ed->stale)
+		return; // settle() gives the UI the whole text
+	// a delta that does not fit (the store reloaded after a failure) replaces what is there
+	pos			= MIN(pos, ed->cps);
+	del			= MIN(del, ed->cps - pos);
 	size_t upos = pos, udel = del;
 	if (ed->unit == BRS_UNIT_UTF16) {
 		const size_t b0 = brs_utf8_offset(mirror(ed), ed->text.len, pos);
@@ -91,54 +176,209 @@ static void report(brs_editor_t *ed, size_t pos, size_t del, const char *ins, si
 		upos			= brs_utf16_len(mirror(ed), b0);
 		udel			= brs_utf16_len(mirror(ed) + b0, b1 - b0);
 	}
-	if (mirror_splice(ed, pos, del, ins, len) < 0)
-		ed->stale = true;
-	ed->spans_ok = false;
-	if (ed->cb)
-		ed->cb(ed->cb_arg, upos, udel, ins, len);
+	const size_t uins = units_of(ed, ins, len);
+	if (mirror_splice(ed, pos, del, ins, len) < 0) {
+		ed->ui_len = ui_length(ed);
+		ed->stale  = true;
+		return;
+	}
+	if (ed->tracking) {
+		if (ed->touched) {
+			ed->r_start = MIN(map_through(ed->r_start, upos, udel, uins, false), upos);
+			ed->r_end	= MAX(map_through(ed->r_end, upos, udel, uins, true), upos + uins);
+		} else {
+			ed->r_start = upos;
+			ed->r_end	= upos + uins;
+			ed->touched = true;
+		}
+	}
+	deliver(ed, upos, udel, ins, len);
 }
 
+// a stale mirror (or one out of step with the document) takes the document's text, and the UI
+// gets it as one delta over its whole text
+static void settle(brs_editor_t *ed, bool verify) {
+	if (!ed->stale) {
+		size_t len;
+		const char *text = verify ? brs_doc_text(ed->doc->doc, &len) : NULL;
+		const bool same	 = verify ? text && len == ed->text.len && !memcmp(text, mirror(ed), len) : ed->cps == brs_doc_length(ed->doc->doc);
+		if (same)
+			return;
+		ed->ui_len = ui_length(ed);
+		ed->stale  = true;
+	}
+	const size_t ui_len = ed->ui_len;
+	if (mirror_reset(ed) < 0) {
+		// out of memory: hand the document's text over directly and stay stale
+		size_t len;
+		const char *text = brs_doc_text(ed->doc->doc, &len);
+		if (text) {
+			ed->ui_len = units_of(ed, text, len);
+			deliver(ed, 0, ui_len, text, len);
+		}
+		return;
+	}
+	deliver(ed, 0, ui_len, mirror(ed), ed->text.len);
+}
+
+// the UI made an edit the core does not have: it gets the core's text back over its ui_len units
+static void put_back(brs_editor_t *ed, size_t ui_len) {
+	ed->ui_len = ui_len;
+	ed->stale  = true;
+	settle(ed, false);
+}
+
+static void undo_state(struct api_doc_t *doc) {
+	const bool u = brs_doc_can_undo(doc->doc), r = brs_doc_can_redo(doc->doc);
+	if (u == doc->can_undo && r == doc->can_redo)
+		return;
+	doc->can_undo = u;
+	doc->can_redo = r;
+	for (brs_editor_t *ed = doc->editors; ed; ed = ed->next)
+		if (ed->undo_cb)
+			ed->undo_cb(ed->undo_arg, u, r);
+}
+
+// after anything that changed the note
+static void doc_settle(struct api_doc_t *doc, bool verify) {
+	for (brs_editor_t *ed = doc->editors; ed; ed = ed->next)
+		settle(ed, verify);
+	undo_state(doc);
+}
+
+void api_docs_settle(brs_lib_t *lib) {
+	for (struct api_doc_t *doc = lib->docs; doc; doc = doc->next)
+		doc_settle(doc, false);
+}
+
+// the store's deltas: remote changes, undo, redo, toggle_task
 static void doc_change(void *arg, const struct brs_text_change_t *ch) {
-	report(arg, ch->pos, ch->del, ch->ins ? ch->ins : "", ch->ins_len);
+	struct api_doc_t *doc = arg;
+	if (doc->quiet)
+		return;
+	for (brs_editor_t *ed = doc->editors; ed; ed = ed->next)
+		report(ed, ch->pos, ch->del, ch->ins ? ch->ins : "", ch->ins_len);
+}
+
+// an editor that may be used now: attached, not from inside a remote-edit callback, in step
+static int ready(brs_editor_t *ed) {
+	if (!ed->doc || ed->doc->lib->delivering)
+		return BRS_ERR_STATE;
+	settle(ed, false);
+	return ed->stale ? BRS_ERR_NOMEM : BRS_OK;
 }
 
 
 /* =========================================================
- * open, read, edit
+ * open and close
  * ========================================================= */
 
+static struct api_doc_t *doc_find(brs_lib_t *lib, const brs_id_t *note) {
+	for (struct api_doc_t *doc = lib->docs; doc; doc = doc->next)
+		if (brs_id_eq(&doc->note, note))
+			return doc;
+	return NULL;
+}
+
+static void doc_free(struct api_doc_t *doc) {
+	for (struct api_doc_t **p = &doc->lib->docs; *p; p = &(*p)->next)
+		if (*p == doc) {
+			*p = doc->next;
+			break;
+		}
+	brs_doc_close(doc->doc);
+	free(doc);
+}
+
+static int doc_get(brs_lib_t *lib, const brs_id_t *note, struct api_doc_t **out) {
+	struct api_doc_t *doc = doc_find(lib, note);
+	if (doc) {
+		*out = doc;
+		return BRS_OK;
+	}
+	doc = calloc(1, sizeof *doc);
+	if (!doc)
+		return BRS_ERR_NOMEM;
+	const int rc = brs_doc_open(lib->store, note, &doc->doc);
+	if (rc < 0) {
+		free(doc);
+		return rc;
+	}
+	doc->lib	  = lib;
+	doc->note	  = *note;
+	doc->can_undo = brs_doc_can_undo(doc->doc);
+	doc->can_redo = brs_doc_can_redo(doc->doc);
+	brs_doc_set_listener(doc->doc, doc_change, doc);
+	doc->next = lib->docs;
+	lib->docs = doc;
+	*out	  = doc;
+	return BRS_OK;
+}
+
 int brs_editor_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, brs_editor_t **out) {
-	if (unit != BRS_UNIT_UTF16 && unit != BRS_UNIT_CODEPOINT)
+	if (!out || (unit != BRS_UNIT_UTF16 && unit != BRS_UNIT_CODEPOINT))
 		return BRS_ERR_INVALID;
+	*out = NULL;
+	if (lib->delivering)
+		return BRS_ERR_STATE;
 	brs_id_t nid;
 	BRS_TRY(api_note_id_in(note, &nid));
 	brs_editor_t *ed = calloc(1, sizeof *ed);
 	if (!ed)
 		return BRS_ERR_NOMEM;
-	ed->lib	 = lib;
 	ed->unit = unit;
 	brs_buf_init(&ed->text);
-	int rc = brs_doc_open(lib->store, &nid, &ed->doc);
+	struct api_doc_t *doc;
+	int rc = brs_buf_reserve(&ed->text, 1);
 	if (rc >= 0)
-		rc = mirror_reset(ed);
+		rc = doc_get(lib, &nid, &doc);
+	if (rc >= 0) {
+		ed->doc = doc;
+		rc		= mirror_reset(ed);
+		if (rc < 0 && !doc->editors)
+			doc_free(doc);
+	}
 	if (rc < 0) {
+		ed->doc = NULL;
 		brs_editor_close(ed);
 		return rc;
 	}
-	brs_doc_set_listener(ed->doc, doc_change, ed);
-	*out = ed;
+	ed->next	 = doc->editors;
+	doc->editors = ed;
+	*out		 = ed;
 	return BRS_OK;
 }
 
 void brs_editor_close(brs_editor_t *ed) {
 	if (!ed)
 		return;
-	if (ed->doc)
-		brs_doc_close(ed->doc);
+	struct api_doc_t *doc = ed->doc;
+	if (doc) {
+		for (brs_editor_t **p = &doc->editors; *p; p = &(*p)->next)
+			if (*p == ed) {
+				*p = ed->next;
+				break;
+			}
+		if (!doc->editors)
+			doc_free(doc);
+	}
 	brs_buf_free(&ed->text);
 	free(ed->spans);
 	free(ed->map);
 	free(ed);
+}
+
+void api_docs_close(brs_lib_t *lib) {
+	while (lib->docs) {
+		struct api_doc_t *doc = lib->docs;
+		for (brs_editor_t *ed = doc->editors, *next; ed; ed = next) {
+			next	 = ed->next;
+			ed->doc	 = NULL;
+			ed->next = NULL;
+		}
+		doc->editors = NULL;
+		doc_free(doc);
+	}
 }
 
 void brs_editor_on_remote_edit(brs_editor_t *ed, brs_remote_edit_cb cb, void *arg) {
@@ -146,37 +386,66 @@ void brs_editor_on_remote_edit(brs_editor_t *ed, brs_remote_edit_cb cb, void *ar
 	ed->cb_arg = arg;
 }
 
+void brs_editor_on_undo_state(brs_editor_t *ed, void (*cb)(void *arg, bool can_undo, bool can_redo), void *arg) {
+	ed->undo_cb	 = cb;
+	ed->undo_arg = arg;
+}
+
 int brs_editor_text(brs_editor_t *ed, const char **text, size_t *len) {
-	BRS_TRY(mirror_sync(ed));
-	BRS_TRY(brs_buf_cstr(&ed->text));
-	*text = (const char *)ed->text.data;
+	if (!text || !ed->doc)
+		return BRS_ERR_STATE;
+	// from a remote-edit callback: the mirror is the UI's text after the delta, as it should be
+	if (!ed->doc->lib->delivering)
+		BRS_TRY(ready(ed));
+	*text = mirror(ed);
 	if (len)
 		*len = ed->text.len;
 	return BRS_OK;
 }
 
-size_t brs_editor_length(brs_editor_t *ed) {
-	if (mirror_sync(ed) < 0)
-		return brs_doc_length(ed->doc);
-	return ed->unit == BRS_UNIT_CODEPOINT ? ed->cps : brs_utf16_len(mirror(ed), ed->text.len);
-}
+size_t brs_editor_length(brs_editor_t *ed) { return ed->doc ? ui_length(ed) : 0; }
+
+
+/* =========================================================
+ * edits of the user
+ * ========================================================= */
 
 int brs_editor_replace(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t ins_len) {
+	BRS_TRY(ready(ed));
 	if (!ins && ins_len)
 		return BRS_ERR_INVALID;
-	if (pos + del < pos)
+	if (!ins)
+		ins = "";
+	if (!brs_utf8_valid(ins, ins_len))
+		return BRS_ERR_INVALID;
+	const size_t len = ui_length(ed);
+	if (pos > len || del > len - pos)
 		return BRS_ERR_RANGE;
-	BRS_TRY(mirror_sync(ed));
+	// from here on the UI's text is known: it has the edit already
+	const size_t ui_len = len - del + units_of(ed, ins, ins_len);
 	size_t cp, end;
-	BRS_TRY(unit_to_cp(ed, pos, &cp));
-	BRS_TRY(unit_to_cp(ed, pos + del, &end));
-	const int rc = brs_doc_edit(ed->doc, cp, end - cp, ins ? ins : "", ins_len);
-	if (rc != BRS_OK)
-		return rc == BRS_DONE ? BRS_OK : rc;
-	if (mirror_splice(ed, cp, end - cp, ins ? ins : "", ins_len) < 0)
-		ed->stale = true;
-	ed->spans_ok = false;
-	return BRS_OK;
+	if (unit_to_cp(ed, pos, &cp) < 0 || unit_to_cp(ed, pos + del, &end) < 0) {
+		put_back(ed, ui_len);
+		return BRS_ERR_RANGE;
+	}
+	if (end == cp && !ins_len)
+		return BRS_OK;
+	if (mirror_splice(ed, cp, end - cp, ins, ins_len) < 0) {
+		put_back(ed, ui_len);
+		return BRS_ERR_NOMEM;
+	}
+	struct api_doc_t *doc = ed->doc;
+	doc->quiet			  = true;
+	const int rc		  = brs_doc_edit(doc->doc, cp, end - cp, ins, ins_len);
+	doc->quiet			  = false;
+	if (rc < 0)
+		put_back(ed, ui_len);
+	else
+		for (brs_editor_t *o = doc->editors; o; o = o->next)
+			if (o != ed)
+				report(o, cp, end - cp, ins, ins_len);
+	doc_settle(doc, rc < 0);
+	return rc < 0 ? rc : BRS_OK;
 }
 
 
@@ -235,6 +504,8 @@ static enum brs_style_t style_of(unsigned kind) {
 
 // code point -> UTF-16 offset for every position of the mirror (cps + 1 entries)
 static int build_map(brs_editor_t *ed) {
+	if (ed->cps >= SIZE_MAX / sizeof *ed->map)
+		return BRS_ERR_NOMEM;
 	if (ed->cap_map < ed->cps + 1) {
 		uint32_t *m = realloc(ed->map, (ed->cps + 1) * sizeof *m);
 		if (!m)
@@ -249,18 +520,19 @@ static int build_map(brs_editor_t *ed) {
 		uint32_t c;
 		const size_t n = brs_utf8_decode(p, (size_t)(end - p), &c);
 		p += n ? n : 1;
-		u16 += c >= 0x10000 ? 2 : 1;
+		u16 += n && c >= 0x10000 ? 2 : 1;
 	}
-	ed->map[cp] = (uint32_t)u16;
+	while (cp <= ed->cps)
+		ed->map[cp++] = (uint32_t)u16;
 	return BRS_OK;
 }
 
 int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *n) {
-	BRS_TRY(mirror_sync(ed));
+	BRS_TRY(ready(ed));
 	if (!ed->spans_ok) {
 		const struct brs_md_span_t *ms;
 		size_t count;
-		BRS_TRY(brs_doc_spans(ed->doc, &ms, &count));
+		BRS_TRY(brs_doc_spans(ed->doc->doc, &ms, &count));
 		if (ed->cap_spans < count) {
 			struct brs_span_t *s = realloc(ed->spans, count * sizeof *s);
 			if (!s)
@@ -294,33 +566,47 @@ int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *
  * undo, tasks, attachments, cursors
  * ========================================================= */
 
-static int undo_redo(brs_editor_t *ed, size_t *pos, int (*fn)(brs_doc_t *, size_t *)) {
-	BRS_TRY(mirror_sync(ed));
+static int undo_redo(brs_editor_t *ed, size_t *start, size_t *end, int (*fn)(brs_doc_t *, size_t *)) {
+	BRS_TRY(ready(ed));
 	size_t cp	 = 0;
-	const int rc = fn(ed->doc, &cp);
+	ed->tracking = true;
+	ed->touched	 = false;
+	const int rc = fn(ed->doc->doc, &cp);
+	ed->tracking = false;
+	doc_settle(ed->doc, rc < 0);
 	if (rc != BRS_OK)
 		return rc;
-	// the changes came through doc_change: the mirror is the new text
-	if (pos)
-		*pos = cp_to_unit(ed, MIN(cp, ed->cps));
+	// the changes came through doc_change: the mirror is the new text, the range is in it
+	size_t s = ed->r_start, e = ed->r_end;
+	if (!ed->touched || ed->stale || e > ui_length(ed))
+		s = e = cp_to_unit(ed, cp);
+	if (start)
+		*start = s;
+	if (end)
+		*end = e;
 	return BRS_OK;
 }
 
-int brs_editor_undo(brs_editor_t *ed, size_t *pos) { return undo_redo(ed, pos, brs_doc_undo); }
+int brs_editor_undo(brs_editor_t *ed, size_t *start, size_t *end) { return undo_redo(ed, start, end, brs_doc_undo); }
 
-int brs_editor_redo(brs_editor_t *ed, size_t *pos) { return undo_redo(ed, pos, brs_doc_redo); }
+int brs_editor_redo(brs_editor_t *ed, size_t *start, size_t *end) { return undo_redo(ed, start, end, brs_doc_redo); }
 
-bool brs_editor_can_undo(brs_editor_t *ed) { return brs_doc_can_undo(ed->doc); }
+bool brs_editor_can_undo(brs_editor_t *ed) { return ed->doc && brs_doc_can_undo(ed->doc->doc); }
 
-bool brs_editor_can_redo(brs_editor_t *ed) { return brs_doc_can_redo(ed->doc); }
+bool brs_editor_can_redo(brs_editor_t *ed) { return ed->doc && brs_doc_can_redo(ed->doc->doc); }
 
-void brs_editor_break_undo(brs_editor_t *ed) { brs_doc_undo_boundary(ed->doc); }
+void brs_editor_break_undo(brs_editor_t *ed) {
+	if (ed->doc)
+		brs_doc_undo_boundary(ed->doc->doc);
+}
 
 int brs_editor_toggle_task(brs_editor_t *ed, size_t pos) {
-	BRS_TRY(mirror_sync(ed));
+	BRS_TRY(ready(ed));
 	size_t cp;
 	BRS_TRY(unit_to_cp(ed, pos, &cp));
-	return brs_doc_toggle_task(ed->doc, cp);
+	const int rc = brs_doc_toggle_task(ed->doc->doc, cp);
+	doc_settle(ed->doc, rc < 0);
+	return rc;
 }
 
 // [name](blob:<hex>), the name made safe for a link text
@@ -340,40 +626,57 @@ static int link_text(brs_buf_t *out, bool image, const char *name, const brs_id_
 	return brs_buf_printf(out, "](blob:%s)", hex);
 }
 
+// the thumbnail is a blob of its own, named after the file: "photo.jpg.thumb.png"
+static int add_thumb(brs_store_t *s, const void *thumb, size_t len, const char *name, brs_id_t *id) {
+	static const uint8_t png[] = {0x89, 'P', 'N', 'G'};
+	const bool is_png		   = len >= sizeof png && !memcmp(thumb, png, sizeof png);
+	brs_buf_t tname			   = BRS_BUF_INIT;
+	int rc					   = brs_buf_printf(&tname, "%s.thumb.%s", name, is_png ? "png" : "jpg");
+	if (rc >= 0)
+		rc = brs_buf_cstr(&tname);
+	if (rc >= 0)
+		rc = brs_store_blob_add_mem(s, thumb, len, is_png ? "image/png" : "image/jpeg", (const char *)tname.data, NULL, 0, 0, id);
+	brs_buf_free(&tname);
+	return rc;
+}
+
 int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *thumb,
 		size_t thumb_len, uint32_t width, uint32_t height) {
 	if (!file || !name || !mime || (!thumb && thumb_len))
 		return BRS_ERR_INVALID;
-	BRS_TRY(mirror_sync(ed));
+	BRS_TRY(ready(ed));
 	size_t cp;
 	BRS_TRY(unit_to_cp(ed, pos, &cp));
-	brs_store_t *s = ed->lib->store;
+	brs_store_t *s = ed->doc->lib->store;
 	brs_id_t thumb_id, id;
-	if (thumb_len) {
-		static const uint8_t png[] = {0x89, 'P', 'N', 'G'};
-		const bool is_png		   = thumb_len >= sizeof png && !memcmp(thumb, png, sizeof png);
-		BRS_TRY(brs_store_blob_add_mem(s, thumb, thumb_len, is_png ? "image/png" : "image/jpeg", name, NULL, 0, 0, &thumb_id));
-	}
+	if (thumb_len)
+		BRS_TRY(add_thumb(s, thumb, thumb_len, name, &thumb_id));
 	BRS_TRY(brs_store_blob_add(s, file, mime, name, thumb_len ? &thumb_id : NULL, width, height, &id));
-	brs_buf_t link = BRS_BUF_INIT;
-	int rc		   = link_text(&link, !strncmp(mime, "image/", 6), name, &id);
+	brs_buf_t link		  = BRS_BUF_INIT;
+	struct api_doc_t *doc = ed->doc;
+	int rc				  = link_text(&link, !strncmp(mime, "image/", 6), name, &id);
+	if (rc >= 0) {
+		doc->quiet = true;
+		rc		   = brs_doc_edit(doc->doc, cp, 0, (const char *)link.data, link.len);
+		doc->quiet = false;
+	}
+	// no editor typed the link: they all learn about it like about a remote change
 	if (rc >= 0)
-		rc = brs_doc_edit(ed->doc, cp, 0, (const char *)link.data, link.len);
-	// the UI did not type the link: it learns about it like about a remote change
-	if (rc == BRS_OK)
-		report(ed, cp, 0, (const char *)link.data, link.len);
+		for (brs_editor_t *o = doc->editors; o; o = o->next)
+			report(o, cp, 0, (const char *)link.data, link.len);
 	brs_buf_free(&link);
+	doc_settle(doc, rc < 0);
 	return rc < 0 ? rc : BRS_OK;
 }
 
 int brs_editor_cursor_save(brs_editor_t *ed, size_t pos, brs_cursor_t *cursor) {
-	BRS_TRY(mirror_sync(ed));
+	BRS_TRY(ready(ed));
 	size_t cp;
 	BRS_TRY(unit_to_cp(ed, pos, &cp));
 	struct brs_text_anchor_t a;
 	// stays after the character before it: text another device inserts right there goes after
 	// the caret, not under it
-	BRS_TRY(brs_doc_anchor(ed->doc, cp, -1, &a));
+	BRS_TRY(brs_doc_anchor(ed->doc->doc, cp, -1, &a));
 	cursor->opaque[0] = a.id.device;
 	cursor->opaque[1] = a.id.seq;
 	cursor->opaque[2] = (uint64_t)(int64_t)a.assoc;
@@ -381,13 +684,13 @@ int brs_editor_cursor_save(brs_editor_t *ed, size_t pos, brs_cursor_t *cursor) {
 }
 
 int brs_editor_cursor_pos(brs_editor_t *ed, const brs_cursor_t *cursor, size_t *pos) {
-	BRS_TRY(mirror_sync(ed));
+	BRS_TRY(ready(ed));
 	const struct brs_text_anchor_t a = {
 			.id	   = {.device = cursor->opaque[0], .seq = cursor->opaque[1]},
 			.assoc = (int8_t)(int64_t)cursor->opaque[2],
 	};
 	size_t cp;
-	BRS_TRY(brs_doc_anchor_pos(ed->doc, &a, &cp));
-	*pos = cp_to_unit(ed, MIN(cp, ed->cps));
+	BRS_TRY(brs_doc_anchor_pos(ed->doc->doc, &a, &cp));
+	*pos = cp_to_unit(ed, cp);
 	return BRS_OK;
 }

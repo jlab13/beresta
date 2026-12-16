@@ -160,7 +160,7 @@ static int u64_cmp(const void *pa, const void *pb) {
 }
 
 static bool label_defined(const struct ctx *c, uint32_t a, uint32_t b) {
-	if (a >= b)
+	if (a >= b || !c->m->labels.n) // bsearch's array is nonnull in glibc, even when empty
 		return false;
 	const uint64_t h = label_hash(c->s, a, b);
 	return bsearch(&h, c->m->labels.v, c->m->labels.n, sizeof h, u64_cmp) != NULL;

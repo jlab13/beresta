@@ -130,6 +130,9 @@ int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t **out) {
 void brs_lib_close(brs_lib_t *lib) {
 	if (!lib)
 		return;
+	api_worker_stop(lib);
+	// editors still open stay, detached: their owners free them later (Swift deinit order)
+	api_docs_close(lib);
 	api_sync_free(lib);
 	if (lib->store)
 		brs_store_close(lib->store);
@@ -137,7 +140,11 @@ void brs_lib_close(brs_lib_t *lib) {
 	free(lib);
 }
 
-int brs_lib_maintain(brs_lib_t *lib) { return brs_store_maintain(lib->store, NULL); }
+int brs_lib_maintain(brs_lib_t *lib) {
+	const int rc = brs_store_maintain(lib->store, NULL);
+	api_docs_settle(lib); // a purge clears the undo history of an open note
+	return rc;
+}
 
 int brs_lib_flush(brs_lib_t *lib) { return brs_store_flush(lib->store); }
 
@@ -298,7 +305,9 @@ int brs_note_restore(brs_lib_t *lib, const char *id) {
 int brs_note_purge(brs_lib_t *lib, const char *id) {
 	brs_id_t nid;
 	BRS_TRY(api_note_id_in(id, &nid));
-	return brs_store_note_purge(lib->store, &nid);
+	const int rc = brs_store_note_purge(lib->store, &nid);
+	api_docs_settle(lib);
+	return rc;
 }
 
 int brs_note_text(brs_lib_t *lib, const char *id, void (*cb)(void *arg, const char *text, size_t len), void *arg) {

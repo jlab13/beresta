@@ -26,7 +26,6 @@ struct brs_relay_t {
 	brs_buf_t scratch;
 };
 
-#define LIST_PAGES_MAX 100000
 #define LIST_RESTARTS 3
 
 static int relay_url(struct brs_relay_t *r, const char *kind, const char *path) {
@@ -42,6 +41,7 @@ static int relay_get(struct brs_relay_t *r, const struct brs_req_t *req, struct 
 			.url	   = (const char *)r->urlbuf.data,
 			.out	   = &r->net.base.body,
 			.save_path = req->save_path,
+			.max_len   = req->max_len,
 			.retry	   = true,
 	};
 	int rc = brs_http_header(&c.headers, "%s", r->auth);
@@ -158,7 +158,13 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 	brs_buf_t cursor  = BRS_BUF_INIT;
 	int rc			  = BRS_OK;
 	unsigned restarts = 0, pages = 0;
+	uint64_t used = 0;
 	for (;;) {
+		const uint64_t cap = brs_list_cap(BRS_LIST_PAGE_MAX, req->max_len, used);
+		if (!cap) {
+			rc = BRS_ERR_RANGE;
+			break;
+		}
 		brs_buf_reset(&r->urlbuf);
 		rc				= brs_buf_printf(&r->urlbuf, "%s/v1/l/%s", r->url, req->path);
 		const char *sep = "?";
@@ -180,6 +186,7 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 				.method	 = "GET",
 				.url	 = (const char *)r->urlbuf.data,
 				.out	 = &r->scratch,
+				.max_len = cap,
 				.retry	 = true,
 				.capture = "Relay-Cursor",
 		};
@@ -196,6 +203,7 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 		if (status == 400 && pages > 0 && restarts < LIST_RESTARTS) {
 			restarts++;
 			pages				= 0;
+			used				= 0;
 			r->net.base.n_slots = 0;
 			brs_buf_reset(&r->net.base.arena);
 			brs_buf_reset(&cursor);
@@ -205,6 +213,7 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 			rc = status == 400 ? BRS_ERR_INVALID : BRS_ERR_NET;
 			break;
 		}
+		used += r->scratch.len;
 		if ((rc = parse_list(r, (const char *)r->scratch.data, r->scratch.len)) < 0)
 			break;
 		// repeated subdirectories of neighboring pages are merged when the list is sorted
@@ -212,8 +221,8 @@ static int relay_list(struct brs_relay_t *r, const struct brs_req_t *req, struct
 			resp->status = 200;
 			break;
 		}
-		if (++pages >= LIST_PAGES_MAX) {
-			rc = BRS_ERR_CORRUPT;
+		if (++pages >= BRS_LIST_PAGES_MAX) {
+			rc = BRS_ERR_RANGE;
 			break;
 		}
 	}
@@ -535,7 +544,8 @@ int brs_transport_relay(brs_transport_t **t, const struct brs_relay_cfg_t *cfg) 
 	if (!t || !cfg)
 		return BRS_ERR_INVALID;
 	*t = NULL;
-	if (!brs_http_url_ok(cfg->url) || strpbrk(cfg->url, "?#") || !cfg->secret || !*cfg->secret)
+	if (!brs_http_url_ok(cfg->url) || strpbrk(cfg->url, "?#") || !cfg->secret || !*cfg->secret ||
+			!brs_http_url_safe(cfg->url, cfg->insecure))
 		return BRS_ERR_INVALID;
 	// the secret goes into a header line: printable ASCII only, so it cannot end it
 	for (const char *s = cfg->secret; *s; s++)

@@ -2,6 +2,7 @@
 
 #include "mock.h"
 #include "suite.h"
+#include "transport/http.h"
 
 
 /* =========================================================
@@ -31,6 +32,8 @@ struct relay_mock_t {
 	// failure modes
 	volatile int fail_status; // answer everything with this
 	volatile bool hang;		  // answer nothing
+	volatile bool trickle;	  // answer a byte at a time, forever
+	volatile bool no_length;  // objects without a Content-Length (the end is the close)
 	volatile bool no_pong;
 	volatile int bad_cursors; // refuse this many cursors
 };
@@ -71,6 +74,11 @@ static void handle_obj(struct relay_mock_t *r, int fd, const struct mock_req_t *
 		else if (inm && etag_eq(inm, o->etag)) {
 			snprintf(hdr, sizeof hdr, "ETag: %s\r\n", o->etag);
 			mock_reply(fd, 304, hdr, NULL);
+		} else if (r->no_length) {
+			char h[256];
+			const int n = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nETag: %s\r\nConnection: close\r\n\r\n", o->etag);
+			send_all(fd, h, (size_t)n);
+			send_all(fd, o->data, o->len);
 		} else {
 			snprintf(hdr, sizeof hdr, "ETag: %s\r\nContent-Type: application/octet-stream\r\n", o->etag);
 			mock_reply_ex(fd, 200, hdr, o->data, o->len, false);
@@ -237,6 +245,15 @@ static void relay_handler(struct mock_t *m, int fd, const struct mock_req_t *rq)
 		mock_reply(fd, r->fail_status, NULL, "failure");
 		return;
 	}
+	if (r->trickle) {
+		static const char h[] = "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n";
+		bool ok				  = send_all(fd, h, sizeof h - 1);
+		while (ok && !m->stop && r->trickle) {
+			ok = send_all(fd, "t", 1);
+			sleep_ms(200);
+		}
+		return;
+	}
 	const char *auth = mock_hdr(rq, "Authorization");
 	if (!auth || strcmp(auth, "Bearer " SECRET) != 0)
 		mock_reply(fd, 401, "WWW-Authenticate: Bearer\r\n", "secret");
@@ -388,6 +405,48 @@ TEST(relay_timeouts_and_refusals) {
 	brs_transport_free(t);
 }
 
+TEST(relay_limits_while_reading) {
+	struct brs_resp_t resp;
+	static uint8_t big[200000];
+	memset(big, 'b', sizeof big);
+	struct brs_req_t put = rq(BRS_REQ_PUT, "lim2/big");
+	put.body			 = big;
+	put.body_len		 = sizeof big;
+	CHECK_OK(brs_transport_exec(g_t, &put, &resp));
+	// no Content-Length to judge by: the body is counted as it comes
+	g_relay.no_length	 = true;
+	struct brs_req_t get = rq(BRS_REQ_GET, "lim2/big");
+	get.max_len			 = sizeof big - 1;
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_RANGE);
+	get.save_path = tmp_path("lim2.bin");
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_RANGE);
+	CHECK(!file_exists(get.save_path));
+	get.save_path = NULL;
+	get.max_len	  = sizeof big;
+	CHECK_OK(brs_transport_exec(g_t, &get, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+	CHECK_EQ_INT(resp.body_len, sizeof big);
+	g_relay.no_length = false;
+}
+
+TEST(relay_deadline) {
+	struct brs_resp_t resp;
+	struct brs_req_t get = rq(BRS_REQ_GET, "f/x");
+	// a byte every 200 ms keeps the transfer from stalling, but not past the deadline
+	brs_transport_set_timeouts(g_t, 1, 1);
+	brs_transport_set_deadline(g_t, 2);
+	g_relay.trickle	   = true;
+	const double start = now_sec();
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_NET);
+	const double took = now_sec() - start;
+	g_relay.trickle	  = false;
+	CHECK(took >= 1.8 && took < 5);
+	brs_transport_set_timeouts(g_t, 15, 30);
+	brs_transport_set_deadline(g_t, BRS_HTTP_DEADLINE_S);
+	CHECK_OK(put_str("f/x", "after", false, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+}
+
 TEST(relay_open_uris) {
 	char uri[256];
 	brs_transport_t *t = NULL;
@@ -423,6 +482,34 @@ TEST(relay_open_uris) {
 	// https with a real name: built, not contacted
 	snprintf(uri, sizeof uri, "relays://%s@relay.example:8443", SECRET);
 	CHECK_OK(brs_transport_open(&t, uri));
+	brs_transport_free(t);
+
+	// the secret goes in the clear over http: to a loopback host, or when asked for
+	static const char *const refused[] = {"relay.example", "relay.example:80", "127.evil.example", "127.0.0.1.evil.example", "127.0.0.256",
+			"128.0.0.1", "[::1]evil", "[::2]", "localhost.evil.example", "relay.example?insecure=2", "relay.example?insecure=1&x=1",
+			"relay.example?insecurely=1", "relay.example?insecure", NULL};
+	for (size_t i = 0; refused[i]; i++) {
+		snprintf(uri, sizeof uri, "relay://%s@%s", SECRET, refused[i]);
+		CHECK_EQ_INT(brs_transport_open(&t, uri), BRS_ERR_INVALID);
+	}
+	static const char *const allowed[] = {"localhost", "LocalHost:8787", "127.0.0.1", "127.1.2.3:9", "[::1]", "[::1]:8787",
+			"relay.example?insecure=1", "relay.example:80/?insecure=1", NULL};
+	for (size_t i = 0; allowed[i]; i++) {
+		snprintf(uri, sizeof uri, "relay://%s@%s", SECRET, allowed[i]);
+		CHECK_OK(brs_transport_open(&t, uri));
+		brs_transport_free(t);
+		t = NULL;
+	}
+	const struct brs_relay_cfg_t lan = {.url = "http://relay.lan", .secret = SECRET};
+	CHECK_EQ_INT(brs_transport_relay(&t, &lan), BRS_ERR_INVALID);
+	const struct brs_relay_cfg_t lan_ok = {.url = "http://relay.lan", .secret = SECRET, .insecure = true};
+	CHECK_OK(brs_transport_relay(&t, &lan_ok));
+	brs_transport_free(t);
+	// the parameter is not sent on
+	snprintf(uri, sizeof uri, "relay://%s@127.0.0.1:%d?insecure=1", SECRET, g_mock.port);
+	CHECK_OK(brs_transport_open(&t, uri));
+	CHECK_OK(brs_transport_exec(t, &get, &resp));
+	CHECK_EQ_INT(resp.status, 200);
 	brs_transport_free(t);
 }
 
@@ -555,6 +642,8 @@ int main(void) {
 	RUN(relay_list_pages);
 	RUN(relay_failures);
 	RUN(relay_timeouts_and_refusals);
+	RUN(relay_limits_while_reading);
+	RUN(relay_deadline);
 	RUN(relay_open_uris);
 	RUN(relay_listen);
 	brs_transport_free(g_t);

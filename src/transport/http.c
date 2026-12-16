@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +34,29 @@ int brs_http_init(struct brs_http_t *h) {
 	}
 	h->connect_timeout = 15;
 	h->idle_timeout	   = 30;
+	h->total_timeout   = BRS_HTTP_DEADLINE_S;
 	return BRS_OK;
+}
+
+static uint64_t now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+void brs_http_begin(struct brs_http_t *h, const struct brs_req_t *req) {
+	uint64_t bytes = 0;
+	if (req->kind == BRS_REQ_PUT) {
+		struct stat st;
+		if (!req->body_path)
+			bytes = req->body_len;
+		else if (stat(req->body_path, &st) == 0 && st.st_size > 0)
+			bytes = (uint64_t)st.st_size;
+	} else if (req->kind == BRS_REQ_GET)
+		bytes = req->max_len;
+	// at least 64 KiB/s for the body: slower than any line we serve, and still an end
+	const uint64_t body_s = MIN(bytes >> 16, (uint64_t)30 * 24 * 3600);
+	h->deadline			  = now_ms() + ((uint64_t)h->total_timeout + body_s) * 1000;
 }
 
 void brs_http_free(struct brs_http_t *h) {
@@ -115,6 +138,11 @@ void brs_transport_set_timeouts(brs_transport_t *t, long connect_s, long idle_s)
 	h->idle_timeout		 = idle_s;
 }
 
+void brs_transport_set_deadline(brs_transport_t *t, long total_s) {
+	if (t && t->ops->net)
+		((struct brs_net_t *)t)->http.total_timeout = total_s;
+}
+
 void brs_transport_set_page_size(brs_transport_t *t, unsigned n) {
 	if (!t)
 		return;
@@ -126,6 +154,47 @@ bool brs_http_url_ok(const char *url) {
 	return url && ((strncmp(url, "http://", 7) == 0 && url[7]) || (strncmp(url, "https://", 8) == 0 && url[8]));
 }
 
+// a dotted IPv4 address 127.x.y.z, strictly (127.evil.example is a name, not an address)
+static bool ipv4_loopback(const char *h, size_t len) {
+	unsigned parts = 0, value = 0, digits = 0, first = 0;
+	for (size_t i = 0; i <= len; i++) {
+		if (i == len || h[i] == '.') {
+			if (!digits || value > 255)
+				return false;
+			if (parts++ == 0)
+				first = value;
+			value = digits = 0;
+		} else if (h[i] >= '0' && h[i] <= '9' && digits < 3) {
+			value = value * 10 + (unsigned)(h[i] - '0');
+			digits++;
+		} else
+			return false;
+	}
+	return parts == 4 && first == 127;
+}
+
+bool brs_http_url_safe(const char *url, bool insecure) {
+	if (strncmp(url, "https://", 8) == 0 || insecure)
+		return true;
+	if (strncmp(url, "http://", 7) != 0)
+		return false;
+	// the host of the authority: after any user part, before the port
+	const char *a	  = url + 7;
+	const size_t alen = strcspn(a, "/?#");
+	for (size_t i = alen; i > 0; i--)
+		if (a[i - 1] == '@') {
+			a += i;
+			break;
+		}
+	const size_t rest = alen - (size_t)(a - (url + 7));
+	if (rest >= 5 && strncmp(a, "[::1]", 5) == 0)
+		return rest == 5 || a[5] == ':';
+	const size_t hlen = strcspn(a, ":/?#");
+	if (hlen > rest)
+		return false;
+	return (hlen == 9 && strncasecmp(a, "localhost", 9) == 0) || ipv4_loopback(a, hlen);
+}
+
 
 /* =========================================================
  * one request
@@ -134,10 +203,11 @@ bool brs_http_url_ok(const char *url) {
 struct ctx_t {
 	struct brs_http_t *h;
 	struct brs_http_call_t *c;
-	size_t off; // into the body in memory
-	FILE *in;	// the body from a file
-	FILE *file; // the 2xx body into save_path
-	int rc;		// a local error that stopped the transfer
+	size_t off;	  // into the body in memory
+	FILE *in;	  // the body from a file
+	FILE *file;	  // the 2xx body into save_path
+	uint64_t got; // bytes of the 2xx body so far
+	int rc;		  // a local error that stopped the transfer
 };
 
 static size_t on_read(char *buf, size_t size, size_t n, void *arg) {
@@ -208,6 +278,17 @@ static size_t on_write(char *p, size_t size, size_t n, void *arg) {
 	const size_t len = size * n;
 	long code		 = 0;
 	curl_easy_getinfo(x->h->curl, CURLINFO_RESPONSE_CODE, &code);
+	// the limit is on what the storage answers, not on its error pages (a 404 is the answer)
+	if (x->c->max_len && brs_http_ok(code)) {
+		curl_off_t announced = -1;
+		if (x->got == 0)
+			curl_easy_getinfo(x->h->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &announced);
+		x->got += len;
+		if (x->got > x->c->max_len || (announced > 0 && (uint64_t)announced > x->c->max_len)) {
+			x->rc = BRS_ERR_RANGE;
+			return 0;
+		}
+	}
 	if (x->c->save_path && brs_http_ok(code)) {
 		if (!x->file) {
 			const int fd = open(x->c->save_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -253,6 +334,10 @@ static int setup(struct ctx_t *x) {
 	OPT(CURLOPT_CONNECTTIMEOUT, h->connect_timeout);
 	OPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
 	OPT(CURLOPT_LOW_SPEED_TIME, h->idle_timeout);
+	if (h->deadline) {
+		const uint64_t now = now_ms();
+		OPT(CURLOPT_TIMEOUT_MS, (long)(h->deadline > now ? MIN(h->deadline - now, (uint64_t)LONG_MAX) : 1));
+	}
 	OPT(CURLOPT_SSL_VERIFYPEER, 1L);
 	OPT(CURLOPT_SSL_VERIFYHOST, 2L);
 	OPT(CURLOPT_FOLLOWLOCATION, 0L);
@@ -327,7 +412,8 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 				return BRS_ERR_IO;
 			}
 		}
-		int rc	  = setup(&x);
+		// the deadline of the request may have passed in an earlier call of it
+		int rc	  = h->deadline && now_ms() >= h->deadline ? BRS_ERR_NET : setup(&x);
 		long code = 0;
 		if (rc == BRS_OK) {
 			const CURLcode res = curl_easy_perform(h->curl);
@@ -359,7 +445,7 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 					close(fd);
 			}
 		}
-		if (rc == BRS_ERR_NET && c->retry && attempt == 0) {
+		if (rc == BRS_ERR_NET && c->retry && attempt == 0 && !(h->deadline && now_ms() + RETRY_DELAY_MS >= h->deadline)) {
 			sleep_ms(RETRY_DELAY_MS);
 			continue;
 		}
