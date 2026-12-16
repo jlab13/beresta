@@ -1,0 +1,5 @@
+# end-to-end through the CLI (built with BRS_TRANSPORT only)
+if(TARGET beresta-cli)
+  add_test(NAME test_cli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cli.sh $<TARGET_FILE:beresta-cli>)
+  set_tests_properties(test_cli PROPERTIES TIMEOUT 300)
+endif()

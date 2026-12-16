@@ -45,6 +45,7 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"  mv <id> <folder>           move (\"\" = the default folder)\n"
 							"  pin <id> | unpin <id> | trash <id> | restore <id> | purge <id>\n"
 							"  attach <id> <file> [mime]  attach a file at the end of the note\n"
+							"  attachment <id>            name, type, size and the decrypted file of an attachment\n"
 							"  tags                       list the tags\n"
 							"  search <query>             full-text search\n"
 							"sync\n"
@@ -219,6 +220,11 @@ static int print_tag(void *arg, const struct brs_tag_t *t) {
 }
 
 static void print_text(void *arg, const char *text, size_t len) { fwrite(text, 1, len, stdout); }
+
+static void print_attachment(void *arg, const struct brs_attachment_t *a) {
+	printf("%s\t%s\t%llu\t%ux%u\t%s\n", a->name, a->mime, (unsigned long long)a->size, a->width, a->height,
+			a->path ? a->path : "(not downloaded)");
+}
 
 
 /* =========================================================
@@ -586,6 +592,10 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(cmd, "attach")) {
 		NEED(2);
 		ret = cmd_attach(lib, argv[1], argv[2], argc > 3 ? argv[3] : NULL);
+	} else if (!strcmp(cmd, "attachment")) {
+		NEED(1);
+		rc = brs_attachment_get(lib, argv[1], print_attachment, NULL);
+		CHECK_RC("attachment");
 	} else if (!strcmp(cmd, "tags")) {
 		rc = brs_tags(lib, print_tag, NULL);
 		CHECK_RC("tags");
