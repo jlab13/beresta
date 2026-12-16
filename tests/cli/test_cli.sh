@@ -89,6 +89,31 @@ scenario() {
 
 scenario dir "dir:$TMP/dir-storage"
 
+# a library restored from a backup writes before it syncs: the sync moves it to a new device id
+# and both of its lives stay
+echo "== restore from a backup"
+mkdir restore && cd restore
+BERESTA_KEY=$("$B" -l a.db init 2>/dev/null) && export BERESTA_KEY
+uri="dir:$TMP/restore-storage"
+n=$("$B" -l a.db new "Спільна нотатка")
+"$B" -l a.db sync "$uri" >/dev/null || fail "restore: the first sync"
+cp a.db backup.db
+if [ -f a.db-wal ]; then cp a.db-wal backup.db-wal; fi
+"$B" -l a.db append "$n" "з майбутнього"
+"$B" -l a.db sync "$uri" >/dev/null || fail "restore: the sync before the loss"
+"$B" -l backup.db append "$n" "після відновлення"
+"$B" -l backup.db new "Нова після відновлення" >/dev/null
+"$B" -l backup.db sync "$uri" >/dev/null || fail "restore: the sync of the restored library"
+"$B" -l b.db sync "$uri" >/dev/null || fail "restore: another device"
+same "restore: text" "$("$B" -l backup.db cat "$n")" "$("$B" -l b.db cat "$n")"
+case $("$B" -l b.db cat "$n") in
+*"з майбутнього"*"після відновлення"* | *"після відновлення"*"з майбутнього"*) ;;
+*) fail "restore: both lives in the text: $("$B" -l b.db cat "$n")" ;;
+esac
+same "restore: notes" "$("$B" -l backup.db ls)" "$("$B" -l b.db ls)"
+unset BERESTA_KEY
+cd "$TMP"
+
 echo "== import and export"
 mkdir -p md/Робота md/.hidden
 printf '# Ідеї\nзробити #beresta\n' >md/ideas.md

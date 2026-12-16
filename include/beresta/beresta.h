@@ -432,6 +432,14 @@ int brs_lib_cache_trim(brs_lib_t *lib, uint64_t max_bytes);
  *
  * Schedule rounds at start-up, ~2 s after edits, every 30–60 s while the app is in front, and
  * when the relay pokes (a poke from the device's own tag can be ignored).
+ *
+ * A library restored from a backup that wrote before it synced has used again the numbers of
+ * its ops that the storage has from its lost future. The round sees that, moves the library to
+ * a new device id (every local edit stays, the lost ones come in like another device's) and runs
+ * again, all inside the round of any kind: brs_lib_sync_next() says BRS_WAIT until the requests
+ * still out are completed, then hands out the new ones. Open notes the move touched come to
+ * their views as the whole text in one change, and lose their undo. The device's tag changes:
+ * read brs_lib_sync_tag() again after a round. Every request handed out must be completed.
  * ========================================================= */
 
 // begin a round: flags of enum brs_sync_flags_t (BRS_SYNC_ALL daily, PULL | PUSH | BLOBS
@@ -447,11 +455,14 @@ int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req);
 // Changes of open notes reach their editors from here. A negative error ends the round
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp);
 // the outcome of the last round: BRS_OK, or its error (BRS_ERR_CRYPTO: the storage belongs to
-// another key; BRS_ERR_AUTH: the storage refused the credentials; BRS_ERR_NET)
+// another key; BRS_ERR_AUTH: the storage refused the credentials; BRS_ERR_NET; BRS_ERR_CONFLICT:
+// this device's history forked again within one round; BRS_ERR_CORRUPT: a restored note could
+// not be rebuilt for the new device id, nothing changed)
 int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *BRS_NULLABLE stats);
 // cancel the running round (of either kind); what was applied stays
 void brs_lib_sync_cancel(brs_lib_t *lib);
-// this device's tag: the "from" of its own relay pokes
+// this device's tag: the "from" of its own relay pokes; it changes when a restored backup moves
+// to a new device id (see above), so read it again after each round
 void brs_lib_sync_tag(brs_lib_t *lib, char tag[BRS_NONNULL BRS_SYNC_TAG_LEN + 1]);
 
 // the relay secret of this library, 64 hex characters: derived from the key, so every device

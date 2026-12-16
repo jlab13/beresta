@@ -1388,6 +1388,206 @@ TEST(sync_worker) {
 
 
 /* =========================================================
+ * a device restored from a backup
+ * ========================================================= */
+
+// Apple's loop with the responses out of order: all that next hands out is taken, the last
+// one is answered first
+static int apple_round(brs_lib_t *lib, brs_storage_t *st, unsigned flags) {
+	int rc = brs_lib_sync_begin(lib, flags), final = 0;
+	if (rc < 0)
+		return rc;
+	struct brs_req_t reqs[32];
+	size_t n = 0;
+	for (;;) {
+		if (!final) {
+			while (n < 32 && (rc = brs_lib_sync_next(lib, &reqs[n])) == BRS_OK)
+				n++;
+			if (rc != BRS_OK && rc != BRS_WAIT)
+				final = rc; // over; the requests still out are completed all the same
+		}
+		if (!n)
+			break;
+		const struct brs_req_t *r = &reqs[--n];
+		struct brs_resp_t resp;
+		const int erc = brs_storage_exec(st, r, &resp);
+		if (erc < 0 && resp.status)
+			resp = (struct brs_resp_t){.err = erc};
+		brs_lib_sync_complete(lib, r->id, &resp);
+	}
+	if (!final)
+		return BRS_ERR_STATE; // waiting with nothing out: it would hang
+	return final == BRS_DONE ? brs_lib_sync_result(lib, NULL) : final;
+}
+
+static int any_round(int mode, brs_lib_t *lib, brs_storage_t *st, const char *uri) {
+	const unsigned f = BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS;
+	int pumps		 = 0;
+	switch (mode) {
+	case 0:
+		return apple_round(lib, st, f);
+	case 1: {
+		const int rc = worker_round(lib, st, f, &pumps);
+		return rc == BRS_DONE ? brs_lib_sync_result(lib, NULL) : rc;
+	}
+	default:
+		return brs_lib_sync(lib, uri, f, NULL);
+	}
+}
+
+static int copy_file(const char *from, const char *to) {
+	FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+	int rc = in && out ? BRS_OK : BRS_ERR_IO;
+	char buf[8192];
+	size_t got;
+	while (rc >= 0 && (got = fread(buf, 1, sizeof buf, in)) > 0)
+		if (fwrite(buf, 1, got, out) != got)
+			rc = BRS_ERR_IO;
+	if (in)
+		fclose(in);
+	if (out && fclose(out))
+		rc = BRS_ERR_IO;
+	return rc;
+}
+
+// a database file with its WAL, as a backup takes it
+static int backup(const char *from_name, const char *to_name) {
+	char from[512], to[512];
+	snprintf(from, sizeof from, "%s/%s.db", tmp_dir, from_name);
+	snprintf(to, sizeof to, "%s/%s.db", tmp_dir, to_name);
+	BRS_TRY(copy_file(from, to));
+	strcat(from, "-wal");
+	strcat(to, "-wal");
+	return access(from, F_OK) == 0 ? copy_file(from, to) : BRS_OK;
+}
+
+static void append_text(void *arg, const char *text, size_t len) { brs_buf_append(arg, text, len); }
+
+// a note's text, NUL-terminated, in out
+static int note_text(brs_lib_t *lib, const char *id, brs_buf_t *out) {
+	brs_buf_reset(out);
+	BRS_TRY(brs_note_text(lib, id, append_text, out));
+	return brs_buf_cstr(out);
+}
+
+// the view of an editor that notes when it got the whole text at once, and the Edit menu
+struct watch_t {
+	struct view_t v;
+	bool whole;
+	int undo_calls;
+	bool can_undo;
+};
+
+static void on_watch(void *arg, size_t pos, size_t del, const char *ins, size_t len) {
+	struct watch_t *w = arg;
+	if (pos == 0 && del && del == w->v.n)
+		w->whole = true;
+	on_view(&w->v, pos, del, ins, len);
+}
+
+static void on_watch_undo(void *arg, bool can_undo, bool can_redo) {
+	struct watch_t *w = arg;
+	w->undo_calls++;
+	w->can_undo = can_undo;
+}
+
+// A syncs, a backup of it is taken, A goes on and syncs, then A is lost; the backup comes back,
+// writes before it syncs (the storage has other ops under those seqs), and syncs: the round
+// moves it to a new device id and every edit of both lives stays
+TEST(sync_restore) {
+	static const char *const modes[] = {"Apple loop", "worker", "blocking"};
+	for (int mode = 0; mode < 3; mode++) {
+		printf("  %s\n", modes[mode]);
+		char na[32], nr[32], nb[32], uri[600], note[BRS_ID_LEN + 1], lost[BRS_ID_LEN + 1], later[BRS_ID_LEN + 1];
+		snprintf(na, sizeof na, "restore%d-a", mode);
+		snprintf(nr, sizeof nr, "restore%d-a-backup", mode);
+		snprintf(nb, sizeof nb, "restore%d-b", mode);
+		snprintf(uri, sizeof uri, "dir:%s/restore%d-storage", tmp_dir, mode);
+		brs_lib_t *a = open_lib(na), *b = open_lib(nb);
+		brs_storage_t *st;
+		CHECK_OK(brs_storage_open(uri, NULL, &st));
+		CHECK(a && b);
+		if (!a || !b)
+			return;
+		CHECK_OK(brs_note_create(a, NULL, "Спільна нотатка 📝", note));
+		CHECK_OK(any_round(mode, a, st, uri));
+		CHECK_OK(any_round(mode, b, st, uri));
+
+		// the backup
+		brs_lib_close(a);
+		CHECK_OK(backup(na, nr));
+		a = open_lib(na);
+		brs_editor_t *ed;
+		CHECK_OK(brs_editor_open(a, note, BRS_UNIT_CODEPOINT, &ed));
+		CHECK_OK(brs_editor_replace(ed, brs_editor_length(ed), 0, "\nз майбутнього", strlen("\nз майбутнього")));
+		brs_editor_close(ed);
+		CHECK_OK(brs_note_create(a, NULL, "Втрачене майбутнє", lost));
+		CHECK_OK(any_round(mode, a, st, uri));
+		brs_lib_close(a);
+		// segments of b to fetch beside a's: requests are out when the fork shows
+		for (int i = 0; i < 3; i++) {
+			char id[BRS_ID_LEN + 1];
+			CHECK_OK(brs_note_create(b, NULL, "Від b", id));
+			CHECK_OK(any_round(mode, b, st, uri));
+		}
+
+		// restored, it writes before it syncs; an editor stays open
+		brs_lib_t *r = open_lib(nr);
+		CHECK(r);
+		if (!r)
+			return;
+		char tag[BRS_SYNC_TAG_LEN + 1], tag2[BRS_SYNC_TAG_LEN + 1];
+		brs_lib_sync_tag(r, tag);
+		CHECK_OK(brs_note_create(r, NULL, "Після відновлення", later));
+		CHECK_OK(brs_editor_open(r, note, BRS_UNIT_UTF16, &ed));
+		struct watch_t w = {0};
+		view_set(&w.v, BRS_UNIT_UTF16, "Спільна нотатка 📝");
+		brs_editor_on_remote_edit(ed, on_watch, &w);
+		brs_editor_on_undo_state(ed, on_watch_undo, &w);
+		const char *typed = "\nі відновлена";
+		view_replace(&w.v, w.v.n, 0, typed, strlen(typed));
+		CHECK_OK(brs_editor_replace(ed, brs_editor_length(ed), 0, typed, strlen(typed)));
+		CHECK(w.can_undo);
+		CHECK_OK(any_round(mode, r, st, uri));
+		// the open note came again as a whole, with the lost future in it; its undo went
+		CHECK(w.whole);
+		CHECK(view_same(ed, &w.v));
+		CHECK(!w.can_undo && !brs_editor_can_undo(ed));
+		// a new device id: a new tag for the relay's pokes
+		brs_lib_sync_tag(r, tag2);
+		CHECK(strcmp(tag, tag2) != 0);
+		CHECK_OK(any_round(mode, r, st, uri));
+		CHECK_OK(any_round(mode, b, st, uri));
+
+		// both lives of A everywhere
+		brs_buf_t tr = BRS_BUF_INIT, tb = BRS_BUF_INIT;
+		CHECK_OK(note_text(r, note, &tr));
+		CHECK_OK(note_text(b, note, &tb));
+		CHECK_EQ_STR((const char *)tr.data, (const char *)tb.data);
+		CHECK(strstr((const char *)tb.data, "з майбутнього") && strstr((const char *)tb.data, "і відновлена"));
+		const char *ids[2] = {lost, later};
+		for (int i = 0; i < 2; i++) {
+			CHECK_OK(note_text(r, ids[i], &tr));
+			CHECK_OK(note_text(b, ids[i], &tb));
+			CHECK_EQ_STR((const char *)tr.data, (const char *)tb.data);
+		}
+		uint32_t nr_notes = 0, nb_notes = 0;
+		CHECK_OK(brs_note_count(r, NULL, &nr_notes));
+		CHECK_OK(brs_note_count(b, NULL, &nb_notes));
+		CHECK_EQ_INT((int)nr_notes, 6);
+		CHECK_EQ_INT((int)nb_notes, 6);
+		brs_buf_free(&tr);
+		brs_buf_free(&tb);
+		free(w.v.u);
+		brs_editor_close(ed);
+		brs_lib_close(r);
+		brs_lib_close(b);
+		brs_storage_free(st);
+	}
+}
+
+
+/* =========================================================
  * main
  * ========================================================= */
 
@@ -1414,6 +1614,7 @@ int main(void) {
 	RUN(editor_undo_range);
 	RUN(attach);
 	RUN(sync_worker);
+	RUN(sync_restore);
 	char cmd[512];
 	snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmp_dir);
 	if (system(cmd) != 0)
