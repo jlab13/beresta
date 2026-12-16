@@ -141,7 +141,8 @@ static inline bool mock_parse(struct mock_t *m, int fd, struct mock_req_t *rq) {
 		*q = 0;
 		snprintf(rq->query, sizeof rq->query, "%s", q + 1);
 	}
-	snprintf(rq->path, sizeof rq->path, "%s", target);
+	// longer targets than the mock keeps are cut (the tests never send them)
+	snprintf(rq->path, sizeof rq->path, "%.*s", (int)sizeof rq->path - 1, target);
 	for (line = nl ? nl + 2 : end; line < end && rq->n_hdr < MOCK_HDRS; line = nl + 2) {
 		nl = strstr(line, "\r\n");
 		if (nl)
