@@ -34,15 +34,20 @@ struct brs_md_edit_t {
 };
 
 enum brs_md_format_t {
-	BRS_MD_FORMAT_BOLD = 1, // **x**
-	BRS_MD_FORMAT_ITALIC,	// *x*
-	BRS_MD_FORMAT_STRIKE,	// ~~x~~
-	BRS_MD_FORMAT_CODE,		// `x`
-	BRS_MD_FORMAT_HEADING,	// the heading level of the lines: none, #, ##, ###, none again
-	BRS_MD_FORMAT_TASK,		// "- [ ] " items
-	BRS_MD_FORMAT_BULLET,	// "- " items
-	BRS_MD_FORMAT_NUMBERED, // "1. " items
-	BRS_MD_FORMAT_QUOTE,	// "> " lines
+	BRS_MD_FORMAT_BOLD = 1,	  // **x**
+	BRS_MD_FORMAT_ITALIC,	  // *x*
+	BRS_MD_FORMAT_STRIKE,	  // ~~x~~
+	BRS_MD_FORMAT_CODE,		  // `x`
+	BRS_MD_FORMAT_HEADING,	  // the heading level of the lines: none, #, ##, ###, none again
+	BRS_MD_FORMAT_TASK,		  // "- [ ] " items
+	BRS_MD_FORMAT_BULLET,	  // "- " items
+	BRS_MD_FORMAT_NUMBERED,	  // "1. " items
+	BRS_MD_FORMAT_QUOTE,	  // "> " lines
+	BRS_MD_FORMAT_TITLE,	  // the lines become "# " headings (set, not cycled)
+	BRS_MD_FORMAT_HEADING2,	  // "## "
+	BRS_MD_FORMAT_HEADING3,	  // "### "
+	BRS_MD_FORMAT_BODY,		  // plain paragraphs: heading, list and quote markers go
+	BRS_MD_FORMAT_CODE_BLOCK, // the lines in a ``` fence, or out of the one they are in
 };
 
 // Return at the caret. In a list item: a new item after it with the text after the caret ("- ",
@@ -78,8 +83,52 @@ int brs_md_outdent(const char *text, size_t len, uint32_t sel_start, uint32_t se
 // all lines get it. The others: if every line already is one, the marker goes (a bullet's with
 // the checkbox of a task; an ordered item keeps its number); otherwise the other lines become one
 // (a heading line loses its '#'s, an item its other marker or checkbox, numbers count on from
-// the item before). BRS_DONE if there is nothing to change
+// the item before). BRS_DONE if there is nothing to change.
+// Title, heading 2 and 3, body: set the style of the lines (blank ones lose their container
+// markers, code lines are left out). Each line loses its list marker (with the checkbox), its
+// quote markers and the indentation of its containers, and any other heading level; a heading
+// gets its '#'s. A line that has the style already stays as it is (an empty edit). A body line
+// that would continue a paragraph in a container lazily, or take the line after it in (a "3."
+// item, a "---" that would underline it), gets a blank line between.
+// Code block: the lines go into a ``` fence on lines of their own, inside the containers all of
+// them are in (longer than any fence among them); lines inside one fenced block come out of it
+// instead, its fence lines removed
 int brs_md_toggle(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_format_t format,
 		struct brs_md_edit_t *edit, brs_buf_t *ins);
+
+// Shift-Return: a line break that stays in the current list item and block quote without
+// starting a new item: the quote markers as the line has them, spaces up to the content column
+// of the items. BRS_DONE when the caret's line has no container written on it (a plain line
+// break is right) or the caret is inside the markers
+int brs_md_line_break(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins);
+
+// Control-Command-Up/Down: the list items of the lines of the selection (with their nested blocks
+// and continuation lines; the items of one list, the outermost level among them) swap with the
+// sibling item before them (or after them, if down). The items take the places they move to:
+// the indentation of the place (so the structure stays) and in an ordered list its number as
+// written there, each keeping its delimiter; the selection moves with them. BRS_DONE when no line of the selection is in a list item; an
+// empty edit when there is no sibling to swap with
+int brs_md_move_item(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, bool down, struct brs_md_edit_t *edit,
+		brs_buf_t *ins);
+
+// A thematic break "---" on a line of its own: on the caret's line if it is blank, otherwise on
+// a line after it; a blank line before it where it would follow a paragraph line (it would make a
+// setext heading), and a line after it, at whose start the caret goes. In the containers of the
+// caret's line. BRS_DONE in code
+int brs_md_insert_rule(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins);
+
+// A GFM table placed like the rule: a header row of cols empty cells, the delimiter row and rows
+// empty rows, the caret in the first header cell. BRS_ERR_INVALID for cols 0 or cols or rows
+// over BRS_MD_TABLE_MAX
+#define BRS_MD_TABLE_MAX 64
+int brs_md_insert_table(const char *text, size_t len, uint32_t caret, unsigned cols, unsigned rows, struct brs_md_edit_t *edit,
+		brs_buf_t *ins);
+
+// Add Link: in an inline link already (the caret, or the selection inside "[x](url)"), selects
+// its destination and changes nothing; otherwise a selection becomes "[text]()" with the caret in
+// the parentheses, an address ("https://...", "mailto:...", "www....") "[](address)" with the
+// caret in the brackets; no selection gives "[]()" with the caret in the brackets. BRS_DONE for a
+// selection across lines or in code
+int brs_md_link(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, struct brs_md_edit_t *edit, brs_buf_t *ins);
 
 #endif // BRS_MD_EDIT_H

@@ -632,6 +632,167 @@ TEST(editor_commands) {
 	brs_lib_close(lib);
 }
 
+// the commands of Notes' shortcuts: each a step of undo, both views in step, positions in units
+TEST(editor_notes_commands) {
+	brs_lib_t *lib = open_lib("notes_commands");
+	CHECK(lib);
+	for (int u = 0; u < 2; u++) {
+		const enum brs_unit_t unit = u ? BRS_UNIT_CODEPOINT : BRS_UNIT_UTF16, other = u ? BRS_UNIT_UTF16 : BRS_UNIT_CODEPOINT;
+		printf("  %s\n", u ? "code points" : "UTF-16");
+		char note[BRS_ID_LEN + 1], buf[256];
+		struct pane_t a, b;
+		size_t s, e;
+		int calls;
+
+		// Title, Body, a code block
+		const char *item = "- пункт 🙂\n- другий";
+		CHECK_OK(brs_note_create(lib, NULL, item, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = e = unit_of(item, unit, "\n");
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_TITLE, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "# пункт 🙂\n- другий");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "\n"));
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		calls = a.r.calls;
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_TITLE, &s, &e));
+		CHECK_EQ_INT(a.r.calls, calls);
+		CHECK_OK(brs_editor_format(a.ed, 0, 0, BRS_FORMAT_BODY, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "пункт 🙂\n- другий");
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), item);
+		s = 0;
+		e = brs_editor_length(a.ed);
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_CODE_BLOCK, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "```\n- пункт 🙂\n- другий\n```");
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), item);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_CODE_BLOCK, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), item);
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), item);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), item);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		pane_close(&a);
+		pane_close(&b);
+
+		// Shift-Return in a quote; outside one the view's
+		const char *quote = "> цитата 🙂";
+		CHECK_OK(brs_note_create(lib, NULL, quote, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = brs_editor_length(a.ed);
+		CHECK_OK(brs_editor_line_break(a.ed, s, &s));
+		CHECK_EQ_STR(text_of(a.ed), "> цитата 🙂\n> ");
+		CHECK_EQ_INT((int)s, (int)brs_editor_length(a.ed));
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), quote);
+		check_ui(a.ed, &a.r);
+		CHECK_EQ_INT(brs_editor_line_break(a.ed, 0, &s), BRS_DONE);
+		CHECK_EQ_INT((int)s, 0);
+		pane_close(&a);
+		pane_close(&b);
+
+		// Control-Cmd-Up and Down
+		const char *list = "1. один\n2. два 🎉\n3. три";
+		CHECK_OK(brs_note_create(lib, NULL, list, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = e = unit_of(list, unit, "🎉");
+		CHECK_OK(brs_editor_move_item(a.ed, s, e, false, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "1. два 🎉\n2. один\n3. три");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "🎉"));
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		calls = a.r.calls;
+		CHECK_OK(brs_editor_move_item(a.ed, s, e, false, &s, &e));
+		CHECK_EQ_INT(a.r.calls, calls);
+		CHECK_OK(brs_editor_move_item(a.ed, s, e, true, &s, &e));
+		CHECK_OK(brs_editor_move_item(a.ed, s, e, true, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "1. один\n2. три\n3. два 🎉");
+		CHECK(s == unit_of(text_of(a.ed), unit, "🎉"));
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), list);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_EQ_INT(brs_editor_move_item(a.ed, 0, 0, true, NULL, NULL), BRS_OK);
+		CHECK_EQ_STR(text_of(a.ed), "1. два 🎉\n2. один\n3. три");
+		pane_close(&a);
+		pane_close(&b);
+		CHECK_OK(brs_note_create(lib, NULL, "текст", note));
+		pane_open(lib, note, unit, &a);
+		CHECK_EQ_INT(brs_editor_move_item(a.ed, 0, 0, true, NULL, NULL), BRS_DONE);
+		pane_close(&a);
+
+		// a rule and a table
+		const char *para = "текст 🙂";
+		CHECK_OK(brs_note_create(lib, NULL, para, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = unit_of(para, unit, "🙂");
+		CHECK_OK(brs_editor_insert_rule(a.ed, s, &s));
+		CHECK_EQ_STR(text_of(a.ed), "текст 🙂\n\n---\n");
+		CHECK_EQ_INT((int)s, (int)brs_editor_length(a.ed));
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), para);
+		CHECK_EQ_INT(brs_editor_insert_table(a.ed, 0, 0, 1, &s, &e), BRS_ERR_INVALID);
+		CHECK_EQ_INT(brs_editor_insert_table(a.ed, 0, 65, 1, &s, &e), BRS_ERR_INVALID);
+		CHECK_OK(brs_editor_insert_table(a.ed, brs_editor_length(a.ed), 2, 1, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "текст 🙂\n\n|  |  |\n| --- | --- |\n|  |  |\n");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "|  |") + 2);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), para);
+		check_ui(b.ed, &b.r);
+		pane_close(&a);
+		pane_close(&b);
+
+		// links
+		const char *text = "Привіт 🌍 світ https://x.y";
+		CHECK_OK(brs_note_create(lib, NULL, text, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = unit_of(text, unit, "світ");
+		e = unit_of(text, unit, " https");
+		CHECK_OK(brs_editor_link(a.ed, s, e, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт 🌍 [світ]() https://x.y");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "()") + 1);
+		check_ui(b.ed, &b.r);
+		calls = a.r.calls;
+		CHECK_OK(brs_editor_link(a.ed, s, e, &s, &e));
+		CHECK_EQ_INT(a.r.calls, calls);
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "()") + 1);
+		s = unit_of(text_of(a.ed), unit, "https");
+		e = brs_editor_length(a.ed);
+		CHECK_OK(brs_editor_link(a.ed, s, e, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт 🌍 [світ]() [](https://x.y)");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "[](") + 1);
+		CHECK_OK(brs_editor_link(a.ed, s, e, &s, &e));
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), "https://x.y");
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт 🌍 [світ]() https://x.y");
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), text);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_EQ_INT(brs_editor_link(a.ed, 0, brs_editor_length(a.ed) + 1, &s, &e), BRS_ERR_RANGE);
+		pane_close(&a);
+		pane_close(&b);
+		CHECK_OK(brs_note_create(lib, NULL, "a\nb", note));
+		pane_open(lib, note, unit, &a);
+		CHECK_EQ_INT(brs_editor_link(a.ed, 0, 3, &s, &e), BRS_DONE);
+		pane_close(&a);
+	}
+	brs_lib_close(lib);
+}
+
 TEST(editor_undo_and_spans) {
 	brs_lib_t *lib = open_lib("undo");
 	CHECK(lib);
@@ -1605,6 +1766,7 @@ int main(void) {
 	RUN(note_lists);
 	RUN(editor_units);
 	RUN(editor_commands);
+	RUN(editor_notes_commands);
 	RUN(editor_undo_and_spans);
 	RUN(editor_remote);
 	RUN(editor_surrogates);

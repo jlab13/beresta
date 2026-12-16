@@ -353,11 +353,37 @@ enum BRS_CLOSED_ENUM brs_format_t {
 	BRS_FORMAT_BULLET,	 // "- " items
 	BRS_FORMAT_NUMBERED, // "1. " items
 	BRS_FORMAT_QUOTE,	 // "> " lines
+	// the paragraph styles of Notes, set (not toggled); a line loses its list and quote markers
+	BRS_FORMAT_TITLE,	   // "# " (Title, Shift-Cmd-T)
+	BRS_FORMAT_HEADING2,   // "## " (Heading, Shift-Cmd-H)
+	BRS_FORMAT_HEADING3,   // "### " (Subheading, Shift-Cmd-J)
+	BRS_FORMAT_BODY,	   // a plain paragraph (Body, Shift-Cmd-B)
+	BRS_FORMAT_CODE_BLOCK, // the lines into a ``` fence, or out of the one they are in (Monostyle, Shift-Cmd-M)
 };
 
 // the toolbar and its shortcuts (Cmd-B, ...); BRS_ERR_INVALID for an unknown format
 int brs_editor_format(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_format_t format, size_t *BRS_NULLABLE new_start,
 		size_t *BRS_NULLABLE new_end);
+
+// Shift-Return: a line break that stays in the list item or quote ("> " again, spaces up to the
+// item's text) without starting a new item; BRS_DONE outside them (the view breaks the line)
+int brs_editor_line_break(brs_editor_t *ed, size_t caret, size_t *BRS_NULLABLE new_caret);
+// Control-Cmd-Up/Down: the list items of the selected lines (with what is nested in them) swap
+// with the item before (or after, if down) in their list; numbers stay in order. BRS_OK with no
+// change at the end of the list, BRS_DONE outside lists
+int brs_editor_move_item(brs_editor_t *ed, size_t sel_start, size_t sel_end, bool down, size_t *BRS_NULLABLE new_start,
+		size_t *BRS_NULLABLE new_end);
+// Cmd-L: "---" on a line of its own after the caret's line, the caret on a new line after it;
+// BRS_DONE in code
+int brs_editor_insert_rule(brs_editor_t *ed, size_t caret, size_t *BRS_NULLABLE new_caret);
+// Option-Cmd-T: a table of cols columns (1 to 64), an empty header row and rows empty rows (up
+// to 64), placed like the rule; the caret in its first cell. BRS_ERR_INVALID for other sizes
+int brs_editor_insert_table(brs_editor_t *ed, size_t caret, unsigned cols, unsigned rows, size_t *BRS_NULLABLE new_start,
+		size_t *BRS_NULLABLE new_end);
+// Cmd-K: the selection becomes "[text]()" (an address "[](address)"), no selection "[]()", the
+// caret where the rest goes; in a link already its address gets selected, nothing changes.
+// BRS_DONE for a selection across lines or in code
+int brs_editor_link(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *BRS_NULLABLE new_start, size_t *BRS_NULLABLE new_end);
 
 // an attachment link, where the view draws the attachment in place of the text
 struct brs_attachment_ref_t {
