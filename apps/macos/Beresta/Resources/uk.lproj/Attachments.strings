@@ -1,0 +1,19 @@
+/* attachments in the editor (Attachments/) */
+"Image" = "Зображення";
+"Attachment" = "Вкладення";
+"Waiting for sync" = "Чекає на синхронізацію";
+"Not downloaded yet" = "Ще не завантажено";
+"Quick Look" = "Швидкий перегляд";
+"Open" = "Відкрити";
+"Save As…" = "Зберегти як…";
+"Copy" = "Скопіювати";
+"Attach" = "Вкласти";
+"Choose files to attach to the note." = "Виберіть файли, які треба вкласти в нотатку.";
+"Attaching “%@”…" = "Вкладаю «%@»…";
+"The file could not be attached." = "Не вдалося вкласти файл.";
+"“%@” could not be attached." = "Не вдалося вкласти «%@».";
+"Some files could not be attached." = "Деякі файли не вдалося вкласти.";
+"Folders cannot be attached." = "Папки не можна вкладати.";
+"The attachment could not be opened." = "Не вдалося відкрити вкладення.";
+"The attachment could not be saved." = "Не вдалося зберегти вкладення.";
+"The attachment could not be copied." = "Не вдалося скопіювати вкладення.";
