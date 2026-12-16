@@ -15,9 +15,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int test_failed_ = 0;
-static int test_count_	= 0;
-static int test_current_failed_;
+// unused in a test that only borrows the checks or the PRNG (gcc warns about such statics)
+__attribute__((unused)) static int test_failed_ = 0;
+__attribute__((unused)) static int test_count_	= 0;
+__attribute__((unused)) static int test_current_failed_;
 
 #define TEST(name) static void name(void)
 
