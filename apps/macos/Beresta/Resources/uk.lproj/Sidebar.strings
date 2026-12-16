@@ -1,0 +1,16 @@
+/* the sidebar (Sidebar/) */
+"Folders" = "Папки";
+"Tags" = "Теги";
+"All Notes" = "Усі нотатки";
+"Notes" = "Нотатки";
+"Recently Deleted" = "Нещодавно видалені";
+"New Folder" = "Нова папка";
+"Rename Folder" = "Перейменувати папку";
+"Delete Folder" = "Видалити папку";
+"Delete the folder “%@”?" = "Видалити папку «%@»?";
+"Its notes will be moved to Recently Deleted." = "Її нотатки буде переміщено до «Нещодавно видалених».";
+"Delete" = "Видалити";
+"Cancel" = "Скасувати";
+"A folder with this name already exists." = "Папка з такою назвою вже існує.";
+"Please choose a different name." = "Виберіть іншу назву.";
+"The folder could not be changed." = "Не вдалося змінити папку.";

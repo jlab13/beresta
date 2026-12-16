@@ -1,0 +1,384 @@
+#import <XCTest/XCTest.h>
+
+#import "App/BRSActions.h"
+#import "Core/BRSLibrary.h"
+#import "NoteList/BRSNoteListViewController.h"
+#import "Sidebar/BRSSidebarViewController.h"
+#import "Window/BRSMainWindowController.h"
+
+@interface BRSNoteListViewController (Tests) <BRSActions, NSMenuItemValidation>
+@end
+
+@interface BRSNoteListTests : XCTestCase <BRSNoteListDelegate>
+@end
+
+@implementation BRSNoteListTests {
+	NSString *_dir;
+	BRSLibrary *_lib;
+	NSString *_suite;
+	NSUserDefaults *_defaults;
+	NSMutableArray *_told; // the notes the list told its delegate of (NSNull: none)
+}
+
+- (void)setUp {
+	_dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+	uint8_t key[BRS_KEY_LEN];
+	brs_key_generate(key);
+	NSError *error = nil;
+	_lib		   = [BRSLibrary openAtPath:[_dir stringByAppendingPathComponent:@"lib.db"]
+										key:[NSData dataWithBytes:key length:sizeof key]
+								 deviceName:@"test"
+									  error:&error];
+	XCTAssertNotNil(_lib, @"%@", error);
+	_suite	  = [@"BRSNoteListTests." stringByAppendingString:NSUUID.UUID.UUIDString];
+	_defaults = [[NSUserDefaults alloc] initWithSuiteName:_suite];
+	_told	  = [NSMutableArray array];
+}
+
+- (void)tearDown {
+	[_defaults removePersistentDomainForName:_suite];
+	[_lib close];
+	[NSFileManager.defaultManager removeItemAtPath:_dir error:NULL];
+}
+
+- (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID {
+	[_told addObject:noteID ?: NSNull.null];
+}
+
+- (BRSNoteListViewController *)makeList:(BRSSource *)source {
+	BRSNoteListViewController *list = [[BRSNoteListViewController alloc] initWithLibrary:_lib defaults:_defaults];
+	list.delegate					= self;
+	[list view];
+	list.source = source;
+	return list;
+}
+
+- (void)spin {
+	[[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+}
+
+- (NSString *)note:(NSString *)text in:(nullable NSString *)folder {
+	NSError *error	 = nil;
+	NSString *noteID = [_lib createNoteInFolder:folder text:text error:&error];
+	XCTAssertNotNil(noteID, @"%@", error);
+	return noteID;
+}
+
+// what typing does: the editor changes the text, the core the title, tags and snippet
+- (void)setText:(NSString *)text ofNote:(NSString *)noteID {
+	brs_editor_t *ed = NULL;
+	XCTAssertEqual(brs_editor_open(_lib.handle, noteID.UTF8String, BRS_UNIT_UTF16, &ed), BRS_OK);
+	NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertEqual(brs_editor_replace(ed, 0, brs_editor_length(ed), utf8.bytes, utf8.length), BRS_OK);
+	brs_editor_close(ed);
+}
+
+- (NSArray<NSString *> *)titlesOf:(BRSNoteListViewController *)list {
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSInteger row = 0; row < (NSInteger)list.numberOfNotes; row++)
+		[out addObject:[list noteAtRow:row].title];
+	return out;
+}
+
+
+- (void)testRowsComeInPages {
+	for (int i = 0; i < 250; i++)
+		[self note:[NSString stringWithFormat:@"Note %03d", i] in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource folder:@""]];
+	XCTAssertEqual(list.numberOfNotes, 250u);
+	XCTAssertEqual(list.tableView.numberOfRows, 250);
+	// the visible rows only: the first page
+	XCTAssertEqual([[list valueForKey:@"pages"] count], 1u);
+	XCTAssertEqualObjects([list noteAtRow:0].title, @"Note 249"); // the last edited first
+	XCTAssertEqualObjects([list noteAtRow:249].title, @"Note 000");
+	XCTAssertEqual([[list valueForKey:@"pages"] count], 2u);
+	XCTAssertNil([list noteAtRow:250]);
+	// the first note is selected
+	XCTAssertEqualObjects(list.selectedNoteID, [list noteAtRow:0].noteID);
+	XCTAssertEqualObjects(_told, @[ [list noteAtRow:0].noteID ]);
+	XCTAssertEqual(list.tableView.selectedRow, 0);
+
+	// a selection far down is found again after a change
+	NSString *old = [list noteAtRow:200].noteID;
+	[list selectNoteID:old];
+	XCTAssertEqual(list.tableView.selectedRow, 200);
+	[self note:@"newest" in:nil];
+	[self spin];
+	XCTAssertEqual(list.numberOfNotes, 251u);
+	XCTAssertEqualObjects(list.selectedNoteID, old);
+	XCTAssertEqual(list.tableView.selectedRow, 201);
+}
+
+- (void)testSelectionFollowsTheNoteWhenTheOrderChanges {
+	NSString *a						= [self note:@"A" in:nil];
+	NSString *b						= [self note:@"B" in:nil];
+	NSString *c						= [self note:@"C" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	XCTAssertEqualObjects(([self titlesOf:list]), (@[ @"C", @"B", @"A" ]));
+	[list selectNoteID:b];
+	XCTAssertEqual(list.tableView.selectedRow, 1);
+
+	// pinned first
+	XCTAssertTrue([_lib pinNote:a pinned:YES error:NULL]);
+	[self spin];
+	XCTAssertEqualObjects(([self titlesOf:list]), (@[ @"A", @"C", @"B" ]));
+	XCTAssertEqualObjects(list.selectedNoteID, b);
+	XCTAssertEqual(list.tableView.selectedRow, 2);
+
+	// an edit brings it up (after the pinned one)
+	[self setText:@"B edited" ofNote:b];
+	[self spin];
+	XCTAssertEqualObjects(([self titlesOf:list]), (@[ @"A", @"B edited", @"C" ]));
+	XCTAssertEqual(list.tableView.selectedRow, 1);
+	XCTAssertEqualObjects(_told, (@[ c, b ]));
+}
+
+- (void)testTheNeighbourIsSelectedWhenTheNoteLeaves {
+	NSString *work					= [_lib createFolderNamed:@"Робота" error:NULL];
+	NSString *n1					= [self note:@"1" in:nil];
+	NSString *n2					= [self note:@"2" in:nil];
+	NSString *n3					= [self note:@"3" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource folder:@""]];
+	[list selectNoteID:n2];
+	XCTAssertTrue([_lib trashNote:n2 error:NULL]);
+	[self spin];
+	XCTAssertEqualObjects(list.selectedNoteID, n1); // it took the row
+	XCTAssertEqual(list.tableView.selectedRow, 1);
+
+	// moved away, at the end: the one before
+	XCTAssertTrue([_lib moveNote:n1 toFolder:work error:NULL]);
+	[self spin];
+	XCTAssertEqualObjects(list.selectedNoteID, n3);
+
+	// the last one gone: nothing
+	XCTAssertTrue([_lib trashNote:n3 error:NULL]);
+	[self spin];
+	XCTAssertNil(list.selectedNoteID);
+	XCTAssertEqual(list.tableView.selectedRow, -1);
+	XCTAssertEqualObjects(_told, (@[ n3, n2, n1, n3, NSNull.null ]));
+
+	// Recently Deleted: purged, the next
+	list.source = [BRSSource trash];
+	XCTAssertEqual(list.numberOfNotes, 2u);
+	XCTAssertEqualObjects(list.selectedNoteID, n3);
+	XCTAssertTrue([_lib purgeNote:n3 error:NULL]);
+	[self spin];
+	XCTAssertEqualObjects(list.selectedNoteID, n2);
+}
+
+- (void)testATypedNoteThatStopsMatchingStaysSelected {
+	NSString *note					= [self note:@"plan #дім" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource tag:@"дім"]];
+	XCTAssertEqualObjects(list.selectedNoteID, note);
+	// the user deletes the tag in the editor: the note leaves the list but stays in the editor
+	[self setText:@"plan" ofNote:note];
+	[self spin];
+	XCTAssertEqual(list.numberOfNotes, 0u);
+	XCTAssertEqualObjects(list.selectedNoteID, note);
+	XCTAssertEqualObjects(_told, @[ note ]);
+}
+
+- (void)testSearch {
+	NSString *a						= [self note:@"Покупки\nхліб і молоко" in:nil];
+	NSString *b						= [self note:@"Робота\nзвіт" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	XCTAssertEqualObjects(list.selectedNoteID, b);
+	list.searchQuery = @"хлі";
+	XCTAssertEqual(list.numberOfNotes, 1u);
+	XCTAssertEqualObjects([list noteAtRow:0].noteID, a);
+	NSString *mark = [NSString stringWithFormat:@"%C", (unichar)0x02];
+	XCTAssertTrue([[list noteAtRow:0].snippet containsString:mark]);
+	XCTAssertEqualObjects(list.selectedNoteID, a); // the best match
+	// the sort is the search's own
+	NSMenuItem *sort = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(sortByTitle:) keyEquivalent:@""];
+	XCTAssertFalse([list validateMenuItem:sort]);
+
+	list.searchQuery = @"нічого такого";
+	XCTAssertEqual(list.numberOfNotes, 0u);
+	XCTAssertNil(list.selectedNoteID);
+
+	list.searchQuery = @"";
+	XCTAssertEqual(list.numberOfNotes, 2u);
+	XCTAssertEqualObjects(list.selectedNoteID, b);
+	XCTAssertEqualObjects(_told, (@[ b, a, NSNull.null, b ]));
+}
+
+- (void)testSortIsKept {
+	[self note:@"Бджола" in:nil];
+	[self note:@"Акація" in:nil];
+	[self note:@"Ґанок" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	[list sortByTitle:nil];
+	XCTAssertEqualObjects(([self titlesOf:list]), (@[ @"Акація", @"Бджола", @"Ґанок" ]));
+	NSMenuItem *title  = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(sortByTitle:) keyEquivalent:@""];
+	NSMenuItem *edited = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(sortByUpdated:) keyEquivalent:@""];
+	XCTAssertTrue([list validateMenuItem:title]);
+	XCTAssertTrue([list validateMenuItem:edited]);
+	XCTAssertEqual(title.state, NSControlStateValueOn);
+	XCTAssertEqual(edited.state, NSControlStateValueOff);
+
+	BRSNoteListViewController *again = [self makeList:[BRSSource all]];
+	XCTAssertEqual(again.order, BRSNoteOrderTitle);
+	[again sortByCreated:nil];
+	XCTAssertEqualObjects(([self titlesOf:again]), (@[ @"Ґанок", @"Акація", @"Бджола" ]));
+}
+
+- (void)testCreateNote {
+	NSString *work					= [_lib createFolderNamed:@"Робота" error:NULL];
+	BRSNoteListViewController *list = [self makeList:[BRSSource folder:work]];
+	NSString *note					= [list createNote];
+	XCTAssertNotNil(note);
+	XCTAssertEqualObjects([_lib noteWithID:note].folderID, work);
+	XCTAssertEqual(list.numberOfNotes, 1u);
+	XCTAssertEqualObjects(list.selectedNoteID, note);
+	XCTAssertEqual(list.tableView.selectedRow, 0);
+	XCTAssertEqualObjects(_told.lastObject, note);
+
+	// a tag's note carries the tag and shows in its list
+	list.source		 = [BRSSource tag:@"дім"];
+	NSString *tagged = [list createNote];
+	XCTAssertEqualObjects([_lib noteWithID:tagged].tags, @[ @"дім" ]);
+	XCTAssertEqualObjects([_lib noteWithID:tagged].folderID, @"");
+	XCTAssertEqual(list.numberOfNotes, 1u);
+	XCTAssertEqualObjects(list.selectedNoteID, tagged);
+}
+
+- (void)testActionsAndTheirValidation {
+	NSString *note					= [self note:@"Нотатка" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	NSMenuItem *pin					= [[NSMenuItem alloc] initWithTitle:@"" action:@selector(togglePinned:) keyEquivalent:@""];
+	NSMenuItem *restore				= [[NSMenuItem alloc] initWithTitle:@"" action:@selector(restoreNote:) keyEquivalent:@""];
+	NSMenuItem *trash				= [[NSMenuItem alloc] initWithTitle:@"" action:@selector(trashNote:) keyEquivalent:@""];
+	XCTAssertTrue([list validateMenuItem:pin]);
+	XCTAssertEqualObjects(pin.title, NSLocalizedStringFromTable(@"Pin Note", @"NoteList", nil));
+	XCTAssertFalse([list validateMenuItem:restore]);
+	[list togglePinned:nil];
+	XCTAssertTrue([_lib noteWithID:note].pinned);
+	XCTAssertTrue([list validateMenuItem:pin]);
+	XCTAssertEqualObjects(pin.title, NSLocalizedStringFromTable(@"Unpin Note", @"NoteList", nil));
+
+	[list trashNote:nil];
+	XCTAssertTrue([_lib noteWithID:note].trashed);
+	[self spin];
+	XCTAssertNil(list.selectedNoteID);
+	XCTAssertFalse([list validateMenuItem:trash]);
+
+	list.source = [BRSSource trash];
+	XCTAssertEqualObjects(list.selectedNoteID, note);
+	XCTAssertTrue([list validateMenuItem:restore]);
+	XCTAssertFalse([list validateMenuItem:pin]);
+	[list restoreNote:nil];
+	XCTAssertFalse([_lib noteWithID:note].trashed);
+}
+
+- (void)testImportAndExport {
+	NSString *work = [_lib createFolderNamed:@"Робота" error:NULL];
+	NSURL *dir	   = [NSURL fileURLWithPath:_dir];
+	NSURL *md	   = [dir URLByAppendingPathComponent:@"a.md"];
+	NSURL *txt	   = [dir URLByAppendingPathComponent:@"b.txt"];
+	XCTAssertTrue([@"# Заголовок\nтекст" writeToURL:md atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+	XCTAssertTrue([@"Друга\r\nрядок" writeToURL:txt atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+
+	BRSNoteListViewController *list = [self makeList:[BRSSource folder:work]];
+	NSError *error					= nil;
+	NSArray<NSString *> *notes		= [list importFilesAtURLs:@[ md, txt, [dir URLByAppendingPathComponent:@"missing.md"] ] error:&error];
+	XCTAssertEqual(notes.count, 2u);
+	XCTAssertNotNil(error); // the missing one
+	XCTAssertEqualObjects([_lib noteWithID:notes[0]].title, @"Заголовок");
+	XCTAssertEqualObjects([_lib noteWithID:notes[0]].folderID, work);
+	XCTAssertEqualObjects([_lib textOfNote:notes[1] error:NULL], @"Друга\nрядок");
+	XCTAssertEqual(list.numberOfNotes, 2u);
+	XCTAssertEqualObjects(list.selectedNoteID, notes[1]);
+
+	NSURL *out = [dir URLByAppendingPathComponent:@"out.md"];
+	XCTAssertTrue([list exportNote:notes[0] toURL:out error:&error], @"%@", error);
+	XCTAssertEqualObjects([NSString stringWithContentsOfURL:out encoding:NSUTF8StringEncoding error:NULL], @"# Заголовок\nтекст");
+}
+
+static NSData *pngOfSize(NSInteger width, NSInteger height) {
+	NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+																	pixelsWide:width
+																	pixelsHigh:height
+																 bitsPerSample:8
+															   samplesPerPixel:4
+																	  hasAlpha:YES
+																	  isPlanar:NO
+																colorSpaceName:NSDeviceRGBColorSpace
+																   bytesPerRow:0
+																  bitsPerPixel:0];
+	return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+- (void)testThumbnail {
+	// blobs are named by their content: the image and its thumbnail must differ
+	NSData *png	   = pngOfSize(20, 10);
+	NSData *thumb  = pngOfSize(8, 4);
+	NSString *file = [_dir stringByAppendingPathComponent:@"red.png"];
+	XCTAssertTrue([png writeToFile:file atomically:YES]);
+
+	NSString *note	 = [self note:@"Фото\n" in:nil];
+	brs_editor_t *ed = NULL;
+	XCTAssertEqual(brs_editor_open(_lib.handle, note.UTF8String, BRS_UNIT_UTF16, &ed), BRS_OK);
+	XCTAssertEqual(brs_editor_attach(ed, brs_editor_length(ed), file.fileSystemRepresentation, "red.png", "image/png", thumb.bytes,
+						   thumb.length, 20, 10),
+			BRS_OK);
+	brs_editor_close(ed);
+
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	XCTAssertNotNil([list noteAtRow:0].firstImageID);
+	NSTableCellView *cell = [list.tableView viewAtColumn:0 row:0 makeIfNecessary:YES];
+	NSImage *image		  = [cell valueForKey:@"thumbnail"];
+	XCTAssertNotNil(image);
+	XCTAssertEqual(image.size.width, image.size.height); // the middle square
+}
+
+// New Folder, the sort and the note actions work wherever the focus is (the editor's text too)
+- (void)testTheMainWindowForwardsActions {
+	BRSMainWindowController *main = [[BRSMainWindowController alloc] initWithLibrary:_lib];
+	NSWindow *window			  = main.window;
+	XCTAssertEqual(window.nextResponder, main);
+	XCTAssertTrue([[main supplementalTargetForAction:@selector(newFolder:) sender:nil] isKindOfClass:BRSSidebarViewController.class]);
+	for (NSString *action in @[ @"togglePinned:", @"trashNote:", @"sortByTitle:", @"importMarkdown:", @"exportMarkdown:" ])
+		XCTAssertTrue([[main supplementalTargetForAction:NSSelectorFromString(action)
+												  sender:nil] isKindOfClass:BRSNoteListViewController.class],
+				@"%@", action);
+	XCTAssertNil([main supplementalTargetForAction:@selector(formatBold:) sender:nil]);
+	[main close];
+}
+
+- (void)testFormatting {
+	NSCalendar *calendar = NSCalendar.currentCalendar;
+	NSDate *now			 = [calendar dateBySettingHour:12 minute:0 second:0 ofDate:[NSDate date] options:0];
+	NSDate *hourAgo		 = [now dateByAddingTimeInterval:-3600];
+	NSDate *yesterday	 = [calendar dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:now options:0];
+	NSDate *threeDays	 = [calendar dateByAddingUnit:NSCalendarUnitDay value:-3 toDate:now options:0];
+	NSDate *month		 = [calendar dateByAddingUnit:NSCalendarUnitDay value:-30 toDate:now options:0];
+	XCTAssertEqualObjects([BRSNoteListViewController stringForDate:hourAgo now:now],
+			[NSDateFormatter localizedStringFromDate:hourAgo dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]);
+	XCTAssertEqualObjects([BRSNoteListViewController stringForDate:yesterday now:now],
+			NSLocalizedStringFromTable(@"Yesterday", @"NoteList", nil));
+	NSDateFormatter *weekday = [[NSDateFormatter alloc] init];
+	[weekday setLocalizedDateFormatFromTemplate:@"EEEE"];
+	XCTAssertEqualObjects([BRSNoteListViewController stringForDate:threeDays now:now], [weekday stringFromDate:threeDays]);
+	XCTAssertEqualObjects([BRSNoteListViewController stringForDate:month now:now],
+			[NSDateFormatter localizedStringFromDate:month dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterNoStyle]);
+
+	XCTAssertTrue([[BRSNoteListViewController daysLeftForTrashedAt:now now:now] containsString:@"30"]);
+	XCTAssertTrue([[BRSNoteListViewController daysLeftForTrashedAt:[now dateByAddingTimeInterval:-29.5 * 86400]
+															   now:now] containsString:@"1"]);
+	XCTAssertTrue([[BRSNoteListViewController daysLeftForTrashedAt:[now dateByAddingTimeInterval:-40 * 86400]
+															   now:now] containsString:@"0"]);
+
+	NSFont *font = [NSFont systemFontOfSize:12];
+	NSAttributedString *text =
+			[BRSNoteListViewController snippet:[NSString stringWithFormat:@"свіжий %Cхлі%Cб", (unichar)0x02, (unichar)0x03]
+										  font:font
+										 color:NSColor.textColor];
+	XCTAssertEqualObjects(text.string, @"свіжий хліб");
+	NSFont *matched = [text attribute:NSFontAttributeName atIndex:7 effectiveRange:NULL];
+	NSFont *plain	= [text attribute:NSFontAttributeName atIndex:10 effectiveRange:NULL];
+	XCTAssertTrue(matched.fontDescriptor.symbolicTraits & NSFontDescriptorTraitBold);
+	XCTAssertFalse(plain.fontDescriptor.symbolicTraits & NSFontDescriptorTraitBold);
+}
+
+@end

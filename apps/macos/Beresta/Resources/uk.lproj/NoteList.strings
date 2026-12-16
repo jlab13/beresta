@@ -1,0 +1,22 @@
+/* the list of notes (NoteList/) */
+"Notes" = "Нотатки";
+"New Note" = "Нова нотатка";
+"No additional text" = "Немає додаткового тексту";
+"No Notes" = "Немає нотаток";
+"No Results" = "Нічого не знайдено";
+"Yesterday" = "Учора";
+"Pin Note" = "Закріпити нотатку";
+"Unpin Note" = "Відкріпити нотатку";
+"Open in New Window" = "Відкрити в новому вікні";
+"Move To" = "Перемістити до";
+"Export as Markdown…" = "Експортувати як Markdown…";
+"Copy" = "Скопіювати";
+"Delete" = "Видалити";
+"Recover" = "Відновити";
+"Delete Permanently…" = "Видалити назавжди…";
+"Delete “%@” permanently?" = "Видалити «%@» назавжди?";
+"You can’t undo this action." = "Цю дію не можна скасувати.";
+"Cancel" = "Скасувати";
+"Import" = "Імпортувати";
+"Each file becomes a note." = "Кожен файл стане нотаткою.";
+"The note could not be changed." = "Не вдалося змінити нотатку.";

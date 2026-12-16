@@ -121,6 +121,29 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	return YES;
 }
 
+// what nobody on the responder chain handles (New Folder, the sort, a note action while the
+// editor does not take it) goes to the sidebar or the list, wherever the focus is
+- (id)supplementalTargetForAction:(SEL)action sender:(id)sender {
+	if (action == @selector(newFolder:))
+		return _sidebar;
+	const SEL listActions[] = {
+			@selector(togglePinned:),
+			@selector(trashNote:),
+			@selector(restoreNote:),
+			@selector(purgeNote:),
+			@selector(sortByUpdated:),
+			@selector(sortByCreated:),
+			@selector(sortByTitle:),
+			@selector(importMarkdown:),
+			@selector(openNoteInNewWindow:),
+			@selector(exportMarkdown:),
+	};
+	for (size_t i = 0; i < sizeof listActions / sizeof listActions[0]; i++)
+		if (action == listActions[i])
+			return _list;
+	return [super supplementalTargetForAction:action sender:sender];
+}
+
 
 /* ==== the toolbar ==== */
 
