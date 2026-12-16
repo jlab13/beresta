@@ -88,7 +88,7 @@ int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t * BRS_NULLABLE * BRS
 // stops a running sync (waits for the request in flight), saves and closes; editors still open
 // are detached (see the editor)
 void brs_lib_close(brs_lib_t *BRS_NULLABLE lib);
-// daily housekeeping: purges notes that have been in the trash for 30 days
+// daily housekeeping: purges notes that have been in the trash for BRS_TRASH_DAYS
 int brs_lib_maintain(brs_lib_t *lib);
 // the derived data of open notes (title, snippet, tags, search) is written lazily while the user
 // types: call this ~1 s after typing stops and before the app goes to the background
@@ -98,13 +98,16 @@ int brs_lib_flush(brs_lib_t *lib);
 enum BRS_CLOSED_ENUM brs_change_t {
 	BRS_CHANGE_NOTE = 1,   // a note was created, changed, moved, pinned, trashed or restored
 	BRS_CHANGE_NOTE_GONE,  // a note was purged
-	BRS_CHANGE_FOLDER,	   // a folder was created, renamed, reordered, merged or deleted
+	BRS_CHANGE_FOLDER,	   // a folder was created, renamed, reordered, merged or deleted, or its count of notes
+						   // changed (id "": the default folder)
 	BRS_CHANGE_TAGS,	   // the set of tags or their counts changed
 	BRS_CHANGE_ATTACHMENT, // an attachment arrived (downloaded) and can be shown
 };
 
 typedef void (*brs_change_cb)(void *BRS_NULLABLE arg, enum brs_change_t change, const char *BRS_NULLABLE id);
-// NULL cb: no more events
+// NULL cb: no more events. The callback comes after each committed change, own or synced, once
+// per object; it may read and change folders and notes (the events of its own changes come at
+// once, nested), but editor and sync calls return BRS_ERR_STATE in it: post those for later
 void brs_lib_on_change(brs_lib_t *lib, brs_change_cb BRS_NULLABLE cb, void *BRS_NULLABLE arg);
 
 
@@ -143,27 +146,46 @@ struct brs_note_t {
 	const char *folder;
 	const char *title;	 // the first line with text, without markup
 	const char *snippet; // the text after the title, without markup, ~200 characters
+	// times in ms since 1970
 	int64_t created;
-	int64_t updated;
+	int64_t updated; // the last edit of its text: the date a list shows and sorts by
+	int64_t changed; // the last change of any kind (moved, pinned, trashed too)
 	bool pinned;
 	bool trashed;
-	int64_t trashed_at; // when it went to the trash (purged 30 days later), 0 if not trashed
+	int64_t trashed_at; // when it went to the trash (purged BRS_TRASH_DAYS later), 0 if not trashed
 	uint32_t tasks_total;
 	uint32_t tasks_done;
 	uint32_t attachments;
+	const char *BRS_NONNULL const *BRS_NULLABLE tags; // its tags as first written, without '#'
+	uint32_t n_tags;
+	const char *BRS_NULLABLE first_image; // the attachment id of its first image (a list thumbnail), NULL if none
+};
+
+// how long a note stays in the trash before brs_lib_maintain() purges it
+#define BRS_TRASH_DAYS 30
+
+enum BRS_CLOSED_ENUM brs_note_order_t {
+	BRS_ORDER_UPDATED = 0, // the last edited first
+	BRS_ORDER_CREATED,	   // the newest first
+	BRS_ORDER_TITLE,	   // alphabetical (Ukrainian order, case and apostrophes ignored), untitled last
 };
 
 struct brs_note_query_t {
 	const char *BRS_NULLABLE folder; // NULL: all folders; "" the default folder
 	const char *BRS_NULLABLE tag;	 // NULL or a tag without '#', matched case-insensitively
 	bool trash;						 // the trash ("Нещодавно видалені") instead of the live notes
+	enum brs_note_order_t order;	 // pinned notes come first anyway (not in the trash)
 	uint32_t limit;					 // 0: no limit
+	uint32_t offset;				 // skip that many first: a long list a page at a time
 };
 
 typedef int (*brs_note_cb)(void *BRS_NULLABLE arg, const struct brs_note_t *note);
 
-// pinned first, then the most recently updated; query NULL: all live notes
+// the notes of a query in its order; query NULL: all live notes, pinned first, the last edited
+// next. BRS_ERR_INVALID for an unknown order
 int brs_notes(brs_lib_t *lib, const struct brs_note_query_t *BRS_NULLABLE query, brs_note_cb cb, void *BRS_NULLABLE arg);
+// how many notes the query lists, limit and offset aside
+int brs_note_count(brs_lib_t *lib, const struct brs_note_query_t *BRS_NULLABLE query, uint32_t *count);
 // BRS_ERR_NOTFOUND if unknown or purged
 int brs_note_get(brs_lib_t *lib, const char *id, brs_note_cb cb, void *BRS_NULLABLE arg);
 // a new note in folder ("" or NULL: the default one) with an initial text (may be NULL)
@@ -333,12 +355,25 @@ struct brs_attachment_t {
 	uint32_t width; // images: as given when attached, else 0
 	uint32_t height;
 	const char *BRS_NULLABLE thumb; // a decrypted thumbnail file, NULL if none (yet)
-	const char *BRS_NULLABLE path;	// the decrypted file, NULL if not downloaded yet: sync with BRS_SYNC_BLOBS
+	const char *BRS_NULLABLE path;	// the decrypted file if cached, else NULL: brs_attachment_open() makes it
+	bool local;						// the encrypted file is here (added here or downloaded); false: it comes with a
+									// round with BRS_SYNC_BLOBS, then BRS_CHANGE_ATTACHMENT
+	bool cached;					// a decrypted copy is ready: path is set
 };
 
-// BRS_ERR_NOTFOUND if the attachment is not known (yet: another device's, before sync)
+// what to show in place of an attachment: never decrypts the file itself (a video can take
+// seconds), only the small thumbnail. BRS_ERR_NOTFOUND if the attachment is not known (yet:
+// another device's, before sync)
 int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULLABLE arg, const struct brs_attachment_t *a),
 		void *BRS_NULLABLE arg);
+// the decrypted file, to open or share: made in the cache in this call unless .cached (the
+// whole file is decrypted: show progress for a large one first). BRS_ERR_MISSING if not .local
+// yet, BRS_ERR_NOTFOUND if unknown. The path stays valid until brs_lib_cache_trim() drops it
+int brs_attachment_open(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULLABLE arg, const char *path), void *BRS_NULLABLE arg);
+// drop the decrypted copies of attachments, the least recently opened first, until they take
+// at most max_bytes (0: all). At start and when going to the background, with a limit the
+// platform picks (~1 GB); files open now stay readable
+int brs_lib_cache_trim(brs_lib_t *lib, uint64_t max_bytes);
 
 
 /* =========================================================

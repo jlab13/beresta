@@ -269,6 +269,114 @@ TEST(folders_and_notes) {
 }
 
 
+// a list as the UI shows it: titles in order, and what each note says of itself
+struct titles_t {
+	char text[512]; // "title|title|..."
+	char tags[128]; // the tags of the last note: "a,b"
+	char image[BRS_ID_LEN + 1];
+	int64_t updated, changed;
+};
+
+static int list_titles(void *arg, const struct brs_note_t *n) {
+	struct titles_t *t = arg;
+	const size_t len   = strlen(t->text);
+	snprintf(t->text + len, sizeof t->text - len, "%s%s", len ? "|" : "", *n->title ? n->title : "-");
+	t->tags[0] = 0;
+	for (uint32_t i = 0; i < n->n_tags; i++) {
+		const size_t l = strlen(t->tags);
+		snprintf(t->tags + l, sizeof t->tags - l, "%s%s", i ? "," : "", n->tags[i]);
+	}
+	snprintf(t->image, sizeof t->image, "%s", n->first_image ? n->first_image : "");
+	t->updated = n->updated;
+	t->changed = n->changed;
+	return 0;
+}
+
+static const char *titles(brs_lib_t *lib, struct brs_note_query_t q, struct titles_t *t) {
+	memset(t, 0, sizeof *t);
+	const int rc = brs_notes(lib, &q, list_titles, t);
+	if (rc < 0)
+		snprintf(t->text, sizeof t->text, "error %d", rc);
+	return t->text;
+}
+
+// what the change callback saw, and what it could do there
+struct changes_t {
+	brs_lib_t *lib;
+	char seen[1024];
+	int editor_rc, pin_rc;
+	const char *pin; // a note to pin from inside the callback, once
+};
+
+static void on_change_log(void *arg, enum brs_change_t change, const char *id) {
+	struct changes_t *c = arg;
+	const size_t len	= strlen(c->seen);
+	if (change == BRS_CHANGE_FOLDER)
+		snprintf(c->seen + len, sizeof c->seen - len, "F%s;", id ? id : "?");
+	if (c->pin) {
+		const char *pin = c->pin;
+		c->pin			= NULL;
+		brs_editor_t *ed;
+		c->editor_rc = brs_editor_open(c->lib, pin, BRS_UNIT_UTF16, &ed);
+		c->pin_rc	 = brs_note_pin(c->lib, pin, true);
+	}
+}
+
+TEST(note_lists) {
+	brs_lib_t *lib = open_lib("lists");
+	CHECK(lib);
+	char work[BRS_ID_LEN + 1], ids[5][BRS_ID_LEN + 1];
+	CHECK_OK(brs_folder_create(lib, "Робота", work));
+	const char *texts[5] = {"Банан", "ґанок\n#дім", "Гриб\n#Дім #робота", "\n\n", "Абрикос"};
+	for (int i = 0; i < 5; i++) {
+		now_ms += 1000;
+		CHECK_OK(brs_note_create(lib, i < 3 ? work : NULL, texts[i], ids[i]));
+	}
+	struct titles_t t;
+	// the last edited first; the order by title is Ukrainian (ґ after г), untitled last
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){0}, &t), "Абрикос|-|Гриб|ґанок|Банан");
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){.order = BRS_ORDER_TITLE}, &t), "Абрикос|Банан|Гриб|ґанок|-");
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){.order = BRS_ORDER_TITLE, .offset = 1, .limit = 2}, &t), "Банан|Гриб");
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){.order = BRS_ORDER_TITLE, .folder = work}, &t), "Банан|Гриб|ґанок");
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){.order = (enum brs_note_order_t)7}, &t), "error -2");
+	uint32_t count = 0;
+	CHECK_OK(brs_note_count(lib, NULL, &count));
+	CHECK_EQ_INT((int)count, 5);
+	CHECK_OK(brs_note_count(lib, &(struct brs_note_query_t){.folder = work, .limit = 1, .offset = 1}, &count));
+	CHECK_EQ_INT((int)count, 3);
+	CHECK_OK(brs_note_count(lib, &(struct brs_note_query_t){.tag = "ДІМ"}, &count));
+	CHECK_EQ_INT((int)count, 2);
+	CHECK_OK(brs_note_count(lib, &(struct brs_note_query_t){.trash = true}, &count));
+	CHECK_EQ_INT((int)count, 0);
+	// tags as written
+	CHECK_OK(brs_note_get(lib, ids[2], list_titles, &t));
+	CHECK_EQ_STR(t.tags, "Дім,робота");
+	CHECK_EQ_STR(t.image, "");
+
+	// pinning and moving change the note, not its text: the list keeps its order by edits
+	const uint64_t made = now_ms - 4000; // the first one
+	now_ms += 1000;
+	struct changes_t c = {.lib = lib};
+	brs_lib_on_change(lib, on_change_log, &c);
+	CHECK_OK(brs_note_move(lib, ids[0], NULL));
+	CHECK(strstr(c.seen, "F;") != NULL);
+	CHECK(strstr(c.seen, work) != NULL);
+	CHECK_OK(brs_note_get(lib, ids[0], list_titles, &t));
+	CHECK_EQ_U64((uint64_t)t.updated, made);
+	CHECK_EQ_U64((uint64_t)t.changed, now_ms);
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){.order = BRS_ORDER_CREATED}, &t), "Абрикос|-|Гриб|ґанок|Банан");
+
+	// the change callback may change notes, not edit them
+	c.pin = ids[0];
+	CHECK_OK(brs_note_create(lib, NULL, "Нова", ids[4]));
+	CHECK_EQ_INT(c.editor_rc, BRS_ERR_STATE);
+	CHECK_EQ_INT(c.pin_rc, BRS_OK);
+	CHECK_EQ_STR(titles(lib, (struct brs_note_query_t){0}, &t), "Банан|Нова|Абрикос|-|Гриб|ґанок");
+	brs_lib_on_change(lib, NULL, NULL);
+	brs_lib_close(lib);
+}
+
+
 /* =========================================================
  * the editor
  * ========================================================= */
@@ -856,7 +964,7 @@ struct attachment_t {
 	char name[64], mime[64], path[512];
 	uint64_t size;
 	uint32_t width;
-	bool has_thumb;
+	bool has_thumb, local, cached;
 };
 
 static void copy_attachment(void *arg, const struct brs_attachment_t *a) {
@@ -867,7 +975,11 @@ static void copy_attachment(void *arg, const struct brs_attachment_t *a) {
 	got->size	   = a->size;
 	got->width	   = a->width;
 	got->has_thumb = a->thumb != NULL;
+	got->local	   = a->local;
+	got->cached	   = a->cached;
 }
+
+static void copy_path(void *arg, const char *path) { snprintf(arg, 512, "%s", path); }
 
 static int thumb_of(void *arg, const struct brs_blob_info_t *b) {
 	*(brs_id_t *)arg = b->thumb;
@@ -923,8 +1035,30 @@ TEST(attach) {
 	char thumb_name[64] = "";
 	CHECK_OK(brs_store_blob_get(lib->store, &tid, name_of, thumb_name));
 	CHECK_EQ_STR(thumb_name, "photo [1].jpg.thumb.png");
+	// the list shows it
+	struct titles_t t;
+	CHECK_OK(brs_note_get(lib, note, list_titles, &t));
+	CHECK_EQ_STR(t.image, id);
+	// get never decrypts the file: open does, once
+	CHECK(got.local);
+	if (got.cached)
+		CHECK_OK(brs_lib_cache_trim(lib, 0));
+	CHECK_OK(brs_attachment_get(lib, id, copy_attachment, &got));
+	CHECK(got.local && !got.cached && !got.path[0] && got.has_thumb);
+	char path[512] = "";
+	CHECK_OK(brs_attachment_open(lib, id, copy_path, path));
+	CHECK_OK(brs_attachment_get(lib, id, copy_attachment, &got));
+	CHECK(got.cached);
+	CHECK_EQ_STR(got.path, path);
+	CHECK_EQ_INT(brs_attachment_open(lib, "00112233445566778899aabbccddeeff", copy_path, path), BRS_ERR_NOTFOUND);
+	// a cache of 1 MB keeps it, of 1 byte does not
+	CHECK_OK(brs_lib_cache_trim(lib, 1 << 20));
+	CHECK_EQ_INT(access(path, F_OK), 0);
+	CHECK_OK(brs_lib_cache_trim(lib, 1));
+	CHECK(access(path, F_OK) != 0);
+	CHECK_OK(brs_attachment_open(lib, id, copy_path, path));
 	// the decrypted copy is the file
-	FILE *in = got.path[0] ? fopen(got.path, "rb") : NULL;
+	FILE *in = path[0] ? fopen(path, "rb") : NULL;
 	CHECK(in != NULL);
 	if (in) {
 		int i = 0, c;
@@ -1084,6 +1218,7 @@ int main(void) {
 	RUN(pairing);
 	RUN(wrong_key);
 	RUN(folders_and_notes);
+	RUN(note_lists);
 	RUN(editor_units);
 	RUN(editor_undo_and_spans);
 	RUN(editor_remote);

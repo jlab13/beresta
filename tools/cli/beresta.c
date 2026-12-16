@@ -39,7 +39,7 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"  folder-rename <id> <name>\n"
 							"  folder-rm <id>             delete a folder, its notes go to the trash\n"
 							"notes\n"
-							"  ls [-f folder] [-t tag] [-T]   list notes (-T: the trash)\n"
+							"  ls [-f folder] [-t tag] [-T] [-s updated|created|title]   list notes (-T: the trash)\n"
 							"  new [-f folder] [text]     create a note from text or stdin, print its id\n"
 							"  cat <id>                   print the note's Markdown\n"
 							"  append <id> <text>         add a line at the end\n"
@@ -51,6 +51,7 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"  pin <id> | unpin <id> | trash <id> | restore <id> | purge <id>\n"
 							"  attach <id> <file> [mime]  attach a file at the end of the note\n"
 							"  attachment <id>            name, type, size and the decrypted file of an attachment\n"
+							"  cache-trim [MB]            drop decrypted attachments beyond MB (none: all)\n"
 							"  tags                       list the tags\n"
 							"  import <dir>               <dir>/*.md into Notes, <dir>/<folder>/*.md into folders\n"
 							"  export <dir>               every note as <dir>/<folder>/<title>.md\n"
@@ -254,6 +255,8 @@ static int print_note(void *arg, const struct brs_note_t *n) {
 	printf("  %s%s", n->pinned ? "📌 " : "", *n->title ? n->title : "(без назви)");
 	if (n->tasks_total)
 		printf("  [%u/%u]", n->tasks_done, n->tasks_total);
+	for (uint32_t i = 0; i < n->n_tags; i++)
+		printf("  #%s", n->tags[i]);
 	if (arg && n->snippet && *n->snippet) {
 		// search: show the snippet with the matches in brackets
 		fputs("\n    ", stdout);
@@ -272,8 +275,21 @@ static int print_tag(void *arg, const struct brs_tag_t *t) {
 static void print_text(void *arg, const char *text, size_t len) { fwrite(text, 1, len, stdout); }
 
 static void print_attachment(void *arg, const struct brs_attachment_t *a) {
-	printf("%s\t%s\t%llu\t%ux%u\t%s\n", a->name, a->mime, (unsigned long long)a->size, a->width, a->height,
-			a->path ? a->path : "(not downloaded)");
+	printf("%s\t%s\t%llu\t%ux%u\t", a->name, a->mime, (unsigned long long)a->size, a->width, a->height);
+	*(bool *)arg = a->local;
+}
+
+static void print_path(void *arg, const char *path) { printf("%s\n", path); }
+
+// its metadata and the decrypted file (made now if it is not in the cache)
+static int cmd_attachment(brs_lib_t *lib, const char *id) {
+	bool local = false;
+	int rc	   = brs_attachment_get(lib, id, print_attachment, &local);
+	if (rc >= 0 && !local)
+		puts("(not downloaded)");
+	else if (rc >= 0)
+		rc = brs_attachment_open(lib, id, print_path, NULL);
+	return rc < 0 ? fail("attachment", rc) : 0;
 }
 
 
@@ -746,8 +762,19 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(cmd, "ls")) {
 		struct brs_note_query_t q = {0};
 		optind					  = 1;
-		while ((opt = getopt(argc, argv, "f:t:T")) != -1) {
-			if (opt == 'f')
+		while ((opt = getopt(argc, argv, "f:t:Ts:")) != -1) {
+			if (opt == 's') {
+				// in the order of enum brs_note_order_t
+				static const char *const orders[] = {"updated", "created", "title"};
+				size_t i						  = 0;
+				while (i < sizeof orders / sizeof *orders && strcmp(optarg, orders[i]))
+					i++;
+				if (i == sizeof orders / sizeof *orders) {
+					ret = 2;
+					goto out;
+				}
+				q.order = (enum brs_note_order_t)i;
+			} else if (opt == 'f')
 				q.folder = optarg;
 			else if (opt == 't')
 				q.tag = optarg[0] == '#' ? optarg + 1 : optarg;
@@ -827,8 +854,7 @@ int main(int argc, char **argv) {
 		ret = cmd_attach(lib, argv[1], argv[2], argc > 3 ? argv[3] : NULL);
 	} else if (!strcmp(cmd, "attachment")) {
 		NEED(1);
-		rc = brs_attachment_get(lib, argv[1], print_attachment, NULL);
-		CHECK_RC("attachment");
+		ret = cmd_attachment(lib, argv[1]);
 	} else if (!strcmp(cmd, "import")) {
 		NEED(1);
 		ret = cmd_import(lib, argv[1]);
@@ -838,6 +864,9 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(cmd, "tags")) {
 		rc = brs_tags(lib, print_tag, NULL);
 		CHECK_RC("tags");
+	} else if (!strcmp(cmd, "cache-trim")) {
+		rc = brs_lib_cache_trim(lib, argc > 1 ? strtoull(argv[1], NULL, 10) << 20 : 0);
+		CHECK_RC("cache-trim");
 	} else if (!strcmp(cmd, "search")) {
 		NEED(1);
 		rc = brs_search(lib, argv[1], 50, print_note, (void *)1);

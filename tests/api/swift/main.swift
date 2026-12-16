@@ -73,20 +73,30 @@ ok(brs_note_create(mac, nil, "# Привіт 👋\n- [ ] кава #дім", &idB
 let noteId = String(cString: idBuf)
 
 // lists: a zero query (all fields optional), notes collected into Swift values
-struct Note { let id: String; let title: String }
+struct Note { let id: String; let title: String; let tags: [String]; let image: String? }
 func notes(_ lib: OpaquePointer, _ q: brs_note_query_t = brs_note_query_t()) -> [Note] {
     var out: [Note] = []
     var q = q
     _ = withUnsafeMutablePointer(to: &out) { p in
         brs_notes(lib, &q, { arg, n in
             arg!.assumingMemoryBound(to: [Note].self).pointee.append(
-                Note(id: String(cString: n.pointee.id), title: String(cString: n.pointee.title)))
+                Note(id: String(cString: n.pointee.id), title: String(cString: n.pointee.title),
+                     tags: UnsafeBufferPointer(start: n.pointee.tags, count: Int(n.pointee.n_tags)).map { String(cString: $0) },
+                     image: n.pointee.first_image.map { String(cString: $0) }))
             return 0
         }, p)
     }
     return out
 }
 check(notes(mac).map(\.title) == ["Привіт 👋"], "the note's title")
+check(notes(mac).first?.tags == ["дім"] && notes(mac).first?.image == nil, "the note's tags")
+ok(brs_note_create(mac, nil, "Абетка", &idBuf), "create")
+var byTitle = brs_note_query_t()
+byTitle.order = .BRS_ORDER_TITLE
+var count: UInt32 = 0
+ok(brs_note_count(mac, &byTitle, &count), "count")
+check(notes(mac, byTitle).map(\.title) == ["Абетка", "Привіт 👋"] && count == 2, "by title")
+ok(brs_note_purge(mac, String(cString: idBuf)), "purge")
 
 // sync as Apple drives it: next / perform / complete, BRS_WAIT while responses are due. The
 // requests are performed here with the desktop storage, as URLSession would
