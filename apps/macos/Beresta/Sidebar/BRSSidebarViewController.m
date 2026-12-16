@@ -139,6 +139,8 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 }
 
 @implementation BRSSidebarViewController {
+	NSScrollView *_scroll;
+	NSLayoutConstraint *_scrollBottom;
 	BRSLibrary *_library;
 	NSUserDefaults *_defaults;
 	BRSSidebarOutlineView *_outline;
@@ -196,13 +198,48 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 	[_outline registerForDraggedTypes:@[ BRSNotePasteboardType, folderType ]];
 	[_outline setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
 
-	NSScrollView *scroll	   = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 220, 400)];
-	scroll.documentView		   = _outline;
-	scroll.drawsBackground	   = NO;
-	scroll.hasVerticalScroller = YES;
-	scroll.autohidesScrollers  = YES;
-	self.view				   = scroll;
+	NSScrollView *scroll							 = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 220, 400)];
+	scroll.documentView								 = _outline;
+	scroll.drawsBackground							 = NO;
+	scroll.hasVerticalScroller						 = YES;
+	scroll.autohidesScrollers						 = YES;
+	scroll.translatesAutoresizingMaskIntoConstraints = NO;
+
+	// the outline over an optional footer (the state of sync, as at the foot of Apple Notes)
+	NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 220, 400)];
+	[root addSubview:scroll];
+	_scrollBottom = [scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor];
+	[NSLayoutConstraint activateConstraints:@[
+		[scroll.topAnchor constraintEqualToAnchor:root.topAnchor],
+		[scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+		[scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+		_scrollBottom,
+	]];
+	_scroll	  = scroll;
+	self.view = root;
 	[self reloadOutline];
+}
+
+- (void)setFooterView:(NSView *)footer {
+	[self view];
+	[_footerView removeFromSuperview];
+	_footerView			 = footer;
+	_scrollBottom.active = NO;
+	if (!footer) {
+		_scrollBottom		 = [_scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+		_scrollBottom.active = YES;
+		return;
+	}
+	footer.translatesAutoresizingMaskIntoConstraints = NO;
+	[self.view addSubview:footer];
+	_scrollBottom = [_scroll.bottomAnchor constraintEqualToAnchor:footer.topAnchor constant:-4];
+	[NSLayoutConstraint activateConstraints:@[
+		_scrollBottom,
+		[footer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:10],
+		[footer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10],
+		[footer.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-8],
+		[footer.heightAnchor constraintEqualToConstant:22],
+	]];
 }
 
 - (NSOutlineView *)outlineView {

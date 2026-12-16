@@ -8,11 +8,13 @@
 #import <AppKit/AppKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Sync/BRSSyncController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface BRSMainWindowController : NSWindowController
-- (instancetype)initWithLibrary:(BRSLibrary *)library;
+// sync nil: its state is not shown
+- (instancetype)initWithLibrary:(BRSLibrary *)library sync:(nullable BRSSyncController *)sync;
 @end
 
 NS_ASSUME_NONNULL_END

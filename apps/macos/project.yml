@@ -58,6 +58,9 @@ targets:
         NSPrincipalClass: NSApplication
         NSSupportsAutomaticTermination: NO
         NSSupportsSuddenTermination: NO
+        # relay pokes over ws:// to a host on the LAN (?insecure=1, the user's explicit choice)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta

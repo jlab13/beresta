@@ -64,10 +64,10 @@ static const NSTimeInterval maintainCheck = 3600;
 													userInfo:nil
 													 repeats:YES];
 
-	_main = [[BRSMainWindowController alloc] initWithLibrary:_library];
-	[_main showWindow:nil];
-
+	// sync first: the main window shows its state
 	_sync = [[BRSSyncController alloc] initWithLibrary:_library];
+	_main = [[BRSMainWindowController alloc] initWithLibrary:_library sync:_sync];
+	[_main showWindow:nil];
 	[_sync start];
 }
 

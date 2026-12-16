@@ -31,6 +31,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(readonly, copy) BRSSource *selectedSource;
 // selects it without telling the delegate
 - (void)selectSource:(BRSSource *)source;
+// a view pinned under the outline (the state of sync); nil: none
+@property(nonatomic, nullable) NSView *footerView;
 
 /* what the menus do, without their alerts */
 

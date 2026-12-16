@@ -334,7 +334,7 @@ static NSData *pngOfSize(NSInteger width, NSInteger height) {
 
 // New Folder, the sort and the note actions work wherever the focus is (the editor's text too)
 - (void)testTheMainWindowForwardsActions {
-	BRSMainWindowController *main = [[BRSMainWindowController alloc] initWithLibrary:_lib];
+	BRSMainWindowController *main = [[BRSMainWindowController alloc] initWithLibrary:_lib sync:nil];
 	NSWindow *window			  = main.window;
 	XCTAssertEqual(window.nextResponder, main);
 	XCTAssertTrue([[main supplementalTargetForAction:@selector(newFolder:) sender:nil] isKindOfClass:BRSSidebarViewController.class]);

@@ -4,6 +4,7 @@
 #import "Editor/BRSEditorViewController.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
+#import "Sync/BRSSyncStatusView.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"Window", nil)
 
@@ -29,7 +30,7 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	NSSearchToolbarItem *_search;
 }
 
-- (instancetype)initWithLibrary:(BRSLibrary *)library {
+- (instancetype)initWithLibrary:(BRSLibrary *)library sync:(BRSSyncController *)sync {
 	NSWindow *window =
 			[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 700)
 										styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
@@ -48,7 +49,9 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	_list			  = [[BRSNoteListViewController alloc] initWithLibrary:library];
 	_editor			  = [[BRSEditorViewController alloc] initWithLibrary:library];
 	_sidebar.delegate = self;
-	_list.delegate	  = self;
+	if (sync)
+		_sidebar.footerView = [[BRSSyncStatusView alloc] initWithSync:sync];
+	_list.delegate = self;
 
 	_split						  = [[NSSplitViewController alloc] init];
 	NSSplitViewItem *side		  = [NSSplitViewItem sidebarWithViewController:_sidebar];
