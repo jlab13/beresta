@@ -3,6 +3,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "blob/blob.h"
 #include "crypto/crypto.h"
 #include "sync/obj.h"
 #include "sync/sync.h"
@@ -62,6 +63,12 @@ struct store_t {
 	// 404 to a GET of an object that is there (an eventually consistent storage)
 	unsigned p_net, p_500, p_lost, p_404;
 	unsigned notifies;
+	// GETs and LISTs without max_len (the engine must bound them all), and the last bound of a
+	// blob GET
+	unsigned unbounded;
+	uint64_t blob_max_len;
+	// GETs and LISTs of paths under this prefix fail as too long
+	const char *too_long;
 };
 
 static struct sobj_t *store_find(struct store_t *st, const char *path) {
@@ -123,6 +130,14 @@ static void held_free(struct held_t *h) {
 	free(h->entries);
 }
 
+// a listing's body: about the size of an S3 entry per name
+static uint64_t list_len(const struct held_t *h) {
+	uint64_t len = 0;
+	for (size_t i = 0; i < h->resp.n_entries; i++)
+		len += strlen(h->entries[i].name) + 300;
+	return len;
+}
+
 static void store_list(struct store_t *st, const char *dir, struct held_t *h) {
 	const size_t dl = strlen(dir);
 	h->entries		= calloc(st->n + 1, sizeof *h->entries);
@@ -159,11 +174,22 @@ static void store_exec(struct store_t *st, const struct brs_req_t *req, struct h
 	const bool lost = rnd_n(1000) < st->p_lost;
 	struct sobj_t *o;
 	brs_buf_t file = BRS_BUF_INIT;
+	if (req->kind == BRS_REQ_GET || req->kind == BRS_REQ_LIST) {
+		st->unbounded += req->max_len == 0;
+		if (req->kind == BRS_REQ_GET && strncmp(req->path, "v1/b/", 5) == 0)
+			st->blob_max_len = req->max_len;
+		if (st->too_long && strncmp(req->path, st->too_long, strlen(st->too_long)) == 0) {
+			h->resp.err = BRS_ERR_RANGE;
+			return;
+		}
+	}
 	switch (req->kind) {
 	case BRS_REQ_GET:
 		o = store_find(st, req->path);
 		if (!o || rnd_n(1000) < st->p_404)
 			h->resp.status = 404;
+		else if (req->max_len && o->data.len > req->max_len)
+			h->resp.err = BRS_ERR_RANGE; // the transport stops reading
 		else {
 			snprintf(h->etag, sizeof h->etag, "e%llu", (unsigned long long)o->etag);
 			h->resp.etag = h->etag;
@@ -199,6 +225,11 @@ static void store_exec(struct store_t *st, const struct brs_req_t *req, struct h
 	case BRS_REQ_LIST:
 		store_list(st, req->path, h);
 		h->resp.status = 200;
+		if (req->max_len && list_len(h) > req->max_len) {
+			held_free(h);
+			memset(h, 0, sizeof *h);
+			h->resp.err = BRS_ERR_RANGE;
+		}
 		break;
 	case BRS_REQ_NOTIFY:
 		st->notifies++;
@@ -250,6 +281,7 @@ struct host_t {
 	bool up_done[MAX_BLOBS];
 	size_t n_up;
 	brs_id_t want[MAX_BLOBS];
+	uint64_t want_size[MAX_BLOBS]; // the plaintext size from the metadata, 0 = unknown
 	bool got[MAX_BLOBS];
 	brs_buf_t got_data[MAX_BLOBS];
 	size_t n_want;
@@ -482,6 +514,16 @@ static int h_blob_downloaded(void *ctx, const brs_id_t *id, const char *path) {
 	return BRS_OK;
 }
 
+static int h_blob_size(void *ctx, const brs_id_t *id, uint64_t *size) {
+	struct host_t *h = ctx;
+	for (size_t i = 0; i < h->n_want; i++)
+		if (brs_id_eq(&h->want[i], id) && h->want_size[i]) {
+			*size = h->want_size[i];
+			return BRS_OK;
+		}
+	return BRS_ERR_NOTFOUND;
+}
+
 static int h_temp_path(void *ctx, brs_buf_t *path) {
 	struct host_t *h = ctx;
 	return brs_buf_printf(path, "%s/t%llx-%u", tmp_dir, (unsigned long long)h->device, h->tmp_ctr++);
@@ -514,6 +556,7 @@ static const struct brs_sync_host_t host_cb = {
 		.blob_uploaded	 = h_blob_uploaded,
 		.blobs_wanted	 = h_blobs_wanted,
 		.blob_downloaded = h_blob_downloaded,
+		.blob_size		 = h_blob_size,
 		.temp_path		 = h_temp_path,
 		.state_load		 = h_state_load,
 		.state_save		 = h_state_save,
@@ -788,6 +831,10 @@ static bool converge_run(uint64_t s, int steps, enum order_t order) {
 			fprintf(stderr, "  device %zu differs from device 0\n", i);
 			ok = false;
 		}
+	if (ok && w->st.unbounded) {
+		fprintf(stderr, "  %u GETs or LISTs without max_len\n", w->st.unbounded);
+		ok = false;
+	}
 	if (!ok)
 		for (size_t i = 0; i < w->n_dev; i++) {
 			struct brs_sync_stats_t st;
@@ -1011,19 +1058,25 @@ TEST(blobs_up_and_down) {
 	struct world_t w;
 	world_init(&w, 2);
 	struct dev_t *a = &w.dev[0], *b = &w.dev[1];
-	uint8_t content[5000];
-	for (size_t i = 0; i < sizeof content; i++)
+	struct brs_sync_stats_t st;
+	// the fake host does not encrypt: the file is as long as the blob of 4000 bytes would be
+	uint8_t content[8192];
+	const size_t len = (size_t)brs_blob_encrypted_size(4000);
+	CHECK(len <= sizeof content);
+	for (size_t i = 0; i < len; i++)
 		content[i] = (uint8_t)rnd();
 	brs_id_new(&a->h.up[0]);
 	snprintf(a->h.up_path[0], sizeof a->h.up_path[0], "%s/blob-a", tmp_dir);
-	CHECK_OK(write_file(a->h.up_path[0], content, sizeof content));
-	a->h.n_up	 = 1;
-	b->h.want[0] = a->h.up[0];
-	b->h.n_want	 = 1;
+	CHECK_OK(write_file(a->h.up_path[0], content, len));
+	a->h.n_up		  = 1;
+	b->h.want[0]	  = a->h.up[0];
+	b->h.want_size[0] = 4000;
+	b->h.n_want		  = 1;
 
-	// not uploaded yet: 404, nothing breaks
+	// not uploaded yet: 404, nothing breaks; the GET is bounded by the size of the blob
 	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_BLOBS, NULL), BRS_OK);
 	CHECK(!b->h.got[0]);
+	CHECK_EQ_U64(w.st.blob_max_len, len);
 	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
 	CHECK(a->h.up_done[0]);
 	CHECK_EQ_INT(store_count(&w.st, "v1/b/"), 1);
@@ -1031,9 +1084,24 @@ TEST(blobs_up_and_down) {
 	a->h.up_done[0] = false;
 	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
 	CHECK(a->h.up_done[0]);
+	// longer than its metadata says: skipped, the round goes on
+	char path[64];
+	brs_id_hex(&a->h.up[0], path + 5);
+	memcpy(path, "v1/b/", 5);
+	struct sobj_t *o = store_find(&w.st, path);
+	CHECK(o);
+	brs_buf_put_u8(&o->data, 0);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_BLOBS, &st), BRS_OK);
+	CHECK(!b->h.got[0]);
+	CHECK_EQ_INT(st.skipped, 1);
+	o->data.len--;
+	// size unknown here: a generous bound
+	b->h.want_size[0] = 0;
 	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_BLOBS, NULL), BRS_OK);
+	CHECK_EQ_U64(w.st.blob_max_len, BRS_SYNC_BLOB_MAX_LEN);
 	CHECK(b->h.got[0]);
-	CHECK(b->h.got_data[0].len == sizeof content && memcmp(b->h.got_data[0].data, content, sizeof content) == 0);
+	CHECK(b->h.got_data[0].len == len && memcmp(b->h.got_data[0].data, content, len) == 0);
+	CHECK_EQ_INT(w.st.unbounded, 0);
 	unlink(a->h.up_path[0]);
 	world_free(&w);
 }
@@ -1145,11 +1213,265 @@ TEST(transport_errors) {
 	CHECK_EQ_INT(brs_sync_begin(b->s, BRS_SYNC_PULL), BRS_ERR_STATE);
 	brs_sync_cancel(b->s);
 	CHECK_EQ_INT(brs_sync_result(b->s, NULL), BRS_ERR_STATE);
+	// its late answer is taken and dropped
 	struct brs_resp_t resp = {.status = 404};
+	CHECK_EQ_INT(brs_sync_complete(b->s, req.id, &resp), BRS_OK);
 	CHECK(brs_sync_complete(b->s, req.id, &resp) < 0);
 	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
 	CHECK(hosts_equal(&a->h, &b->h));
 	CHECK_EQ_INT(w.st.notifies, 1);
+	world_free(&w);
+}
+
+static void store_copy_obj(struct store_t *st, const char *path, brs_buf_t *out) {
+	struct sobj_t *o = store_find(st, path);
+	brs_buf_reset(out);
+	if (o)
+		brs_buf_append(out, o->data.data, o->data.len);
+}
+
+// a response over its max_len: the device (or blob) is skipped, the keycheck is foreign, a
+// listing ends the round
+TEST(oversized_responses) {
+	rng = seed;
+	struct world_t w;
+	world_init(&w, 3);
+	struct dev_t *a = &w.dev[0], *b = &w.dev[1], *c = &w.dev[2];
+	struct brs_sync_stats_t st;
+	char pa[64], path[128];
+	dev_tag(a, pa, sizeof pa);
+	host_new_ops(&a->h, 3, 10, 0, false);
+	host_new_ops(&c->h, 3, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, c, BRS_SYNC_PUSH, NULL), BRS_OK);
+
+	// a segment one byte longer than the manifest says
+	snprintf(path, sizeof path, "%ss/1", pa);
+	struct sobj_t *o = store_find(&w.st, path);
+	CHECK(o);
+	brs_buf_put_u8(&o->data, 0);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.skipped, 1);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), 0);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, c->h.device), brs_vv_get(&c->h.applied, c->h.device));
+	o->data.len--;
+
+	// a manifest longer than any object
+	brs_buf_t saved = BRS_BUF_INIT, big = BRS_BUF_INIT;
+	snprintf(path, sizeof path, "%smanifest", pa);
+	store_copy_obj(&w.st, path, &saved);
+	CHECK_OK(brs_buf_reserve(&big, (size_t)BRS_OBJ_MAX_LEN + 1));
+	memset(big.data, 0, (size_t)BRS_OBJ_MAX_LEN + 1);
+	big.len = (size_t)BRS_OBJ_MAX_LEN + 1;
+	store_put(&w.st, path, big.data, big.len);
+	brs_buf_free(&big);
+	host_new_ops(&c->h, 2, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, c, BRS_SYNC_PUSH, NULL), BRS_OK);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.skipped, 1);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, c->h.device), brs_vv_get(&c->h.applied, c->h.device));
+	store_put(&w.st, path, saved.data, saved.len);
+	brs_buf_free(&saved);
+
+	// a keycheck too long is not ours; a listing too long ends the round
+	dev_restart(b);
+	w.st.too_long = "v1/keycheck";
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_ERR_CRYPTO);
+	w.st.too_long = "v1/d/";
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_ERR_RANGE);
+	w.st.too_long = NULL;
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.skipped, 0);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), brs_vv_get(&a->h.applied, a->h.device));
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, c->h.device), brs_vv_get(&c->h.applied, c->h.device));
+	CHECK(check_host(b));
+	CHECK_EQ_INT(w.st.unbounded, 0);
+	world_free(&w);
+}
+
+// names in the own directory that a storage planted: huge numbers must not use the numbers up
+TEST(planted_numbers) {
+	rng = seed;
+	struct world_t w;
+	world_init(&w, 2);
+	struct dev_t *a = &w.dev[0], *b = &w.dev[1];
+	char pa[64], path[160];
+	dev_tag(a, pa, sizeof pa);
+	host_new_ops(&a->h, 3, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_ALL, NULL), BRS_OK);
+	static const char *const planted[] = {"s/18446744073709551614", "s/18446744073709551615", "s/9007199254740993", "s/9007199254740992",
+			"s/1099511627776", "p/1099511627776", "s/2"};
+	for (size_t i = 0; i < BRS_ARRAY_SIZE(planted); i++) {
+		snprintf(path, sizeof path, "%s%s", pa, planted[i]);
+		store_put(&w.st, path, "x", 1);
+	}
+	for (int round = 0; round < 6; round++) {
+		if (round == 3) {
+			a->h.has_state = false;
+			dev_restart(a);
+		}
+		host_new_ops(&a->h, 2, 10, 0, false);
+		CHECK_EQ_INT(drive(&w, a, BRS_SYNC_ALL, NULL), BRS_OK);
+	}
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(hosts_equal(&a->h, &b->h));
+	// the planted numbers the engine can name are gone; its own stay small
+	const size_t pl = strlen(pa);
+	for (size_t i = 0; i < w.st.n; i++) {
+		const char *name = w.st.o[i].path;
+		if (strncmp(name, pa, pl) != 0 || strcmp(name + pl, "manifest") == 0)
+			continue;
+		name += pl + 2;
+		const bool foreign = strcmp(name, "18446744073709551614") == 0 || strcmp(name, "18446744073709551615") == 0 ||
+							 strcmp(name, "9007199254740993") == 0;
+		if (!foreign && strtoull(name, NULL, 10) >= 100) {
+			fprintf(stderr, "  left: %s\n", w.st.o[i].path);
+			CHECK(false);
+		}
+	}
+	world_free(&w);
+}
+
+// an older manifest of a device is refused, also after its manifest or its whole directory went
+// away in between, and after a restart of the engine
+TEST(manifest_rollback_refused) {
+	rng = seed;
+	struct world_t w;
+	world_init(&w, 2);
+	struct dev_t *a = &w.dev[0], *b = &w.dev[1];
+	struct brs_sync_stats_t st;
+	char pa[64], mpath[96], segs[96];
+	dev_tag(a, pa, sizeof pa);
+	snprintf(mpath, sizeof mpath, "%smanifest", pa);
+	snprintf(segs, sizeof segs, "%ss/", pa);
+	brs_buf_t old = BRS_BUF_INIT, cur = BRS_BUF_INIT;
+	host_new_ops(&a->h, 3, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	store_copy_obj(&w.st, mpath, &old);
+	w.clock += 1000;
+	host_new_ops(&a->h, 3, 10, 0, false);
+	CHECK_EQ_INT(drive(&w, a, BRS_SYNC_PUSH, NULL), BRS_OK);
+	store_copy_obj(&w.st, mpath, &cur);
+
+	// B reads the new manifest but none of A's segments (they fail as too long)
+	w.st.too_long = segs;
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.skipped, 1);
+	w.st.too_long = NULL;
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), 0);
+
+	// the manifest goes away and the old one comes back: B would fetch s/1 with it
+	store_del(&w.st, mpath);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	store_put(&w.st, mpath, old.data, old.len);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), 0);
+	dev_restart(b);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), 0);
+
+	// the whole directory goes away and comes back with the old manifest
+	struct store_t away = {0};
+	for (size_t i = 0; i < w.st.n;)
+		if (strncmp(w.st.o[i].path, pa, strlen(pa)) == 0) {
+			store_put(&away, w.st.o[i].path, w.st.o[i].data.data, w.st.o[i].data.len);
+			store_del(&w.st, w.st.o[i].path);
+		} else
+			i++;
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.devices, 0);
+	for (size_t i = 0; i < away.n; i++)
+		store_put(&w.st, away.o[i].path, away.o[i].data.data, away.o[i].data.len);
+	store_free(&away);
+	store_put(&w.st, mpath, old.data, old.len);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, &st), BRS_OK);
+	CHECK_EQ_INT(st.devices, 1);
+	CHECK_EQ_U64(brs_vv_get(&b->h.applied, a->h.device), 0);
+
+	// the real one again
+	store_put(&w.st, mpath, cur.data, cur.len);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK(hosts_equal(&a->h, &b->h));
+	CHECK(check_host(b));
+	brs_buf_free(&old);
+	brs_buf_free(&cur);
+	world_free(&w);
+}
+
+// requests still out when their round ends stay valid until they are completed (the platform
+// may be performing them on another thread)
+TEST(late_requests) {
+	rng = seed;
+	struct world_t w;
+	world_init(&w, 4);
+	struct dev_t *b = &w.dev[1];
+	b->max_inflight = 4;
+	dev_restart(b);
+	for (size_t i = 0; i < w.n_dev; i++)
+		if (i != 1) {
+			host_new_ops(&w.dev[i].h, 3, 10, 0, false);
+			CHECK_EQ_INT(drive(&w, &w.dev[i], BRS_SYNC_PUSH, NULL), BRS_OK);
+		}
+
+	// cancelled: the request stays readable through another round, then its answer is dropped
+	struct brs_req_t req;
+	CHECK_OK(brs_sync_begin(b->s, BRS_SYNC_PULL));
+	CHECK_EQ_INT(brs_sync_next(b->s, &req), BRS_OK);
+	brs_sync_cancel(b->s);
+	CHECK_EQ_STR(req.path, "v1/keycheck");
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	CHECK_EQ_STR(req.path, "v1/keycheck");
+	struct brs_resp_t resp = {.status = 404};
+	CHECK_EQ_INT(brs_sync_complete(b->s, req.id, &resp), BRS_OK);
+	CHECK(brs_sync_complete(b->s, req.id, &resp) < 0);
+
+	// an error ends the round while three manifest GETs are out
+	for (size_t i = 0; i < w.n_dev; i++)
+		if (i != 1) {
+			host_new_ops(&w.dev[i].h, 2, 10, 0, false);
+			CHECK_EQ_INT(drive(&w, &w.dev[i], BRS_SYNC_PUSH, NULL), BRS_OK);
+		}
+	struct brs_req_t out[8];
+	char paths[8][128];
+	size_t n = 0;
+	CHECK_OK(brs_sync_begin(b->s, BRS_SYNC_PULL));
+	for (int guard = 0; guard < 20; guard++) {
+		const int rc = brs_sync_next(b->s, &out[n]);
+		if (rc == BRS_OK) {
+			n++;
+			continue;
+		}
+		CHECK_EQ_INT(rc, BRS_ERR_BUSY);
+		if (n >= 2)
+			break;
+		struct held_t h;
+		store_exec(&w.st, &out[0], &h);
+		CHECK_OK(brs_sync_complete(b->s, out[0].id, &h.resp));
+		held_free(&h);
+		n = 0;
+	}
+	CHECK_EQ_INT(n, 3);
+	for (size_t i = 0; i < n; i++)
+		snprintf(paths[i], sizeof paths[i], "%s", out[i].path);
+	const struct brs_resp_t failed = {.err = BRS_ERR_NET};
+	CHECK_EQ_INT(brs_sync_complete(b->s, out[0].id, &failed), BRS_ERR_NET);
+	CHECK_EQ_INT(brs_sync_next(b->s, &req), BRS_ERR_NET);
+	CHECK_EQ_INT(drive(&w, b, BRS_SYNC_PULL, NULL), BRS_OK);
+	for (size_t i = 1; i < n; i++) {
+		CHECK_EQ_STR(out[i].path, paths[i]);
+		struct held_t h;
+		store_exec(&w.st, &out[i], &h);
+		CHECK_EQ_INT(brs_sync_complete(b->s, out[i].id, &h.resp), BRS_OK);
+		held_free(&h);
+	}
+	for (size_t i = 0; i < w.n_dev; i++)
+		CHECK_EQ_U64(brs_vv_get(&b->h.applied, w.dev[i].h.device), brs_vv_get(&w.dev[i].h.applied, w.dev[i].h.device));
+	CHECK(check_host(b));
+
+	// freed with a request out
+	CHECK_OK(brs_sync_begin(b->s, BRS_SYNC_PULL));
+	CHECK_EQ_INT(brs_sync_next(b->s, &req), BRS_OK);
+	dev_restart(b);
 	world_free(&w);
 }
 
@@ -1170,6 +1492,10 @@ int main(void) {
 		RUN(state_lost_and_recovered);
 		RUN(large_ops_and_bounded_queue);
 		RUN(transport_errors);
+		RUN(oversized_responses);
+		RUN(planted_numbers);
+		RUN(manifest_rollback_refused);
+		RUN(late_requests);
 	}
 	RUN(converge_random);
 	rmdir(tmp_dir);

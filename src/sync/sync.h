@@ -57,6 +57,9 @@ struct brs_sync_host_t {
 	// arrived: the store checks and keeps it (moves the file)
 	int (*blobs_wanted)(void *ctx, void (*fn)(void *arg, const brs_id_t *id), void *arg);
 	int (*blob_downloaded)(void *ctx, const brs_id_t *id, const char *path);
+	// optional: the plaintext size of a blob from its metadata, BRS_ERR_NOTFOUND if unknown.
+	// It bounds the download (brs_req_t.max_len); without it the bound is BRS_SYNC_BLOB_MAX_LEN
+	int (*blob_size)(void *ctx, const brs_id_t *id, uint64_t *size);
 	// a path for a temporary file the engine can download into
 	int (*temp_path)(void *ctx, brs_buf_t *path);
 
@@ -83,30 +86,41 @@ struct brs_sync_cfg_t {
 	unsigned max_inflight; // requests handed out at once, 0 = 4
 };
 
+// the most bytes a blob download may take when the host does not know the blob's size
+#define BRS_SYNC_BLOB_MAX_LEN ((uint64_t)16 << 30)
+// and a listing
+#define BRS_SYNC_LIST_MAX_LEN ((uint64_t)16 << 20)
+
 typedef struct brs_sync_t brs_sync_t;
 
 
 int brs_sync_new(brs_sync_t **s, const struct brs_sync_cfg_t *cfg);
+// also frees the requests still out: the platform must neither read nor complete them after it
 void brs_sync_free(brs_sync_t *s);
 // the tag of this device: v1/d/<tag>/, and "from" of its realtime pokes (docs/relay.md), so the
 // platform can ignore its own
 void brs_sync_tag(const brs_sync_t *s, char tag[BRS_SYNC_TAG_LEN + 1]);
 // begin a round (flags of brs_sync_flags_t); BRS_ERR_STATE if one is running
 int brs_sync_begin(brs_sync_t *s, unsigned flags);
-// the next request: BRS_OK and *req filled (valid until its brs_sync_complete()); BRS_ERR_BUSY
-// if the engine waits for responses first; BRS_DONE when the round is over (see
-// brs_sync_result()); a negative error ends the round: the requests still outstanding are
-// forgotten (their late completions return BRS_ERR_INVALID or BRS_ERR_STATE)
+// the next request: BRS_OK and *req filled; everything it points to stays valid until its
+// brs_sync_complete() (or brs_sync_free()), even after its round ended. BRS_ERR_BUSY if the
+// engine waits for responses first; BRS_DONE when the round is over (see brs_sync_result());
+// a negative error ends the round: the requests still out no longer count, their late
+// completions are taken (BRS_OK) and dropped
 int brs_sync_next(brs_sync_t *s, struct brs_req_t *req);
-// hand back the response to a request, in any order. BRS_OK, or the negative error that ends
-// the round (a transport error: status 0 with resp->err; a host error; BRS_ERR_CRYPTO when the
-// storage belongs to another key), which the next brs_sync_next() returns as well
+// hand back the response to a request, in any order, from the thread that drives the engine.
+// BRS_OK, or the negative error that ends the round (a transport error: status 0 with
+// resp->err; a host error; BRS_ERR_CRYPTO when the storage belongs to another key), which the
+// next brs_sync_next() returns as well. A body over req.max_len (status 0, BRS_ERR_RANGE) of an
+// object of another device skips that device for the round, of a blob that blob; of the
+// keycheck it is a foreign key (BRS_ERR_CRYPTO). BRS_ERR_INVALID for an unknown id
 int brs_sync_complete(brs_sync_t *s, uint32_t id, const struct brs_resp_t *resp);
 // the outcome of the last finished round: BRS_OK, or why it failed (BRS_ERR_CRYPTO: the
 // storage belongs to another key)
 int brs_sync_result(const brs_sync_t *s, struct brs_sync_stats_t *stats);
-// cancel the running round: outstanding requests are forgotten, the round ends with
-// BRS_ERR_STATE (or the error it already had); what was applied and saved stays
+// cancel the running round: the round ends with BRS_ERR_STATE (or the error it already had);
+// requests still out stay valid until they are completed, which only frees them; what was
+// applied and saved stays
 void brs_sync_cancel(brs_sync_t *s);
 
 #endif // BRS_SYNC_SYNC_H

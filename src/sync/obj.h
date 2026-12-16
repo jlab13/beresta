@@ -21,6 +21,11 @@
 #define BRS_OBJ_FLAG_ZSTD 0x01
 // the largest payload written or read: bounds the memory a decompression may take
 #define BRS_OBJ_MAX_PAYLOAD ((size_t)64 << 20)
+// the largest object that can open: header, nonce, tag and the largest payload
+#define BRS_OBJ_MAX_LEN ((uint64_t)BRS_OBJ_HEADER_LEN + BRS_SEAL_OVERHEAD + BRS_OBJ_MAX_PAYLOAD)
+// the greatest number of a segment or snapshot (exact in a double, as in JavaScript); a name
+// with a greater one is not an object of the engine
+#define BRS_OBJ_MAX_NUM ((uint64_t)1 << 53)
 // the plaintext of v1/keycheck
 #define BRS_KEYCHECK_TEXT "beresta keycheck v1"
 
