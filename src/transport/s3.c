@@ -30,7 +30,6 @@ struct brs_s3_t {
 
 // SHA-256 of the empty payload, for the requests without a body
 #define EMPTY_SHA256 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-#define LIST_PAGES_MAX 100000
 
 
 static int object_url(struct brs_s3_t *s, const char *path) {
@@ -59,6 +58,7 @@ static int s3_get(struct brs_s3_t *s, const struct brs_req_t *req, struct brs_re
 			.url	   = (const char *)s->url.data,
 			.out	   = &s->net.base.body,
 			.save_path = req->save_path,
+			.max_len   = req->max_len,
 			.retry	   = true,
 	};
 	int rc = content_sha(&c.headers, NULL);
@@ -214,9 +214,13 @@ static int s3_list(struct brs_s3_t *s, const struct brs_req_t *req, struct brs_r
 	BRS_TRY(brs_buf_printf(&s->list_prefix, "%s%s", s->prefix, req->path));
 	brs_buf_reset(&s->token);
 	brs_buf_reset(&s->prev_token);
-	for (unsigned page = 0; page < LIST_PAGES_MAX; page++) {
+	uint64_t used = 0;
+	for (unsigned page = 0; page < BRS_LIST_PAGES_MAX; page++) {
 		BRS_TRY(list_url(s));
-		struct brs_http_call_t c = {.method = "GET", .url = (const char *)s->url.data, .out = &s->scratch, .retry = true};
+		const uint64_t cap = brs_list_cap(BRS_LIST_PAGE_MAX, req->max_len, used);
+		if (!cap)
+			return BRS_ERR_RANGE;
+		struct brs_http_call_t c = {.method = "GET", .url = (const char *)s->url.data, .out = &s->scratch, .max_len = cap, .retry = true};
 		int rc					 = content_sha(&c.headers, NULL);
 		if (rc == BRS_OK)
 			rc = brs_http_perform(&s->net.http, &c);
@@ -228,6 +232,7 @@ static int s3_list(struct brs_s3_t *s, const struct brs_req_t *req, struct brs_r
 			return BRS_ERR_NOTFOUND;
 		if (status != 200)
 			return BRS_ERR_NET;
+		used += s->scratch.len;
 		BRS_TRY(brs_buf_append(&s->prev_token, s->token.data, s->token.len));
 		bool truncated = false;
 		BRS_TRY(brs_s3_list_parse((const char *)s->scratch.data, s->scratch.len, list_entry, s, &truncated, &s->token));
@@ -240,7 +245,7 @@ static int s3_list(struct brs_s3_t *s, const struct brs_req_t *req, struct brs_r
 			return BRS_ERR_CORRUPT;
 		brs_buf_reset(&s->prev_token);
 	}
-	return BRS_ERR_CORRUPT;
+	return BRS_ERR_RANGE;
 }
 
 static int s3_exec(brs_transport_t *t, const struct brs_req_t *req, struct brs_resp_t *resp) {

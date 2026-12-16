@@ -338,6 +338,67 @@ TEST(suite_notify) {
 	CHECK_EQ_INT(brs_transport_exec(g_t, &r, &resp), BRS_ERR_INVALID);
 }
 
+// what the storage sends is bounded by max_len and the list limits; error answers are not
+TEST(suite_limits) {
+	struct brs_resp_t resp;
+	static uint8_t big[1000];
+	memset(big, 'L', sizeof big);
+	struct brs_req_t put = rq(BRS_REQ_PUT, "lim/big");
+	put.body			 = big;
+	put.body_len		 = sizeof big;
+	CHECK_OK(brs_transport_exec(g_t, &put, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+	char etag[256];
+	snprintf(etag, sizeof etag, "%s", resp.etag ? resp.etag : "");
+	CHECK_OK(put_str("lim/small", "s", false, &resp));
+
+	struct brs_req_t get = rq(BRS_REQ_GET, "lim/big");
+	get.max_len			 = sizeof big;
+	CHECK_OK(brs_transport_exec(g_t, &get, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+	CHECK_EQ_INT(resp.body_len, sizeof big);
+	get.max_len = sizeof big - 1;
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_RANGE);
+	CHECK_EQ_INT(resp.status, 0);
+	CHECK_EQ_INT(resp.err, BRS_ERR_RANGE);
+	CHECK(resp.body == NULL);
+	// into a file: nothing is left of it
+	get.save_path = tmp_path("lim.bin");
+	CHECK(write_file(get.save_path, "stale", 5) == 0);
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_RANGE);
+	CHECK(!file_exists(get.save_path));
+	get.max_len = sizeof big;
+	CHECK_OK(brs_transport_exec(g_t, &get, &resp));
+	CHECK_EQ_INT(resp.status, 200);
+	CHECK(file_exists(get.save_path));
+	unlink(get.save_path);
+	get.save_path = NULL;
+	// a 304 and a 404 carry no object
+	get.max_len		  = 1;
+	get.if_none_match = etag;
+	CHECK_OK(brs_transport_exec(g_t, &get, &resp));
+	CHECK_EQ_INT(resp.status, 304);
+	struct brs_req_t miss = rq(BRS_REQ_GET, "lim/none");
+	miss.max_len		  = 1;
+	CHECK_OK(brs_transport_exec(g_t, &miss, &resp));
+	CHECK_EQ_INT(resp.status, 404);
+
+	struct brs_req_t ls = rq(BRS_REQ_LIST, "lim/");
+	ls.max_len			= 10;
+	CHECK_EQ_INT(brs_transport_exec(g_t, &ls, &resp), BRS_ERR_RANGE);
+	CHECK_EQ_INT(resp.status, 0);
+	CHECK_EQ_INT(resp.n_entries, 0);
+	ls.max_len = 1 << 20;
+	CHECK_OK(brs_transport_exec(g_t, &ls, &resp));
+	CHECK_EQ_INT(resp.n_entries, 2);
+	brs_transport_set_list_max(g_t, 1);
+	CHECK_EQ_INT(brs_transport_exec(g_t, &ls, &resp), BRS_ERR_RANGE);
+	brs_transport_set_list_max(g_t, 2);
+	CHECK_OK(brs_transport_exec(g_t, &ls, &resp));
+	CHECK_EQ_INT(resp.n_entries, 2);
+	brs_transport_set_list_max(g_t, BRS_LIST_ENTRIES_MAX);
+}
+
 static inline void suite_run(void) {
 	RUN(suite_put_get);
 	RUN(suite_get_missing);
@@ -349,6 +410,7 @@ static inline void suite_run(void) {
 	RUN(suite_empty);
 	RUN(suite_invalid);
 	RUN(suite_notify);
+	RUN(suite_limits);
 }
 
 #endif // BRS_TESTS_TRANSPORT_SUITE_H

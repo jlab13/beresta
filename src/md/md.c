@@ -259,7 +259,8 @@ static int raw_cmp(const void *pa, const void *pb) {
 // cut at the end of the outer one (tree-sitter's error recovery and the text scanners can make
 // such pairs). Adjacent markers with the same parent ("**") become one span
 static int normalize(brs_md_t *m) {
-	qsort(m->raw.v, m->raw.n, sizeof *m->raw.v, raw_cmp);
+	if (m->raw.n) // qsort's array is nonnull in glibc, even when empty
+		qsort(m->raw.v, m->raw.n, sizeof *m->raw.v, raw_cmp);
 	BRS_TRY(MD_RESERVE(&m->stack, 2 * m->raw.n));
 	// the open spans, and the parent of each output span (UINT32_MAX: none); indices into raw
 	uint32_t *stack = m->stack.v, *parent = m->stack.v + m->raw.n;

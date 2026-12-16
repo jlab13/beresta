@@ -33,6 +33,15 @@
  *   BRS_ERR_RANGE; local file errors (body_path, save_path, dir) BRS_ERR_IO.
  * - GET with save_path writes the file only on 200; after any other outcome (304, 404, an
  *   error) the file does not exist.
+ * - Limits, as the storage is not trusted: a GET body over max_len (if set) is status 0 +
+ *   BRS_ERR_RANGE, found from the size or Content-Length before reading where possible. A LIST
+ *   is BRS_ERR_RANGE past BRS_LIST_ENTRIES_MAX (100000) entries, past max_len bytes of the
+ *   listing (all pages; dir counts a name and 64 bytes an entry) or a page over 8 MiB (64 MiB
+ *   for a PROPFIND), or past 1000 pages. A network request (all its calls) ends with
+ *   BRS_ERR_NET after 10 minutes and a second per 64 KiB of its body (PUT) or max_len (GET),
+ *   and when no byte moved for 30 s.
+ * - dir follows no symlink below its root: one anywhere in a path is status 0 +
+ *   BRS_ERR_INVALID, as is a FIFO, socket or device where an object is; LIST leaves them out.
  *
  * A transport is used by one thread at a time; brs_transport_listen() may run in another
  * thread alongside, as it has its own connection.
@@ -50,15 +59,20 @@ struct brs_s3_cfg_t {
 	bool virtual_host; // bucket.endpoint instead of endpoint/bucket
 };
 
+// WebDAV and the relay send their credentials with every request (Basic, Bearer): over http
+// only to a loopback host (localhost, 127.0.0.0/8, [::1]) unless insecure says so (a trusted
+// LAN); any other http URL is BRS_ERR_INVALID. S3 signs instead (the secret never travels)
 struct brs_webdav_cfg_t {
 	const char *url; // the root directory, https://host/remote.php/dav/files/user/Beresta
 	const char *user;
 	const char *password;
+	bool insecure; // allow http to any host
 };
 
 struct brs_relay_cfg_t {
 	const char *url;	// https://beresta.<account>.workers.dev
 	const char *secret; // the bearer token of the Worker
+	bool insecure;		// allow http to any host
 };
 
 // the root directory is created if it is missing (its parent must exist)
@@ -72,6 +86,7 @@ int brs_transport_relay(brs_transport_t **t, const struct brs_relay_cfg_t *cfg);
 //     (no endpoint: AWS, https://s3.<region>.amazonaws.com with virtual hosts; region us-east-1)
 //   webdav://host[:port]/path (http), webdavs://... (https)
 //   relay://host[:port] (http), relays://host (https)
+//   (http only to a loopback host, or with ?insecure=1: see brs_webdav_cfg_t)
 // credentials may be the user:password of the URI (percent-encoded; access_key:secret_key for
 // s3, the password or the whole user part as the relay secret); those not in the URI come from
 // the environment (BERESTA_S3_ACCESS_KEY, BERESTA_S3_SECRET_KEY, BERESTA_WEBDAV_USER,
