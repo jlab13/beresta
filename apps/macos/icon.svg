@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- the app icon: a piece of birch bark with scratched lines of writing (rendered by make-icon.sh) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FBF8F1"/>
+      <stop offset="1" stop-color="#E8DFCB"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E9B27C"/>
+      <stop offset="1" stop-color="#C9783F"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+    <clipPath id="shape">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bark)"/>
+  </g>
+  <g clip-path="url(#shape)">
+    <!-- the warm inner bark where the outer layer peeled -->
+    <path d="M924 640 C 840 660, 790 720, 760 800 C 740 860, 700 900, 640 924 L 924 924 Z" fill="url(#inner)"/>
+    <path d="M924 640 C 840 660, 790 720, 760 800 C 740 860, 700 900, 640 924" fill="none" stroke="#B9AE97" stroke-width="6"/>
+    <!-- lenticels: dark horizontal dashes of birch bark -->
+    <g fill="#2E2A26">
+      <rect x="150" y="190" width="120" height="14" rx="7"/>
+      <rect x="330" y="176" width="70" height="10" rx="5"/>
+      <rect x="610" y="196" width="150" height="16" rx="8"/>
+      <rect x="820" y="184" width="70" height="10" rx="5"/>
+      <rect x="120" y="880" width="90" height="12" rx="6"/>
+      <rect x="290" y="866" width="160" height="16" rx="8"/>
+      <rect x="520" y="884" width="60" height="9" rx="4.5"/>
+      <rect x="140" y="520" width="34" height="7" rx="3.5"/>
+      <rect x="860" y="470" width="40" height="7" rx="3.5"/>
+    </g>
+    <!-- three lines scratched into the bark, like a gramota -->
+    <g fill="none" stroke="#8A5A33" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M230 360 q 30 -40 60 0 t 60 0 t 60 0 l 40 -30 l 20 30 q 40 -40 80 0 l 60 -25 l 50 25 q 30 -35 70 0"/>
+      <path d="M230 500 l 50 -35 l 30 35 q 50 -45 100 0 q 30 -30 60 0 l 70 -30 q 40 30 80 0 t 80 0"/>
+      <path d="M230 640 q 40 -40 80 0 l 60 -30 l 40 30 q 30 -30 70 0"/>
+    </g>
+  </g>
+</svg>
