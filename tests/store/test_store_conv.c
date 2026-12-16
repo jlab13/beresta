@@ -718,7 +718,9 @@ static int random_action(struct net_t *net, size_t i, uint64_t *seed) {
 		doc_close(p);
 		brs_store_close(p->s);
 		p->s = NULL;
-		snprintf(p->bak, sizeof p->bak, "%s/backup.db", p->dir);
+		char bak[sizeof p->bak]; // gcc's -Wrestrict cannot tell p->dir and p->bak apart
+		snprintf(bak, sizeof bak, "%s/backup.db", p->dir);
+		memcpy(p->bak, bak, sizeof bak);
 		int rc = copy_file(p->db, p->bak);
 		if (rc >= 0)
 			p->has_bak = true;
