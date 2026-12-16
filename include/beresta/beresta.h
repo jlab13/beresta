@@ -5,19 +5,21 @@
  * Beresta: the public C API of the core (libberesta)
  *
  * Everything a UI needs: the library of notes, folders, tags, search, the editor of one note,
- * attachments, keys and sync. Swift imports this header directly (a module map); GTK calls it
- * from C.
+ * attachments, keys and sync. Swift imports it as the module Beresta (include/beresta/
+ * module.modulemap); GTK calls it from C. docs/api.md shows how a UI uses it.
  *
  * Conventions
- * - Every function that can fail returns int: BRS_OK (0) or a positive status on success, a
- *   negative enum brs_err_t (errors.h) on failure; brs_strerror() describes it.
+ * - Every function that can fail returns int: BRS_OK (0) or a positive status on success (BRS_DONE,
+ *   BRS_WAIT), a negative enum brs_err_t (errors.h) on failure; brs_strerror() describes it.
+ * - Pointers are never NULL unless marked BRS_NULLABLE (Swift sees them as optionals).
  * - Strings are UTF-8, NUL-terminated unless a length is given. Ids of notes, folders and
  *   attachments are 32 lowercase hex characters (char[BRS_ID_LEN + 1]).
- * - Strings and arrays handed to a callback are valid during the callback only; those returned
- *   through out-parameters are valid until the next call on the same handle unless said otherwise.
- * - A brs_lib_t and the editors and syncs made from it must be used from one thread at a time
- *   (on Apple: one actor or serial queue). Callbacks are called on that thread, from within the
- *   call that caused them.
+ * - Strings and arrays handed to a callback are valid during the callback only. Those returned
+ *   through out-parameters (brs_editor_text, brs_editor_spans) are valid until the next call on
+ *   the library or any of its handles: a sync step, for one, changes the text of open editors.
+ * - A brs_lib_t and the editors made from it must be used from one thread at a time (on Apple:
+ *   one actor or serial queue). Callbacks are called on that thread, from within the call that
+ *   caused them. A callback must not close the library or an editor.
  * - Times are milliseconds since the Unix epoch.
  * ========================================================= */
 
@@ -32,6 +34,8 @@
 extern "C" {
 #endif
 
+BRS_ASSUME_NONNULL_BEGIN
+
 
 #define BRS_ID_LEN 32
 #define BRS_KEY_LEN 32
@@ -41,16 +45,29 @@ extern "C" {
  * keys
  *
  * One random master key per library. The platform keeps it (Keychain, libsecret) and passes it
- * to brs_lib_open(); the core never stores it. Another device gets it as a QR code (the UI) or
- * as the recovery key text.
+ * to brs_lib_open(); the core never stores it. Another device gets it as a QR code of the
+ * pairing text (with the storage's URI) or as the recovery key text.
  * ========================================================= */
 
-void brs_key_generate(uint8_t key[BRS_KEY_LEN]);
-// the recovery key text: 55 characters in groups of 5 ("XXXXX-XXXXX-..."), into out (at least
-// 72 bytes with the NUL)
-int brs_key_to_recovery(const uint8_t key[BRS_KEY_LEN], char *out, size_t cap);
-// BRS_ERR_INVALID for a typo (the text has a checksum)
-int brs_key_from_recovery(const char *text, uint8_t key[BRS_KEY_LEN]);
+void brs_key_generate(uint8_t key[BRS_NONNULL BRS_KEY_LEN]);
+// the recovery key text: 55 characters of Crockford base32 in groups of 5 joined by dashes
+// ("XXXXX-XXXXX-...", BRS_RECOVERY_LEN characters), into out (cap at least BRS_RECOVERY_LEN + 1)
+#define BRS_RECOVERY_LEN 65
+int brs_key_to_recovery(const uint8_t key[BRS_NONNULL BRS_KEY_LEN], char *out, size_t cap);
+// BRS_ERR_INVALID for a typo (the text has a checksum); spaces, line breaks and dashes are
+// ignored, O reads as 0 and I, L as 1
+int brs_key_from_recovery(const char *text, uint8_t key[BRS_NONNULL BRS_KEY_LEN]);
+
+// pairing a second device: the key and the storage as one text for a QR code,
+// "beresta:1:<the recovery key without dashes>:<the storage URI, percent-encoded>". The user part
+// of the URI is left out (credentials are typed in on the new device; the relay's secret derives
+// from the key); storage_uri may be NULL (the key only). cap: 67 + 3 * strlen(storage_uri) is
+// always enough, else BRS_ERR_RANGE
+int brs_pairing_encode(const uint8_t key[BRS_NONNULL BRS_KEY_LEN], const char *BRS_NULLABLE storage_uri, char *out, size_t cap);
+// the key and the URI ("" if none) of a pairing text; uri may be NULL with cap 0. BRS_ERR_INVALID
+// if it is not one or is damaged (the key's check), BRS_ERR_VERSION for a newer format,
+// BRS_ERR_RANGE if the URI does not fit cap. key is written only on success
+int brs_pairing_decode(const char *text, uint8_t key[BRS_NONNULL BRS_KEY_LEN], char *BRS_NULLABLE uri, size_t cap);
 
 
 /* =========================================================
@@ -60,14 +77,17 @@ int brs_key_from_recovery(const char *text, uint8_t key[BRS_KEY_LEN]);
 typedef struct brs_lib_t brs_lib_t;
 
 struct brs_lib_cfg_t {
-	const char *path;		 // the database file; created if missing. Attachments live next to it
-	const uint8_t *key;		 // BRS_KEY_LEN bytes
-	const char *device_name; // "MacBook", shown to the other devices; may be NULL
-	uint64_t (*clock)(void); // wall clock for tests; NULL = the system's
+	const char *path;					  // the database file; created if missing. Attachments live next to it
+	const uint8_t *key;					  // BRS_KEY_LEN bytes
+	const char *BRS_NULLABLE device_name; // "MacBook", shown to the other devices; may be NULL
+	uint64_t (*BRS_NULLABLE clock)(void); // wall clock for tests; NULL = the system's
 };
 
-int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t **lib);
-void brs_lib_close(brs_lib_t *lib);
+// BRS_ERR_CRYPTO if the database was made with another key, BRS_ERR_VERSION if by a newer version
+int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t * BRS_NULLABLE * BRS_NONNULL lib);
+// stops a running sync (waits for the request in flight), saves and closes; editors still open
+// are detached (see the editor)
+void brs_lib_close(brs_lib_t *BRS_NULLABLE lib);
 // daily housekeeping: purges notes that have been in the trash for 30 days
 int brs_lib_maintain(brs_lib_t *lib);
 // the derived data of open notes (title, snippet, tags, search) is written lazily while the user
@@ -75,7 +95,7 @@ int brs_lib_maintain(brs_lib_t *lib);
 int brs_lib_flush(brs_lib_t *lib);
 
 // what changed, for the UI to refresh its lists; id is the note or folder (NULL for TAGS)
-enum brs_change_t {
+enum BRS_CLOSED_ENUM brs_change_t {
 	BRS_CHANGE_NOTE = 1,   // a note was created, changed, moved, pinned, trashed or restored
 	BRS_CHANGE_NOTE_GONE,  // a note was purged
 	BRS_CHANGE_FOLDER,	   // a folder was created, renamed, reordered, merged or deleted
@@ -83,8 +103,9 @@ enum brs_change_t {
 	BRS_CHANGE_ATTACHMENT, // an attachment arrived (downloaded) and can be shown
 };
 
-typedef void (*brs_change_cb)(void *arg, enum brs_change_t change, const char *id);
-void brs_lib_on_change(brs_lib_t *lib, brs_change_cb cb, void *arg);
+typedef void (*brs_change_cb)(void *BRS_NULLABLE arg, enum brs_change_t change, const char *BRS_NULLABLE id);
+// NULL cb: no more events
+void brs_lib_on_change(brs_lib_t *lib, brs_change_cb BRS_NULLABLE cb, void *BRS_NULLABLE arg);
 
 
 /* =========================================================
@@ -98,14 +119,17 @@ struct brs_folder_t {
 	uint32_t notes; // notes in it, not counting the trash
 };
 
-typedef int (*brs_folder_cb)(void *arg, const struct brs_folder_t *folder);
+typedef int (*brs_folder_cb)(void *BRS_NULLABLE arg, const struct brs_folder_t *folder);
 
-// the folders in their order, the default one first; a callback returning non-zero stops
-int brs_folders(brs_lib_t *lib, brs_folder_cb cb, void *arg);
-int brs_folder_create(brs_lib_t *lib, const char *name, char id[BRS_ID_LEN + 1]);
+// the folders in their order, the default one first; a callback returning non-zero stops (and
+// its value is returned)
+int brs_folders(brs_lib_t *lib, brs_folder_cb cb, void *BRS_NULLABLE arg);
+// BRS_ERR_CONFLICT if a folder of that name exists (compared case-insensitively),
+// BRS_ERR_INVALID for an empty name
+int brs_folder_create(brs_lib_t *lib, const char *name, char id[BRS_NONNULL BRS_ID_LEN + 1]);
 int brs_folder_rename(brs_lib_t *lib, const char *id, const char *name);
 // put the folder before the folder `before` (NULL: at the end)
-int brs_folder_move(brs_lib_t *lib, const char *id, const char *before);
+int brs_folder_move(brs_lib_t *lib, const char *id, const char *BRS_NULLABLE before);
 // its notes go to the trash
 int brs_folder_delete(brs_lib_t *lib, const char *id);
 
@@ -130,27 +154,29 @@ struct brs_note_t {
 };
 
 struct brs_note_query_t {
-	const char *folder; // NULL: all folders; "" the default folder
-	const char *tag;	// NULL or a tag without '#', matched case-insensitively
-	bool trash;			// the trash ("Нещодавно видалені") instead of the live notes
-	uint32_t limit;		// 0: no limit
+	const char *BRS_NULLABLE folder; // NULL: all folders; "" the default folder
+	const char *BRS_NULLABLE tag;	 // NULL or a tag without '#', matched case-insensitively
+	bool trash;						 // the trash ("Нещодавно видалені") instead of the live notes
+	uint32_t limit;					 // 0: no limit
 };
 
-typedef int (*brs_note_cb)(void *arg, const struct brs_note_t *note);
+typedef int (*brs_note_cb)(void *BRS_NULLABLE arg, const struct brs_note_t *note);
 
-// pinned first, then the most recently updated
-int brs_notes(brs_lib_t *lib, const struct brs_note_query_t *query, brs_note_cb cb, void *arg);
-int brs_note_get(brs_lib_t *lib, const char *id, brs_note_cb cb, void *arg);
+// pinned first, then the most recently updated; query NULL: all live notes
+int brs_notes(brs_lib_t *lib, const struct brs_note_query_t *BRS_NULLABLE query, brs_note_cb cb, void *BRS_NULLABLE arg);
+// BRS_ERR_NOTFOUND if unknown or purged
+int brs_note_get(brs_lib_t *lib, const char *id, brs_note_cb cb, void *BRS_NULLABLE arg);
 // a new note in folder ("" or NULL: the default one) with an initial text (may be NULL)
-int brs_note_create(brs_lib_t *lib, const char *folder, const char *text, char id[BRS_ID_LEN + 1]);
-int brs_note_move(brs_lib_t *lib, const char *id, const char *folder);
+int brs_note_create(brs_lib_t *lib, const char *BRS_NULLABLE folder, const char *BRS_NULLABLE text, char id[BRS_NONNULL BRS_ID_LEN + 1]);
+// to folder ("" or NULL: the default one)
+int brs_note_move(brs_lib_t *lib, const char *id, const char *BRS_NULLABLE folder);
 int brs_note_pin(brs_lib_t *lib, const char *id, bool pinned);
 int brs_note_trash(brs_lib_t *lib, const char *id);
 int brs_note_restore(brs_lib_t *lib, const char *id);
 // removes the note everywhere for good (from the trash)
 int brs_note_purge(brs_lib_t *lib, const char *id);
 // the whole text as Markdown, appended to the caller's buffer through cb (export, share)
-int brs_note_text(brs_lib_t *lib, const char *id, void (*cb)(void *arg, const char *text, size_t len), void *arg);
+int brs_note_text(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULLABLE arg, const char *text, size_t len), void *BRS_NULLABLE arg);
 
 
 /* =========================================================
@@ -162,12 +188,12 @@ struct brs_tag_t {
 	uint32_t notes;
 };
 
-typedef int (*brs_tag_cb)(void *arg, const struct brs_tag_t *tag);
-int brs_tags(brs_lib_t *lib, brs_tag_cb cb, void *arg);
+typedef int (*brs_tag_cb)(void *BRS_NULLABLE arg, const struct brs_tag_t *tag);
+int brs_tags(brs_lib_t *lib, brs_tag_cb cb, void *BRS_NULLABLE arg);
 
 // words are matched as prefixes, "a phrase" as a phrase, -word excluded; the note's snippet is
 // the matching part, the matches wrapped in U+0002 ... U+0003
-int brs_search(brs_lib_t *lib, const char *query, uint32_t limit, brs_note_cb cb, void *arg);
+int brs_search(brs_lib_t *lib, const char *query, uint32_t limit, brs_note_cb cb, void *BRS_NULLABLE arg);
 
 
 /* =========================================================
@@ -175,17 +201,35 @@ int brs_search(brs_lib_t *lib, const char *query, uint32_t limit, brs_note_cb cb
  *
  * Positions are in the unit chosen at open: UTF-16 code units for UIKit/AppKit (NSString),
  * code points (characters) for GTK.
+ *
+ * The UI applies the user's edits to its text view itself and then tells the core with
+ * brs_editor_replace(). Every change it did not type (another device's edit, undo, redo,
+ * toggle_task, attach, another window's edit of the same note) comes through the remote-edit
+ * callback, already made in the note: the UI applies it to its view as it is, without calling
+ * brs_editor_replace(). So the view and the core always have the same text.
+ *
+ * A note may be open in several editors (two windows): they share it, an edit made through one
+ * reaches the others through their remote-edit callbacks, each in its own unit, and undo is the
+ * note's.
+ *
+ * Inside the remote-edit callback the UI only applies the change to its view (brs_editor_text
+ * and brs_editor_length may be read there); the other editor calls return BRS_ERR_STATE there.
+ * Ask for the spans after the call that brought the changes returned (brs_lib_sync_complete,
+ * brs_editor_undo, ...).
+ *
+ * After brs_lib_close() an editor still open is detached: its calls return BRS_ERR_STATE
+ * (brs_editor_length 0) and brs_editor_close() frees it.
  * ========================================================= */
 
 typedef struct brs_editor_t brs_editor_t;
 
-enum brs_unit_t {
+enum BRS_CLOSED_ENUM brs_unit_t {
 	BRS_UNIT_UTF16 = 1,
 	BRS_UNIT_CODEPOINT,
 };
 
 // the style of a range of the text: the UI maps kind to a font, a colour, a strike-through
-enum brs_style_t {
+enum BRS_CLOSED_ENUM brs_style_t {
 	BRS_STYLE_HEADING = 1, // level 1..6
 	BRS_STYLE_MARKER,	   // markup characters, shown dimmed
 	BRS_STYLE_EMPHASIS,
@@ -216,36 +260,55 @@ struct brs_span_t {
 	unsigned level;
 };
 
-// a change the UI did not type itself (another device's edit, undo, redo, toggle_task, attach),
-// already made in the note: replace del units at pos with ins (UTF-8, ins_len bytes). The UI
-// applies it to its text view as it is, in order, without calling brs_editor_replace
-typedef void (*brs_remote_edit_cb)(void *arg, size_t pos, size_t del, const char *ins, size_t ins_len);
+// a change the UI did not type itself, already made in the note: replace del units at pos with
+// ins (UTF-8, ins_len bytes). The UI applies it to its text view as it is, in order, without
+// calling brs_editor_replace()
+typedef void (*brs_remote_edit_cb)(void *BRS_NULLABLE arg, size_t pos, size_t del, const char *ins, size_t ins_len);
 
-int brs_editor_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, brs_editor_t **ed);
-// saves and closes
-void brs_editor_close(brs_editor_t *ed);
-void brs_editor_on_remote_edit(brs_editor_t *ed, brs_remote_edit_cb cb, void *arg);
-// the whole text; valid until the next call on the editor
-int brs_editor_text(brs_editor_t *ed, const char **text, size_t *len);
+// BRS_ERR_NOTFOUND if the note is unknown or purged
+int brs_editor_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, brs_editor_t * BRS_NULLABLE * BRS_NONNULL ed);
+// saves and closes (the note stays open while another editor has it)
+void brs_editor_close(brs_editor_t *BRS_NULLABLE ed);
+void brs_editor_on_remote_edit(brs_editor_t *ed, brs_remote_edit_cb BRS_NULLABLE cb, void *BRS_NULLABLE arg);
+// the whole text, NUL-terminated (*len bytes, len may be NULL); valid until the next call on the
+// library or any of its handles
+int brs_editor_text(brs_editor_t *ed, const char *BRS_NULLABLE *BRS_NONNULL text, size_t *BRS_NULLABLE len);
 // the length in the editor's unit
 size_t brs_editor_length(brs_editor_t *ed);
-// replace del units at pos with ins (ins_len bytes of UTF-8, may be 0): every edit of the user
-int brs_editor_replace(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t ins_len);
+// the user replaced del units at pos with ins (ins_len bytes of UTF-8, may be 0) in the view:
+// every edit of the user, after the view has it.
+// On failure the core's text stays as it was, and unless the arguments were invalid
+// (BRS_ERR_INVALID: ins NULL with ins_len, not UTF-8; BRS_ERR_RANGE: pos + del past the end) the
+// remote-edit callback has put the view back to the core's text with one change over the whole
+// view. BRS_ERR_RANGE also when pos or pos + del falls between the two halves of a surrogate pair
+// (the view was put back); BRS_ERR_STATE if the note was purged
+int brs_editor_replace(brs_editor_t *ed, size_t pos, size_t del, const char *BRS_NULLABLE ins, size_t ins_len);
 // the styles of the whole text, sorted by start, outer before inner; valid until the next call
-int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *n);
+// on the library or any of its handles
+int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t * BRS_NULLABLE * BRS_NONNULL spans, size_t *n);
+
 // undo and redo own edits (never another device's); the UI's own undo manager stays off.
-// BRS_DONE when there is nothing to undo / redo. *pos gets where the cursor goes
-int brs_editor_undo(brs_editor_t *ed, size_t *pos);
-int brs_editor_redo(brs_editor_t *ed, size_t *pos);
+// BRS_DONE when there is nothing to undo / redo. [*start, *end) is the text that came back (empty
+// where text went away): the UI selects it, or puts the caret at *end
+int brs_editor_undo(brs_editor_t *ed, size_t *BRS_NULLABLE start, size_t *BRS_NULLABLE end);
+int brs_editor_redo(brs_editor_t *ed, size_t *BRS_NULLABLE start, size_t *BRS_NULLABLE end);
 bool brs_editor_can_undo(brs_editor_t *ed);
 bool brs_editor_can_redo(brs_editor_t *ed);
+// cb is called whenever can_undo or can_redo of the note changes (the Edit menu), by any of its
+// editors, by sync (a purge clears the history) or by a failed edit
+void brs_editor_on_undo_state(brs_editor_t *ed, void (*BRS_NULLABLE cb)(void *BRS_NULLABLE arg, bool can_undo, bool can_redo),
+		void *BRS_NULLABLE arg);
 // end the current undo group (the core also groups by pauses in typing)
 void brs_editor_break_undo(brs_editor_t *ed);
-// tick or untick the task whose checkbox is at pos (any position inside "[ ]")
+
+// tick or untick the task whose checkbox is at pos (any position inside "[ ]"); BRS_ERR_NOTFOUND
+// if there is none
 int brs_editor_toggle_task(brs_editor_t *ed, size_t pos);
 // insert an attachment at pos as ![name](blob:<id>) (an image) or [name](blob:<id>), and add the
-// file to the library (encrypted copy); the thumbnail is optional (JPEG/PNG bytes made by the UI)
-int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *thumb,
+// file to the library (an encrypted copy: the file may go away afterwards). The thumbnail is
+// optional (JPEG or PNG bytes made by the UI, kept as "<name>.thumb.jpg" or ".png"). Encrypting a
+// large file takes a while on the library's thread
+int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *BRS_NULLABLE thumb,
 		size_t thumb_len, uint32_t width, uint32_t height);
 
 // a cursor or selection end that follows the text through the changes of brs_remote_edit_cb:
@@ -269,11 +332,13 @@ struct brs_attachment_t {
 	uint64_t size;
 	uint32_t width; // images: as given when attached, else 0
 	uint32_t height;
-	const char *thumb; // a decrypted thumbnail file, NULL if none (yet)
-	const char *path;  // the decrypted file, NULL if not downloaded yet: sync with BRS_SYNC_BLOBS
+	const char *BRS_NULLABLE thumb; // a decrypted thumbnail file, NULL if none (yet)
+	const char *BRS_NULLABLE path;	// the decrypted file, NULL if not downloaded yet: sync with BRS_SYNC_BLOBS
 };
 
-int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, const struct brs_attachment_t *a), void *arg);
+// BRS_ERR_NOTFOUND if the attachment is not known (yet: another device's, before sync)
+int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULLABLE arg, const struct brs_attachment_t *a),
+		void *BRS_NULLABLE arg);
 
 
 /* =========================================================
@@ -281,9 +346,10 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, con
  *
  * The sync engine reads and writes encrypted objects on a storage (docs/design.md §8, §10). It
  * does no I/O itself: brs_lib_sync_next() hands out requests (include/beresta/sync.h) and the
- * platform performs them, with URLSession on Apple or with a brs_storage_t (libcurl) on the
- * desktop, then hands back the responses with brs_lib_sync_complete(), in any order. The
- * requests can run on other threads; the brs_lib_sync_* calls stay on the library's thread.
+ * platform performs them with URLSession on Apple, then hands back the responses with
+ * brs_lib_sync_complete(), in any order. The requests can run on other threads; the
+ * brs_lib_sync_* calls stay on the library's thread. The desktop has a brs_storage_t (libcurl)
+ * for each kind of storage and lets a worker thread perform the requests (brs_lib_sync_start).
  *
  * Schedule rounds at start-up, ~2 s after edits, every 30–60 s while the app is in front, and
  * when the relay pokes (a poke from the device's own tag can be ignored).
@@ -292,22 +358,26 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, con
 // begin a round: flags of enum brs_sync_flags_t (BRS_SYNC_ALL daily, PULL | PUSH | BLOBS
 // otherwise). BRS_ERR_STATE if one is running
 int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags);
-// the next request to perform: BRS_OK; BRS_ERR_BUSY while the engine waits for responses;
-// BRS_DONE when the round is over; a negative error ends the round
+// the next request to perform: BRS_OK and *req (valid until the request is completed or the round
+// ends: copy what a background session needs); BRS_WAIT while the engine waits for responses
+// (call again after the next brs_lib_sync_complete); BRS_DONE when the round is over (then
+// brs_lib_sync_result); a negative error ends the round
 int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req);
-// the response to request id; resp and what it points to only need to live during the call
+// the response to request id; resp and what it points to only need to live during the call.
+// Changes of open notes reach their editors from here. A negative error ends the round
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp);
 // the outcome of the last round: BRS_OK, or its error (BRS_ERR_CRYPTO: the storage belongs to
 // another key; BRS_ERR_AUTH: the storage refused the credentials; BRS_ERR_NET)
-int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *stats);
+int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *BRS_NULLABLE stats);
+// cancel the running round (of either kind); what was applied stays
 void brs_lib_sync_cancel(brs_lib_t *lib);
 // this device's tag: the "from" of its own relay pokes
-void brs_lib_sync_tag(brs_lib_t *lib, char tag[BRS_SYNC_TAG_LEN + 1]);
+void brs_lib_sync_tag(brs_lib_t *lib, char tag[BRS_NONNULL BRS_SYNC_TAG_LEN + 1]);
 
 // the relay secret of this library, 64 hex characters: derived from the key, so every device
 // has it and the Worker gets it once at deploy (`beresta relay-secret`)
 #define BRS_RELAY_SECRET_LEN 64
-void brs_lib_relay_secret(brs_lib_t *lib, char secret[BRS_RELAY_SECRET_LEN + 1]);
+void brs_lib_relay_secret(brs_lib_t *lib, char secret[BRS_NONNULL BRS_RELAY_SECRET_LEN + 1]);
 
 // a storage of the desktop (libcurl):
 //   dir:/path   s3://bucket/prefix?endpoint=https://...&region=auto   webdav(s)://host/path
@@ -316,19 +386,37 @@ void brs_lib_relay_secret(brs_lib_t *lib, char secret[BRS_RELAY_SECRET_LEN + 1])
 // BERESTA_WEBDAV_USER, BERESTA_WEBDAV_PASSWORD, BERESTA_RELAY_SECRET; relay_secret (may be NULL)
 // is used for a relay URI that has none
 typedef struct brs_storage_t brs_storage_t;
-int brs_storage_open(const char *uri, const char *relay_secret, brs_storage_t **out);
-void brs_storage_free(brs_storage_t *st);
+int brs_storage_open(const char *uri, const char *BRS_NULLABLE relay_secret, brs_storage_t * BRS_NULLABLE * BRS_NONNULL out);
+void brs_storage_free(brs_storage_t *BRS_NULLABLE st);
 // perform one request (blocking); *resp stays valid until the next call on st
 int brs_storage_exec(brs_storage_t *st, const struct brs_req_t *req, struct brs_resp_t *resp);
 // a relay's realtime pokes (blocking, on a thread of its own): on_poke gets the tag of the
-// device that wrote; returns when *stop becomes non-zero. BRS_ERR_STATE if the storage is not a
-// relay or libcurl was built without WebSocket support: poll instead
-int brs_storage_listen(brs_storage_t *st, int (*on_poke)(void *arg, const char *from), void *arg, volatile int *stop);
+// device that wrote (ignore your own, brs_lib_sync_tag), or NULL after every (re)connect (pokes
+// may have been missed: sync); a non-zero return stops. Returns when *stop becomes non-zero.
+// BRS_ERR_STATE if the storage is not a relay or libcurl was built without WebSocket support:
+// poll instead. on_poke runs on the listener's thread, not the library's
+int brs_storage_listen(brs_storage_t *st, int (*on_poke)(void *BRS_NULLABLE arg, const char *BRS_NULLABLE from), void *BRS_NULLABLE arg,
+		volatile int *stop);
+
+// a round whose requests a worker thread performs with st (GTK and the other desktops): the
+// library stays on its own thread and is not blocked. The worker calls wake(arg) from its thread
+// whenever responses are ready (e.g. wake does g_idle_add(): wake must be thread-safe); then
+// call brs_lib_sync_pump() on the library's thread. st belongs to the worker until the round is
+// over: use it for nothing else meanwhile, free it afterwards (or keep it for the next round).
+// Returns what brs_lib_sync_pump() returns; BRS_ERR_STATE if a round is running
+int brs_lib_sync_start(brs_lib_t *lib, brs_storage_t *st, unsigned flags, void (*wake)(void *BRS_NULLABLE arg), void *BRS_NULLABLE arg);
+// complete the responses that are ready (changes reach open editors from here) and hand out the
+// next requests: BRS_WAIT while the round runs (call again after the next wake), BRS_DONE when it
+// is over (then brs_lib_sync_result) or when no round of brs_lib_sync_start() runs.
+// brs_lib_sync_cancel() and brs_lib_close() stop the worker: they wait for the request in flight
+int brs_lib_sync_pump(brs_lib_t *lib);
 
 // one whole round on the calling thread against a URI (the CLI, scripts, tests): blocks for the
 // network
-int brs_lib_sync(brs_lib_t *lib, const char *uri, unsigned flags, struct brs_sync_stats_t *stats);
+int brs_lib_sync(brs_lib_t *lib, const char *uri, unsigned flags, struct brs_sync_stats_t *BRS_NULLABLE stats);
 
+
+BRS_ASSUME_NONNULL_END
 
 #ifdef __cplusplus
 }
