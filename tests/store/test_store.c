@@ -1958,6 +1958,92 @@ TEST(merge_into_deleted_folder) {
 	}
 }
 
+// the document's text, checked against a mirror that applies the listener's deltas
+static bool doc_is(brs_doc_t *d, struct ui_t *ui, const char *want) {
+	const char *t = brs_doc_text(d, NULL);
+	if (strcmp(t, want) || strcmp(ui->text, want)) {
+		fprintf(stderr, "  doc [%s] mirror [%s] want [%s]\n", t, ui->text, want);
+		return false;
+	}
+	return true;
+}
+
+// edits as the UI makes them: its mirror follows them itself
+static int ui_edit(brs_doc_t *d, struct ui_t *ui, size_t pos, size_t del, const char *ins) {
+	const struct brs_text_change_t c = {pos, del, ins, strlen(ins)};
+	ui_apply(ui, &c);
+	return brs_doc_edit(d, pos, del, ins, strlen(ins));
+}
+
+TEST(doc_undo_deletes) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	// three times: backspaces in one undo group, each in its own, a word then its space
+	for (int round = 0; round < 5; round++) {
+		brs_id_t n;
+		CHECK_OK(brs_store_note_create(a.s, NULL, "hello world", 11, &n));
+		brs_doc_t *d;
+		CHECK_OK(brs_doc_open(a.s, &n, &d));
+		struct ui_t ui = {.calls = 0};
+		snprintf(ui.text, sizeof ui.text, "hello world");
+		brs_doc_set_listener(d, ui_apply, &ui);
+		a.now += 5000;
+		if (round < 2) {
+			// 5 × backspace
+			for (int i = 0; i < 5; i++) {
+				a.now += round == 0 ? 100 : 2000;
+				CHECK_OK(ui_edit(d, &ui, 10 - (size_t)i, 1, ""));
+			}
+			CHECK(doc_is(d, &ui, "hello "));
+			for (int i = 0; i < (round == 0 ? 1 : 5); i++)
+				CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK(doc_is(d, &ui, "hello world"));
+			CHECK_EQ_INT(brs_doc_undo(d, NULL), BRS_DONE);
+			CHECK_OK(brs_doc_redo(d, NULL));
+			CHECK(doc_is(d, &ui, round == 0 ? "hello " : "hello worl"));
+			while (brs_doc_can_undo(d))
+				CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK(doc_is(d, &ui, "hello world"));
+		} else if (round < 4) {
+			// select "world" and delete it, then backspace the space
+			CHECK_OK(ui_edit(d, &ui, 6, 5, ""));
+			a.now += round == 2 ? 100 : 2000;
+			CHECK_OK(ui_edit(d, &ui, 5, 1, ""));
+			CHECK(doc_is(d, &ui, "hello"));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK(doc_is(d, &ui, round == 2 ? "hello world" : "hello "));
+			if (round == 3) {
+				CHECK_OK(brs_doc_undo(d, NULL));
+				CHECK(doc_is(d, &ui, "hello world"));
+			}
+		} else {
+			// neighbours deleted apart and put back in another order
+			CHECK_OK(ui_edit(d, &ui, 2, 1, "")); // "helo world"
+			a.now += 2000;
+			CHECK_OK(ui_edit(d, &ui, 2, 1, "")); // "heo world"
+			a.now += 2000;
+			CHECK_OK(ui_edit(d, &ui, 1, 1, "")); // "ho world"
+			a.now += 2000;
+			CHECK_OK(ui_edit(d, &ui, 3, 2, ""));
+			CHECK(doc_is(d, &ui, "ho rld"));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK_OK(brs_doc_redo(d, NULL));
+			CHECK(doc_is(d, &ui, "ho world"));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK(doc_is(d, &ui, "heo world"));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK_OK(brs_doc_undo(d, NULL));
+			CHECK(doc_is(d, &ui, "hello world"));
+		}
+		brs_doc_close(d);
+		char t[64];
+		CHECK_OK(text_of(a.s, &n, t, sizeof t));
+		CHECK_EQ_STR(t, "hello world");
+	}
+	peer_close(&a);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -1986,5 +2072,6 @@ int main(void) {
 	RUN(trash_timer);
 	RUN(purge_and_restore);
 	RUN(merge_into_deleted_folder);
+	RUN(doc_undo_deletes);
 	return test_summary();
 }
