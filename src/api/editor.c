@@ -750,10 +750,10 @@ int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char
 
 
 /* =========================================================
- * Markdown commands: Return, Tab, formats, items, rules, tables, links
+ * Markdown commands: Return, Tab, formats, items, rules, tables, links, table cells
  * ========================================================= */
 
-enum command_t { CMD_NEWLINE, CMD_INDENT, CMD_OUTDENT, CMD_FORMAT, CMD_LINE_BREAK, CMD_MOVE, CMD_RULE, CMD_TABLE, CMD_LINK };
+enum command_t { CMD_NEWLINE, CMD_INDENT, CMD_OUTDENT, CMD_FORMAT, CMD_LINE_BREAK, CMD_MOVE, CMD_RULE, CMD_TABLE, CMD_LINK, CMD_TABLE_OP };
 
 // a command and what it takes besides the selection
 struct cmd_t {
@@ -761,7 +761,13 @@ struct cmd_t {
 	enum brs_format_t format;
 	bool down;
 	unsigned cols, rows;
+	enum brs_table_op_t table;
 };
+
+// the table commands are the same in both enums
+_Static_assert((int)BRS_TABLE_NEXT_CELL == (int)BRS_MD_TABLE_NEXT_CELL && (int)BRS_TABLE_LINE_BREAK == (int)BRS_MD_TABLE_LINE_BREAK &&
+					   (int)BRS_TABLE_DELETE_COLUMN == (int)BRS_MD_TABLE_DELETE_COLUMN && (int)BRS_TABLE_ALIGN == (int)BRS_MD_TABLE_ALIGN,
+		"brs_table_op_t and brs_md_table_op_t differ");
 
 static int md_format(enum brs_format_t f, enum brs_md_format_t *out) {
 	switch (f) {
@@ -818,6 +824,8 @@ static int command(brs_editor_t *ed, const struct cmd_t *c, size_t start, size_t
 	enum brs_md_format_t mf = BRS_MD_FORMAT_BOLD;
 	if (c->cmd == CMD_FORMAT)
 		BRS_TRY(md_format(c->format, &mf));
+	if (c->cmd == CMD_TABLE_OP && (c->table < BRS_TABLE_NEXT_CELL || c->table > BRS_TABLE_ALIGN))
+		return BRS_ERR_INVALID;
 	size_t s, e;
 	if (start > end)
 		return BRS_ERR_RANGE;
@@ -846,6 +854,9 @@ static int command(brs_editor_t *ed, const struct cmd_t *c, size_t start, size_t
 		break;
 	case CMD_LINK:
 		rc = brs_md_link(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
+		break;
+	case CMD_TABLE_OP:
+		rc = brs_md_table(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, (enum brs_md_table_op_t)c->table, &edit, &ins);
 		break;
 	case CMD_INDENT:
 		rc = brs_md_indent(mirror(ed), ed->text.len, (uint32_t)s, (uint32_t)e, &edit, &ins);
@@ -918,6 +929,11 @@ int brs_editor_insert_table(brs_editor_t *ed, size_t caret, unsigned cols, unsig
 
 int brs_editor_link(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *new_start, size_t *new_end) {
 	const struct cmd_t c = {.cmd = CMD_LINK};
+	return command(ed, &c, sel_start, sel_end, new_start, new_end);
+}
+
+int brs_editor_table(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_table_op_t op, size_t *new_start, size_t *new_end) {
+	const struct cmd_t c = {.cmd = CMD_TABLE_OP, .table = op};
 	return command(ed, &c, sel_start, sel_end, new_start, new_end);
 }
 

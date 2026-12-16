@@ -386,6 +386,7 @@ struct remote_t {
 				  // positions arrive in the editor's unit)
 	enum brs_unit_t unit;
 	int calls;
+	size_t pos, del, len; // the last change
 };
 
 // apply a change given in UTF-16 or code points to a UTF-8 string
@@ -412,6 +413,9 @@ static void on_remote(void *arg, size_t pos, size_t del, const char *ins, size_t
 	struct remote_t *r = arg;
 	apply_units(&r->ui, r->unit, pos, del, ins, len);
 	r->calls++;
+	r->pos = pos;
+	r->del = del;
+	r->len = len;
 }
 
 static void check_ui(brs_editor_t *ed, struct remote_t *r) {
@@ -744,8 +748,8 @@ TEST(editor_notes_commands) {
 		CHECK_EQ_INT(brs_editor_insert_table(a.ed, 0, 0, 1, &s, &e), BRS_ERR_INVALID);
 		CHECK_EQ_INT(brs_editor_insert_table(a.ed, 0, 65, 1, &s, &e), BRS_ERR_INVALID);
 		CHECK_OK(brs_editor_insert_table(a.ed, brs_editor_length(a.ed), 2, 1, &s, &e));
-		CHECK_EQ_STR(text_of(a.ed), "текст 🙂\n\n|  |  |\n| --- | --- |\n|  |  |\n");
-		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "|  |") + 2);
+		CHECK_EQ_STR(text_of(a.ed), "текст 🙂\n\n|     |     |\n| --- | --- |\n|     |     |\n");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "|     |") + 2);
 		check_ui(a.ed, &a.r);
 		check_ui(b.ed, &b.r);
 		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
@@ -788,6 +792,110 @@ TEST(editor_notes_commands) {
 		CHECK_OK(brs_note_create(lib, NULL, "a\nb", note));
 		pane_open(lib, note, unit, &a);
 		CHECK_EQ_INT(brs_editor_link(a.ed, 0, 3, &s, &e), BRS_DONE);
+		pane_close(&a);
+	}
+	brs_lib_close(lib);
+}
+
+// table commands: the cells in the editor's unit, a step of undo each, the replacement only what
+// changed
+TEST(editor_table) {
+	brs_lib_t *lib = open_lib("table");
+	CHECK(lib);
+	for (int u = 0; u < 2; u++) {
+		const enum brs_unit_t unit = u ? BRS_UNIT_CODEPOINT : BRS_UNIT_UTF16, other = u ? BRS_UNIT_UTF16 : BRS_UNIT_CODEPOINT;
+		printf("  %s\n", u ? "code points" : "UTF-16");
+		char note[BRS_ID_LEN + 1], buf[256];
+		struct pane_t a, b;
+		size_t s, e;
+		int calls;
+		const char *tbl		= "| Хто | 🙂 |\n|---|:-:|\n| а | б |";
+		const char *aligned = "| Хто | 🙂    |\n| --- | :---: |\n| а   | б     |";
+		CHECK_OK(brs_note_create(lib, NULL, tbl, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+
+		// Tab: the next cell, the table aligned; one undo gives the text back
+		s = e = unit_of(tbl, unit, " |");
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_NEXT_CELL, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), aligned);
+		CHECK(s == e && s == unit_of(aligned, unit, "🙂") + (unit == BRS_UNIT_UTF16 ? 2 : 1));
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), tbl);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_redo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), aligned);
+		check_ui(b.ed, &b.r);
+
+		// Tab in the last cell: a new row, the change only that
+		const size_t len = brs_editor_length(b.ed);
+		s = e = brs_editor_length(a.ed);
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_NEXT_CELL, &s, &e));
+		snprintf(buf, sizeof buf, "%s\n|     |       |", aligned);
+		CHECK_EQ_STR(text_of(a.ed), buf);
+		CHECK(s == e && s == unit_of(buf, unit, "\n|     |") + 3);
+		CHECK(b.r.pos == len && b.r.del == 0 && b.r.len == strlen("\n|     |       |"));
+		check_ui(b.ed, &b.r);
+
+		// typed into a cell, still as wide as its column: aligning changes that row only
+		pane_type(&a, s, 0, "x");
+		s = e			 = s + 1;
+		const size_t row = unit_of(text_of(b.ed), other, "\n| x") + 1;
+		calls			 = b.r.calls;
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_ALIGN, &s, &e));
+		snprintf(buf, sizeof buf, "%s\n| x   |       |", aligned);
+		CHECK_EQ_STR(text_of(a.ed), buf);
+		CHECK(s == e && s == unit_of(buf, unit, "x   |") + 1);
+		CHECK_EQ_INT(b.r.calls, calls + 1);
+		CHECK(b.r.pos >= row && b.r.del == 1 && b.r.len == 0);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		// aligned already: no change
+		calls = b.r.calls;
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_ALIGN, &s, &e));
+		CHECK_EQ_INT(b.r.calls, calls);
+
+		// Cmd-A: the cell, the table, then the view's
+		s = e = unit_of(buf, unit, "Хто") + 1;
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_SELECT, &s, &e));
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), "Хто");
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_SELECT, &s, &e));
+		CHECK(s == 0 && e == brs_editor_length(a.ed));
+		CHECK_EQ_INT(brs_editor_table(a.ed, s, e, BRS_TABLE_SELECT, &s, &e), BRS_DONE);
+		CHECK(s == 0 && e == brs_editor_length(a.ed));
+		CHECK_EQ_INT(b.r.calls, calls);
+
+		// Option-Return, then an empty column
+		s = e = unit_of(text_of(a.ed), unit, "🙂");
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_LINE_BREAK, &s, &e));
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "<br>") + 4);
+		CHECK_OK(brs_editor_table(a.ed, s, e, BRS_TABLE_ADD_COLUMN_LEFT, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "| Хто |     | <br>🙂 |\n| --- | --- | :----: |\n| а   |     | б      |\n| x   |     |        |");
+		CHECK(s == e && s == unit_of(text_of(a.ed), unit, "|     |") + 2);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		snprintf(buf, sizeof buf, "%s\n| x   |       |", aligned);
+		CHECK_EQ_STR(text_of(a.ed), buf);
+		check_ui(b.ed, &b.r);
+
+		// errors, outside a table
+		if (unit == BRS_UNIT_UTF16)
+			CHECK_EQ_INT(brs_editor_table(a.ed, 9, 9, BRS_TABLE_ALIGN, &s, &e), BRS_ERR_RANGE); // inside the emoji
+		CHECK_EQ_INT(brs_editor_table(a.ed, 0, brs_editor_length(a.ed) + 1, BRS_TABLE_ALIGN, &s, &e), BRS_ERR_RANGE);
+		CHECK_EQ_INT(brs_editor_table(a.ed, 0, 0, (enum brs_table_op_t)0, &s, &e), BRS_ERR_INVALID);
+		CHECK_EQ_INT(brs_editor_table(a.ed, 0, 0, (enum brs_table_op_t)(BRS_TABLE_ALIGN + 1), &s, &e), BRS_ERR_INVALID);
+		pane_close(&a);
+		pane_close(&b);
+		CHECK_OK(brs_note_create(lib, NULL, "просто текст", note));
+		pane_open(lib, note, unit, &a);
+		s = 3;
+		e = 5;
+		CHECK_EQ_INT(brs_editor_table(a.ed, s, e, BRS_TABLE_NEXT_CELL, &s, &e), BRS_DONE);
+		CHECK(s == 3 && e == 5);
+		CHECK_EQ_STR(text_of(a.ed), "просто текст");
 		pane_close(&a);
 	}
 	brs_lib_close(lib);
@@ -1767,6 +1875,7 @@ int main(void) {
 	RUN(editor_units);
 	RUN(editor_commands);
 	RUN(editor_notes_commands);
+	RUN(editor_table);
 	RUN(editor_undo_and_spans);
 	RUN(editor_remote);
 	RUN(editor_surrogates);

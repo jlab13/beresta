@@ -118,10 +118,37 @@ int brs_md_move_item(const char *text, size_t len, uint32_t sel_start, uint32_t 
 int brs_md_insert_rule(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins);
 
 // A GFM table placed like the rule: a header row of cols empty cells, the delimiter row and rows
-// empty rows, the caret in the first header cell. BRS_ERR_INVALID for cols 0 or cols or rows
-// over BRS_MD_TABLE_MAX
+// empty rows, aligned as the table commands write it, the caret in the first header cell.
+// BRS_ERR_INVALID for cols 0 or cols or rows over BRS_MD_TABLE_MAX
 #define BRS_MD_TABLE_MAX 64
 int brs_md_insert_table(const char *text, size_t len, uint32_t caret, unsigned cols, unsigned rows, struct brs_md_edit_t *edit,
+		brs_buf_t *ins);
+
+// Table commands in a GFM pipe table (the one the line of sel_start is in; BRS_DONE outside one).
+// All but LINE_BREAK and SELECT rewrite the table aligned: "| a   | bb |", a space inside each
+// pipe, the cells padded to the display width of their column (a wide character 2), the
+// delimiter cells dashes to it (3 at least) with their colons. The containers of each line are
+// kept; a row with fewer cells gets empty ones, the cells past the header's stay. The edit is the
+// difference to the old text, so unmoved rows are not written again. A caret going to a cell goes
+// to the end of its content. The delimiter row counts as the header row
+enum brs_md_table_op_t {
+	BRS_MD_TABLE_NEXT_CELL = 1,	   // the cell after it; past the last of a row the first of the next, a new row after the last
+	BRS_MD_TABLE_PREV_CELL,		   // the cell before it, the last of the row above; an empty edit in the first header cell
+	BRS_MD_TABLE_ROW_DOWN,		   // the same column a row down, a new row after the last
+	BRS_MD_TABLE_ROW_UP,		   // the same column a row up; from the header out to the line before the table (a new one if
+								   // the table starts the text or follows a line that is not blank)
+	BRS_MD_TABLE_LINE_BREAK,	   // "<br>" for the selection in the caret's cell (a cell is one line); an empty edit in the delimiter row
+	BRS_MD_TABLE_ADD_ROW_ABOVE,	   // an empty row above the caret's (in the header: below it, nothing goes above the header)
+	BRS_MD_TABLE_ADD_ROW_BELOW,	   // an empty row below the caret's
+	BRS_MD_TABLE_ADD_COLUMN_LEFT,  // an empty column before the caret's ("---")
+	BRS_MD_TABLE_ADD_COLUMN_RIGHT, // after it
+	BRS_MD_TABLE_DELETE_ROW,	// the caret's row, the caret to the same column of the row after (or before); an empty edit in the header
+	BRS_MD_TABLE_DELETE_COLUMN, // the caret's column; the table's only column: the whole table, its containers stay
+	BRS_MD_TABLE_SELECT,		// select the content of the caret's cell; if it is selected or empty, the table; BRS_DONE if that is
+	BRS_MD_TABLE_ALIGN,			// only align; the selection stays in the content of its cells
+};
+
+int brs_md_table(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_table_op_t op, struct brs_md_edit_t *edit,
 		brs_buf_t *ins);
 
 // Add Link: in an inline link already (the caret, or the selection inside "[x](url)"), selects
