@@ -827,6 +827,9 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
 	const struct seg *g = L->nseg ? &e->segs.v[L->seg + L->nseg - 1] : NULL;
 	const struct box *x = g ? &e->boxes.v[g->box] : NULL;
 	const bool code		= L->kind == L_FENCE || L->kind == L_CODE;
+	// in the checkbox: as at the start of the text (a new task before this one)
+	if (L->item != NONE && b < e->boxes.v[L->item].text)
+		b = e->boxes.v[L->item].text;
 	if (!code && g && (g->how == SEG_NEW || (g->how == SEG_CONT && x->type == BOX_QUOTE))) {
 		// an item or a quote: the next one, or the end of an empty one
 		if (is_blank(e->s, g->how == SEG_NEW && x->type == BOX_ITEM ? x->text : L->body, L->end))
