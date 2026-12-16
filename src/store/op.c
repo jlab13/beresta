@@ -115,10 +115,10 @@ static int decode_note_value(struct brs_opdata_t *op, brs_reader_t *r) {
 		get_id(r, &op->ref);
 		return BRS_OK;
 	case BRS_NOTE_PINNED:
-	case BRS_NOTE_PURGED:
 		op->num = brs_get_varint(r);
 		return op->num > 1 ? BRS_ERR_CORRUPT : BRS_OK;
 	case BRS_NOTE_TRASHED:
+	case BRS_NOTE_PURGED:
 		op->num = brs_get_varint(r);
 		return BRS_OK;
 	default:

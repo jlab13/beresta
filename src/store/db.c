@@ -68,10 +68,18 @@ static const char *const migrations[] = {
 		"  local INTEGER NOT NULL DEFAULT 0, uploaded INTEGER NOT NULL DEFAULT 0"
 		") WITHOUT ROWID;",
 		// 1 -> 2: updated counts the text only (moving or pinning a note does not bring it to
-		// the top), changed any op; the title's sort key
+		// the top), changed any op; the title's sort key. Purges: purged is now whether one is
+		// in force (purge_base, the max-register of the PURGED ops, against the note's placement
+		// stamp); the text goes (erased) only a grace period later; the trash timer counts this
+		// device's own days too (trash_seen_ms). A note purged by version 1 is erased already
 		"ALTER TABLE notes ADD COLUMN changed INTEGER NOT NULL DEFAULT 0;"
 		"ALTER TABLE notes ADD COLUMN title_key BLOB NOT NULL DEFAULT x'ff';"
-		"UPDATE notes SET changed = updated, title_key = brs_title_key(title);"
+		"ALTER TABLE notes ADD COLUMN purge_base INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN purge_seen_ms INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN trash_seen_ms INTEGER NOT NULL DEFAULT 0;"
+		"UPDATE notes SET changed = updated, title_key = brs_title_key(title), trash_seen_ms = trash_ms;"
+		"UPDATE notes SET purge_base = purged_hlc, erased = 1 WHERE purged != 0;"
 		"UPDATE notes SET updated = (SELECT max(hlc) FROM ops WHERE obj = notes.id AND kind IN (1, 2)) "
 		"  WHERE EXISTS (SELECT 1 FROM ops WHERE obj = notes.id AND kind IN (1, 2));",
 };
@@ -345,11 +353,17 @@ static int finish(brs_store_t *s) {
 		struct store_text_t *x = &s->texts[i];
 		if (!x->changed)
 			continue;
-		bool exists, purged;
+		bool exists, purged, erased;
 		BRS_TRY(store_note_state(s, &x->note, &exists, &purged));
-		if (!exists || purged)
+		if (!exists)
 			continue;
+		BRS_TRY(store_note_ensure(s, &x->note, &erased)); // it exists: only reads
+		if (erased)
+			continue;
+		// a purged note keeps its text (a restore may win over the purge), derives nothing
 		BRS_TRY(store_text_save(s, &x->note, x->t, x->upto));
+		if (purged)
+			continue;
 		brs_buf_t text = BRS_BUF_INIT;
 		int rc		   = brs_text_read(x->t, &text);
 		if (rc >= 0)

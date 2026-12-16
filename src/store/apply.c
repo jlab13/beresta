@@ -24,8 +24,6 @@ static const struct reg_t note_regs[] = {
 							  "UPDATE notes SET pinned = ?1, pinned_hlc = ?2, pinned_dev = ?3 WHERE id = ?4"   },
 		[BRS_NOTE_TRASHED] = {"SELECT trashed_hlc, trashed_dev FROM notes WHERE id = ?",
 							  "UPDATE notes SET trashed = ?1, trashed_hlc = ?2, trashed_dev = ?3 WHERE id = ?4"},
-		[BRS_NOTE_PURGED]  = {"SELECT purged_hlc, purged_dev FROM notes WHERE id = ?",
-							  "UPDATE notes SET purged = ?1, purged_hlc = ?2, purged_dev = ?3 WHERE id = ?4"   },
 };
 
 static const struct reg_t folder_regs[] = {
@@ -106,13 +104,81 @@ int store_folder_reg(brs_store_t *s, enum brs_folder_field_t field, const brs_id
 // the row of a note; made if missing, so an op that names a note before its create (which
 // causal delivery rules out, but a snapshot may cover the create) still has a place. A new row
 // shows nowhere (in_trash 2) until store_note_place() puts it in a folder or the trash
-int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *purged) {
+int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *erased) {
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "INSERT OR IGNORE INTO notes (id, in_trash) VALUES (?, 2)", &st));
 	store_bind_id(st, 1, note);
 	BRS_TRY(store_exec_step(s, st));
-	bool exists;
-	return store_note_state(s, note, &exists, purged);
+	BRS_TRY(store_sql(s, "SELECT erased FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	*erased		 = rc == SQLITE_ROW && sqlite3_column_int(st, 0) != 0;
+	sqlite3_reset(st);
+	return rc == SQLITE_ROW ? BRS_OK : BRS_ERR_DB;
+}
+
+
+/* =========================================================
+ * purges
+ *
+ * A PURGED op carries the note's placement stamp as its device saw it: the greater hlc of the
+ * FOLDER and TRASHED registers. The purge is in force while that is not older than the
+ * note's placement stamp, so a restore (or a trash, a move) made after the state the purge
+ * saw wins over it, wherever the ops meet; the purges of a note form a max-register. Until a
+ * grace period has passed the text stays, so a purge that loses later costs nothing.
+ * ========================================================= */
+
+int store_note_purge_set(brs_store_t *s, const brs_id_t *note, brs_hlc_t base, brs_hlc_t hlc, uint64_t dev, bool *won) {
+	*won = false;
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT purge_base FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc		 = sqlite3_step(st);
+	const brs_hlc_t have = rc == SQLITE_ROW ? store_col_u64(st, 0) : 0;
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW)
+		return rc == SQLITE_DONE ? BRS_ERR_NOTFOUND : BRS_ERR_DB;
+	if (base <= have)
+		return BRS_OK;
+	BRS_TRY(store_sql(s, "UPDATE notes SET purge_base = ?1, purged_hlc = ?2, purged_dev = ?3 WHERE id = ?4", &st));
+	store_bind_u64(st, 1, base);
+	store_bind_u64(st, 2, hlc);
+	store_bind_u64(st, 3, dev);
+	store_bind_id(st, 4, note);
+	BRS_TRY(store_exec_step(s, st));
+	*won = true;
+	return BRS_OK;
+}
+
+int store_note_purge_eval(brs_store_t *s, const brs_id_t *note) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT purge_base, trashed_hlc, folder_hlc, purged, erased FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	if (rc != SQLITE_ROW) {
+		sqlite3_reset(st);
+		return rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
+	}
+	const brs_hlc_t base = store_col_u64(st, 0), trashed = store_col_u64(st, 1), folder = store_col_u64(st, 2);
+	const bool purged = sqlite3_column_int(st, 3) != 0, erased = sqlite3_column_int(st, 4) != 0;
+	sqlite3_reset(st);
+	const brs_hlc_t placed = trashed > folder ? trashed : folder;
+	const bool in_force	   = erased || (base != 0 && base >= placed);
+	if (in_force == purged)
+		return BRS_OK;
+	BRS_TRY(store_sql(s, "UPDATE notes SET purged = ?1, purge_seen_ms = ?2 WHERE id = ?3", &st));
+	sqlite3_bind_int(st, 1, in_force);
+	store_bind_u64(st, 2, in_force ? store_now_ms(s) : 0);
+	store_bind_id(st, 3, note);
+	BRS_TRY(store_exec_step(s, st));
+	if (in_force)
+		return store_note_hide(s, note);
+	// back: where it shows, and its derived data from the text it kept
+	BRS_TRY(store_note_place(s, note));
+	struct store_text_t *x;
+	BRS_TRY(store_txn_text(s, note, &x));
+	x->changed = true;
+	return store_event(s, BRS_OBJ_NOTE, note);
 }
 
 // changed: any op; updated: the content (create and text) only, so that moving or pinning a
@@ -126,7 +192,9 @@ static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool 
 	sqlite3_bind_int(st, 2, content);
 	store_bind_id(st, 3, note);
 	BRS_TRY(store_exec_step(s, st));
-	return store_event(s, BRS_OBJ_NOTE, note);
+	bool exists, purged;
+	BRS_TRY(store_note_state(s, note, &exists, &purged));
+	return purged ? BRS_OK : store_event(s, BRS_OBJ_NOTE, note); // nothing to show of a purged one
 }
 
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created) {
@@ -146,30 +214,26 @@ int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t create
 }
 
 static int effect_note_set(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
 	BRS_TRY(note_touch(s, &op->id, op->hlc, false));
-	if (purged)
+	if (erased)
 		return BRS_OK; // a tombstone: nothing changes it any more
 	const struct store_value_t v = {.id = op->field == BRS_NOTE_FOLDER ? &op->ref : NULL, .num = (int64_t)op->num};
 	if (op->field == BRS_NOTE_PURGED) {
-		// a max-register: purging wins over everything, un-purging does not exist
 		if (!op->num)
-			return BRS_OK;
-		BRS_TRY(lww_set(s, &note_regs[BRS_NOTE_PURGED], &op->id, &v, op->hlc, dev, &won));
-		if (!won) {
-			// an older stamp than the register's: purged all the same
-			sqlite3_stmt *st;
-			BRS_TRY(store_sql(s, "UPDATE notes SET purged = 1 WHERE id = ?", &st));
-			store_bind_id(st, 1, &op->id);
-			BRS_TRY(store_exec_step(s, st));
-		}
-		return store_erase_note(s, &op->id);
+			return BRS_OK; // un-purging does not exist
+		// 1: before purges carried a stamp; it purged what came before it
+		BRS_TRY(store_note_purge_set(s, &op->id, op->num == 1 ? op->hlc : op->num, op->hlc, dev, &won));
+		return won ? store_note_purge_eval(s, &op->id) : BRS_OK;
 	}
 	if (op->field >= BRS_ARRAY_SIZE(note_regs) || !note_regs[op->field].get)
 		return BRS_ERR_VERSION;
 	BRS_TRY(lww_set(s, &note_regs[op->field], &op->id, &v, op->hlc, dev, &won));
-	return won && op->field != BRS_NOTE_PINNED ? store_note_place(s, &op->id) : BRS_OK;
+	if (!won || op->field == BRS_NOTE_PINNED)
+		return BRS_OK;
+	BRS_TRY(store_note_purge_eval(s, &op->id));
+	return store_note_place(s, &op->id);
 }
 
 static int effect_folder_set(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
@@ -206,27 +270,29 @@ static int effect_folder_create(brs_store_t *s, uint64_t dev, const struct brs_o
 }
 
 static int effect_note_create(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "UPDATE notes SET created = ? WHERE id = ? AND created = 0", &st));
 	store_bind_u64(st, 1, op->hlc);
 	store_bind_id(st, 2, &op->id);
 	BRS_TRY(store_exec_step(s, st));
 	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
-	if (purged)
+	if (erased)
 		return BRS_OK;
 	const struct store_value_t v = {.id = &op->ref};
 	BRS_TRY(lww_set(s, &note_regs[BRS_NOTE_FOLDER], &op->id, &v, op->hlc, dev, &won));
+	if (won)
+		BRS_TRY(store_note_purge_eval(s, &op->id));
 	return store_note_place(s, &op->id);
 }
 
 static int effect_note_text(brs_store_t *s, int64_t n, const struct brs_opdata_t *op, bool local) {
-	bool purged;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
+	bool erased;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
 	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
-	if (purged)
-		return BRS_OK; // late edits of a purged note are dropped
+	if (erased)
+		return BRS_OK; // late edits of an erased note are dropped (maintain() deletes them)
 	if (local) {
 		// the CRDT op was made on a loaded text or the open document: it holds this op now
 		for (size_t i = 0; i < s->n_texts; i++)
@@ -355,10 +421,10 @@ static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
 	BRS_TRY(brs_op_decode(&op, o->data, o->len));
 	if (op.kind == BRS_OP_NOTE_TEXT) {
 		// load the text before the op is in the table, so the load does not replay it
-		bool purged;
-		BRS_TRY(store_note_ensure(s, &op.id, &purged));
+		bool erased;
+		BRS_TRY(store_note_ensure(s, &op.id, &erased));
 		struct store_text_t *x;
-		if (!purged)
+		if (!erased)
 			BRS_TRY(store_txn_text(s, &op.id, &x));
 	}
 	brs_hlc_observe(&s->clock, op.hlc);

@@ -85,8 +85,10 @@ static int note_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 		BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, col)));
 		BRS_TRY(put_stamp(out, st, col + 1));
 	}
-	const bool purged = sqlite3_column_int(st, 12) != 0;
-	if (purged)
+	// an erased note has no text any more; a purged one keeps it until then (a restore may win)
+	const bool erased = sqlite3_column_int(st, 16) != 0;
+	BRS_TRY(brs_buf_put_varint(out, erased));
+	if (erased)
 		return brs_buf_put_varint(out, 0);
 	// the text: the stored state and the ops after it
 	brs_text_t *t;
@@ -123,7 +125,7 @@ int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) 
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM notes",
 				"SELECT id, created, updated, folder, folder_hlc, folder_dev, pinned, pinned_hlc, pinned_dev, trashed, trashed_hlc, "
-				"trashed_dev, purged, purged_hlc, purged_dev, changed FROM notes ORDER BY id",
+				"trashed_dev, purge_base, purged_hlc, purged_dev, changed, erased FROM notes ORDER BY id",
 				note_row);
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM blobs WHERE hlc != 0",
@@ -225,17 +227,19 @@ static int import_note(struct import_t *im) {
 		num[i] = brs_get_varint(r);
 		at[i]  = get_stamp(im);
 	}
+	// version 1 erased a purged note at once
+	const uint64_t gone = im->version >= 2 ? brs_get_varint(r) : num[2];
 	size_t text_len;
 	const uint8_t *text = brs_get_bytes(r, &text_len);
-	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || num[2] > 1)
+	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || gone > 1 || (im->version < 2 && num[2] > 1) || (gone && text_len))
 		return BRS_ERR_CORRUPT;
 	if (changed > im->max_hlc)
 		im->max_hlc = changed;
 	if (updated > im->max_hlc)
 		im->max_hlc = updated;
 
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &id, &purged));
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &id, &erased));
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s,
 			"UPDATE notes SET created = CASE WHEN created = 0 THEN ?1 ELSE created END, updated = max(updated, ?2), "
@@ -246,16 +250,8 @@ static int import_note(struct import_t *im) {
 	store_bind_id(st, 3, &id);
 	store_bind_u64(st, 4, changed);
 	BRS_TRY(store_exec_step(s, st));
-	if (purged)
+	if (erased)
 		return BRS_OK;
-	if (num[2]) {
-		const struct store_value_t one = {.num = 1};
-		BRS_TRY(store_note_reg(s, BRS_NOTE_PURGED, &id, &one, at[2].hlc, at[2].dev, &won));
-		BRS_TRY(store_sql(s, "UPDATE notes SET purged = 1 WHERE id = ?", &st));
-		store_bind_id(st, 1, &id);
-		BRS_TRY(store_exec_step(s, st));
-		return store_erase_note(s, &id);
-	}
 	const struct store_value_t vf = {.id = &folder}, vp = {.num = (int64_t)num[0]}, vt = {.num = (int64_t)num[1]};
 	bool any = false;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_FOLDER, &id, &vf, folder_at.hlc, folder_at.dev, &won));
@@ -264,8 +260,22 @@ static int import_note(struct import_t *im) {
 	any |= won;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_TRASHED, &id, &vt, at[1].hlc, at[1].dev, &won));
 	any |= won;
+	// the purge max-register (version 1 had a flag: it purged what came before it)
+	if (num[2])
+		BRS_TRY(store_note_purge_set(s, &id, im->version < 2 ? at[2].hlc : num[2], at[2].hlc, at[2].dev, &won));
+	if (gone) {
+		// erased where the snapshot comes from: here too, so that both drop the same late ops
+		BRS_TRY(store_sql(s, "UPDATE notes SET erased = 1 WHERE id = ?", &st));
+		store_bind_id(st, 1, &id);
+		BRS_TRY(store_exec_step(s, st));
+		BRS_TRY(store_note_purge_eval(s, &id));
+		return store_note_erase(s, &id);
+	}
+	BRS_TRY(store_note_purge_eval(s, &id));
 	BRS_TRY(store_note_place(s, &id));
-	if (any)
+	bool exists, purged;
+	BRS_TRY(store_note_state(s, &id, &exists, &purged));
+	if (any && !purged)
 		BRS_TRY(store_event(s, BRS_OBJ_NOTE, &id));
 	if (!text_len)
 		return BRS_OK;
@@ -280,7 +290,7 @@ static int import_note(struct import_t *im) {
 	brs_text_free(remote);
 	BRS_TRY(rc);
 	x->changed = true;
-	return store_event(s, BRS_OBJ_NOTE, &id);
+	return purged ? BRS_OK : store_event(s, BRS_OBJ_NOTE, &id);
 }
 
 static int import_blob(struct import_t *im) {

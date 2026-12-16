@@ -956,11 +956,19 @@ TEST(lww_conflicts) {
 	CHECK_OK(brs_store_note_get(b, &n2, copy_info, &ib));
 	CHECK(ia.n.trashed && ib.n.trashed);
 	CHECK(ia.n.trashed_ms > 0);
-	// purge wins over a later restore
+	// a restore made after the state a purge saw wins over it, in either order of arrival
 	CHECK_OK(brs_store_note_purge(a, &n2));
 	peers[1].now += 100000;
 	CHECK_OK(brs_store_note_restore(b, &n2));
 	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_note_get(a, &n2, copy_info, &ia));
+	CHECK_OK(brs_store_note_get(b, &n2, copy_info, &ib));
+	CHECK(!ia.n.trashed && !ib.n.trashed);
+	CHECK_EQ_STR(ia.title, "y");
+	// a purge of what both have seen holds
+	CHECK_OK(brs_store_note_purge(b, &n2));
+	CHECK_OK(settle(&net));
+	CHECK_EQ_INT(brs_store_note_get(a, &n2, copy_info, &ia), BRS_ERR_NOTFOUND);
 	CHECK_EQ_INT(brs_store_note_get(b, &n2, copy_info, &ib), BRS_ERR_NOTFOUND);
 
 	// ops out of order are refused, again-delivered ops skipped
@@ -1751,7 +1759,9 @@ TEST(migrate_from_1) {
 	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
 	CHECK_EQ_INT(sqlite3_exec(brs_store_db(a.s),
 						 "UPDATE notes SET updated = changed; ALTER TABLE notes DROP COLUMN changed; "
-						 "ALTER TABLE notes DROP COLUMN title_key; PRAGMA user_version = 1",
+						 "ALTER TABLE notes DROP COLUMN title_key; ALTER TABLE notes DROP COLUMN purge_base; "
+						 "ALTER TABLE notes DROP COLUMN erased; ALTER TABLE notes DROP COLUMN purge_seen_ms; "
+						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; PRAGMA user_version = 1",
 						 NULL, NULL, NULL),
 			SQLITE_OK);
 	char path[300];
@@ -1771,6 +1781,181 @@ TEST(migrate_from_1) {
 	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
 	CHECK(brs_id_eq(&l.id[0], &n2));
 	peer_close(&a);
+}
+
+
+/* =========================================================
+ * the trash timer and purges between devices
+ * ========================================================= */
+
+#define DAY_MS (24ull * 3600 * 1000)
+
+static size_t note_rows(brs_store_t *s, const char *sql) {
+	sqlite3_stmt *st;
+	if (sqlite3_prepare_v2(brs_store_db(s), sql, -1, &st, NULL) != SQLITE_OK)
+		return SIZE_MAX;
+	const size_t n = sqlite3_step(st) == SQLITE_ROW ? (size_t)sqlite3_column_int64(st, 0) : SIZE_MAX;
+	sqlite3_finalize(st);
+	return n;
+}
+
+TEST(trash_timer) {
+	struct peer_t peers[3];
+	for (int i = 0; i < 3; i++)
+		CHECK_OK(peer_open(&peers[i], NULL));
+	brs_store_t *a = peers[0].s, *b = peers[1].s, *c = peers[2].s;
+	struct net_t net = {.peers = peers, .n_peers = 3};
+	size_t purged;
+	struct info_t ia, ib;
+
+	// a device away for 35 days creates a note in a folder deleted meanwhile: the note is in
+	// the trash from its creation, not from the deletion, and is not purged at once
+	brs_id_t f, n;
+	CHECK_OK(brs_store_folder_create(a, "Стара", &f));
+	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_folder_delete(a, &f));
+	for (int i = 0; i < 3; i++)
+		peers[i].now += 35 * DAY_MS;
+	CHECK_OK(brs_store_note_create(b, &f, "нова", strlen("нова"), &n));
+	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_note_get(a, &n, copy_info, &ia));
+	CHECK_OK(brs_store_note_get(b, &n, copy_info, &ib));
+	CHECK(ia.n.trashed && ib.n.trashed);
+	CHECK_EQ_U64(ia.n.trashed_ms, T0 + 35 * DAY_MS);
+	CHECK_EQ_U64(ib.n.trashed_ms, ia.n.trashed_ms);
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(purged, 0);
+	for (int i = 0; i < 3; i++)
+		peers[i].now += 31 * DAY_MS;
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(purged, 1);
+	CHECK_OK(settle(&net));
+	CHECK_EQ_INT(brs_store_note_get(c, &n, copy_info, &ia), BRS_ERR_NOTFOUND);
+
+	// a new device 40 days behind trashes its own note; a device 31 days ahead sees it:
+	// neither the far trash time nor the far clock purges it before 30 days pass on each
+	peer_close(&peers[2]);
+	CHECK_OK(peer_open(&peers[2], NULL));
+	c				 = peers[2].s;
+	net.published[2] = 0;
+	for (int i = 0; i < 3; i++)
+		net.next[i][2] = net.next[2][i] = 0;
+	peers[2].now = peers[0].now - 40 * DAY_MS;
+	peers[1].now = peers[0].now + 31 * DAY_MS;
+	brs_id_t m;
+	CHECK_OK(brs_store_note_create(c, NULL, "давня", strlen("давня"), &m));
+	CHECK_OK(brs_store_note_trash(c, &m));
+	CHECK_OK(brs_store_note_get(c, &m, copy_info, &ib));
+	CHECK_EQ_U64(ib.n.trashed_ms, peers[2].now);
+	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(purged, 0);
+	CHECK_OK(brs_store_maintain(b, &purged));
+	CHECK_EQ_INT(purged, 0);
+	CHECK_OK(brs_store_note_get(a, &m, copy_info, &ia));
+	CHECK(ia.n.trashed);
+	peers[0].now += 30 * DAY_MS;
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(purged, 1);
+
+	net_free(&net);
+	for (int i = 0; i < 3; i++)
+		peer_close(&peers[i]);
+}
+
+TEST(purge_and_restore) {
+	struct peer_t peers[2];
+	for (int i = 0; i < 2; i++)
+		CHECK_OK(peer_open(&peers[i], NULL));
+	brs_store_t *a = peers[0].s, *b = peers[1].s;
+	struct net_t net = {.peers = peers, .n_peers = 2};
+	struct info_t ia, ib;
+	size_t purged;
+
+	// a trashes; b, away, restores it and edits it on day 29; a purges it on day 31: when they
+	// meet, the restore wins (it came after the trashing the purge saw), with the text
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(a, NULL, "план", strlen("план"), &n));
+	CHECK_OK(edit_doc(a, &n, 4, 0, " на рік"));
+	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_note_trash(a, &n));
+	CHECK_OK(settle(&net));
+	peers[1].now += 29 * DAY_MS;
+	CHECK_OK(brs_store_note_restore(b, &n));
+	CHECK_OK(edit_doc(b, &n, 0, 0, "Новий "));
+	peers[0].now += 31 * DAY_MS;
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(purged, 1);
+	CHECK_EQ_INT(brs_store_note_get(a, &n, copy_info, &ia), BRS_ERR_NOTFOUND);
+	struct rec_t r = {0};
+	brs_store_set_listener(a, on_rec, &r);
+	CHECK_OK(settle(&net));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE, &n), 1);
+	brs_store_set_listener(a, NULL, NULL);
+	CHECK_OK(brs_store_note_get(a, &n, copy_info, &ia));
+	CHECK_OK(brs_store_note_get(b, &n, copy_info, &ib));
+	CHECK(!ia.n.trashed && !ib.n.trashed);
+	char ta[64], tb[64];
+	CHECK_OK(text_of(a, &n, ta, sizeof ta));
+	CHECK_OK(text_of(b, &n, tb, sizeof tb));
+	CHECK_EQ_STR(ta, "Новий план на рік");
+	CHECK_EQ_STR(tb, ta);
+	struct hits_t h = {0};
+	CHECK_OK(brs_store_search(a, "новий", strlen("новий"), 0, false, collect_hit, &h));
+	CHECK_EQ_INT(h.n, 1);
+
+	// purged on both: hidden, its text kept (a restore that was made before the purge was
+	// seen can still come, and wins)
+	CHECK_OK(brs_store_note_purge(b, &n));
+	CHECK_OK(settle(&net));
+	CHECK_EQ_INT(brs_store_note_get(a, &n, copy_info, &ia), BRS_ERR_NOTFOUND);
+	h.n = 0;
+	CHECK_OK(brs_store_search(a, "новий", strlen("новий"), 0, true, collect_hit, &h));
+	CHECK_EQ_INT(h.n, 0);
+	peers[0].now += 400 * DAY_MS;
+	CHECK_OK(brs_store_maintain(a, &purged));
+	CHECK_EQ_INT(note_rows(a, "SELECT count(*) FROM note_text"), 1);
+	CHECK_EQ_INT(note_rows(a, "SELECT count(*) FROM note_tags"), 0);
+	net_free(&net);
+	for (int i = 0; i < 2; i++)
+		peer_close(&peers[i]);
+}
+
+TEST(merge_into_deleted_folder) {
+	// c merges b's "Робота" into a's while a deletes its own: b's note goes to the trash with
+	// the merge (day 35), not with the deletion (day 0)
+	for (int attempt = 0; attempt < 64; attempt++) {
+		struct peer_t peers[3];
+		for (int i = 0; i < 3; i++)
+			CHECK_OK(peer_open(&peers[i], NULL));
+		struct net_t net = {.peers = peers, .n_peers = 3};
+		brs_id_t fa, fb, n;
+		CHECK_OK(brs_store_folder_create(peers[0].s, "Робота", &fa));
+		CHECK_OK(brs_store_folder_create(peers[1].s, "робота", &fb));
+		if (brs_id_cmp(&fa, &fb) < 0) {
+			CHECK_OK(brs_store_note_create(peers[1].s, &fb, "нотатка b", strlen("нотатка b"), &n));
+			CHECK_OK(publish(&net, 0));
+			CHECK_OK(publish(&net, 1));
+			CHECK_OK(brs_store_folder_delete(peers[0].s, &fa));
+			CHECK_OK(publish(&net, 0));
+			peers[2].now += 35 * DAY_MS;
+			CHECK_EQ_INT(deliver(&net, 2, 0), 1); // a's create only
+			CHECK_EQ_INT(deliver(&net, 2, 1), 1);
+			for (int i = 0; i < 2; i++)
+				peers[i].now += 35 * DAY_MS;
+			CHECK_OK(settle(&net));
+			for (int i = 0; i < 3; i++) {
+				struct info_t in;
+				CHECK_OK(brs_store_note_get(peers[i].s, &n, copy_info, &in));
+				CHECK(in.n.trashed);
+				CHECK_EQ_U64(in.n.trashed_ms, T0 + 35 * DAY_MS);
+			}
+			attempt = 64;
+		}
+		net_free(&net);
+		for (int i = 0; i < 3; i++)
+			peer_close(&peers[i]);
+	}
 }
 
 int main(void) {
@@ -1798,5 +1983,8 @@ int main(void) {
 	RUN(first_image);
 	RUN(blob_cache_trim);
 	RUN(migrate_from_1);
+	RUN(trash_timer);
+	RUN(purge_and_restore);
+	RUN(merge_into_deleted_folder);
 	return test_summary();
 }

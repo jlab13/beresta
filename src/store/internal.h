@@ -133,8 +133,13 @@ static inline bool store_lww_wins(brs_hlc_t hlc, uint64_t dev, brs_hlc_t cur_hlc
 }
 
 
-// the row of a note / folder, made if missing; *purged says if the note is a tombstone
-int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *purged);
+// the row of a note / folder, made if missing; *erased: the note is a tombstone for good
+// (store_note_erase)
+int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *erased);
+// whether a purge is in force (apply.c): hides or shows the note again
+int store_note_purge_eval(brs_store_t *s, const brs_id_t *note);
+// raise the purge max-register to base (the placement stamp its purge saw); *won if it grew
+int store_note_purge_set(brs_store_t *s, const brs_id_t *note, brs_hlc_t base, brs_hlc_t hlc, uint64_t dev, bool *won);
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created);
 // write a register if (hlc, dev) wins over its stamp
 int store_note_reg(brs_store_t *s, enum brs_note_field_t field, const brs_id_t *note, const struct store_value_t *v, brs_hlc_t hlc,
@@ -160,8 +165,11 @@ int store_txn_text(brs_store_t *s, const brs_id_t *note, struct store_text_t **o
 int store_derive(brs_store_t *s, const brs_id_t *note, const char *text, size_t len, brs_md_t *md, bool parsed);
 // derived data and search entries of every note again (the search index was made anew)
 int store_reindex_all(brs_store_t *s);
-// what a purged note leaves behind: its row as a tombstone
-int store_erase_note(brs_store_t *s, const brs_id_t *note);
+// a purge in force: the note shows nowhere, its derived data and search entry go; the text stays
+int store_note_hide(brs_store_t *s, const brs_id_t *note);
+// a grace period after: its text and the text ops of other devices go, the row stays as a
+// tombstone that nothing brings back
+int store_note_erase(brs_store_t *s, const brs_id_t *note);
 
 
 /* ==== note.c, folder.c ==== */

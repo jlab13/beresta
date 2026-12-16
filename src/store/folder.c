@@ -14,15 +14,16 @@
  * ========================================================= */
 
 int store_folder_resolve(brs_store_t *s, const brs_id_t *folder, brs_id_t *out, bool *deleted, uint64_t *deleted_ms) {
-	brs_id_t cur = *folder;
-	*deleted	 = false;
-	*deleted_ms	 = 0;
+	brs_id_t cur		= *folder;
+	*deleted			= false;
+	*deleted_ms			= 0;
+	brs_hlc_t merged_at = 0; // the last merge on the way
 	sqlite3_stmt *st;
 	// merges go from a greater id to a smaller one, so following only those ends
 	for (;;) {
 		if (brs_id_is_zero(&cur))
 			break;
-		BRS_TRY(store_sql(s, "SELECT deleted, deleted_hlc, merged_into FROM folders WHERE id = ?", &st));
+		BRS_TRY(store_sql(s, "SELECT deleted, deleted_hlc, merged_into, merged_hlc FROM folders WHERE id = ?", &st));
 		store_bind_id(st, 1, &cur);
 		const int rc = sqlite3_step(st);
 		if (rc != SQLITE_ROW) {
@@ -36,13 +37,17 @@ int store_folder_resolve(brs_store_t *s, const brs_id_t *folder, brs_id_t *out, 
 		store_col_id(st, 2, &merged);
 		const bool del		   = sqlite3_column_int(st, 0) != 0;
 		const brs_hlc_t del_at = store_col_u64(st, 1);
+		const brs_hlc_t m_at   = store_col_u64(st, 3);
 		sqlite3_reset(st);
 		if (!brs_id_is_zero(&merged) && brs_id_cmp(&merged, &cur) < 0) {
 			cur = merged;
+			if (m_at > merged_at)
+				merged_at = m_at;
 			continue;
 		}
-		*deleted	= del;
-		*deleted_ms = del ? brs_hlc_ms(del_at) : 0;
+		*deleted = del;
+		// a note merged into a deleted folder went to the trash with the merge, not before it
+		*deleted_ms = del ? brs_hlc_ms(del_at > merged_at ? del_at : merged_at) : 0;
 		break;
 	}
 	*out = cur;
@@ -61,7 +66,10 @@ static int note_has_tags(brs_store_t *s, const brs_id_t *note, bool *has) {
 
 int store_note_place(brs_store_t *s, const brs_id_t *note) {
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s, "SELECT folder, trashed, purged, in_trash, view_folder, trash_ms FROM notes WHERE id = ?", &st));
+	BRS_TRY(store_sql(s,
+			"SELECT folder, trashed, purged, in_trash, view_folder, trash_ms, trashed_hlc, folder_hlc, trash_seen_ms FROM notes WHERE id = "
+			"?",
+			&st));
 	store_bind_id(st, 1, note);
 	int rc = sqlite3_step(st);
 	if (rc != SQLITE_ROW) {
@@ -71,26 +79,39 @@ int store_note_place(brs_store_t *s, const brs_id_t *note) {
 	brs_id_t folder, view;
 	store_col_id(st, 0, &folder);
 	store_col_id(st, 4, &view);
-	const uint64_t trashed = store_col_u64(st, 1);
-	const bool purged	   = sqlite3_column_int(st, 2) != 0;
-	const int was_trash	   = sqlite3_column_int(st, 3); // 2: not placed yet (store_note_ensure)
-	const uint64_t was_ms  = store_col_u64(st, 5);
+	const uint64_t trashed		= store_col_u64(st, 1);
+	const bool purged			= sqlite3_column_int(st, 2) != 0;
+	const int was_trash			= sqlite3_column_int(st, 3); // 2: not placed yet (store_note_ensure)
+	const uint64_t was_ms		= store_col_u64(st, 5);
+	const brs_hlc_t trashed_hlc = store_col_u64(st, 6);
+	const brs_hlc_t folder_hlc	= store_col_u64(st, 7);
+	const uint64_t seen_ms		= store_col_u64(st, 8);
 	sqlite3_reset(st);
 
 	brs_id_t vf;
 	bool deleted;
 	uint64_t deleted_ms;
 	BRS_TRY(store_folder_resolve(s, &folder, &vf, &deleted, &deleted_ms));
-	const bool in_trash		= !purged && (trashed != 0 || deleted);
-	const uint64_t trash_ms = !in_trash ? 0 : trashed ? trashed : deleted_ms;
-	if ((int)in_trash == was_trash && trash_ms == was_ms && brs_id_eq(&vf, &view))
+	const bool in_trash = !purged && (trashed != 0 || deleted);
+	// since when, from the ops' stamps (the same on every device), never a wall clock: trashed
+	// by the user, or the folder went away; a note moved or created into a folder deleted
+	// meanwhile is in the trash from then on, not from the folder's deletion
+	uint64_t trash_ms = 0;
+	if (in_trash && trashed)
+		trash_ms = brs_hlc_ms(trashed_hlc);
+	else if (in_trash)
+		trash_ms = deleted_ms > brs_hlc_ms(folder_hlc) ? deleted_ms : brs_hlc_ms(folder_hlc);
+	// and since when on this device (maintain() waits for both)
+	const uint64_t seen = !in_trash ? 0 : was_trash == 1 && seen_ms ? seen_ms : store_now_ms(s);
+	if ((int)in_trash == was_trash && trash_ms == was_ms && seen == seen_ms && brs_id_eq(&vf, &view))
 		return BRS_OK;
 
-	BRS_TRY(store_sql(s, "UPDATE notes SET view_folder = ?, in_trash = ?, trash_ms = ? WHERE id = ?", &st));
+	BRS_TRY(store_sql(s, "UPDATE notes SET view_folder = ?, in_trash = ?, trash_ms = ?, trash_seen_ms = ? WHERE id = ?", &st));
 	store_bind_id(st, 1, &vf);
 	sqlite3_bind_int(st, 2, in_trash);
 	store_bind_u64(st, 3, trash_ms);
-	store_bind_id(st, 4, note);
+	store_bind_u64(st, 4, seen);
+	store_bind_id(st, 5, note);
 	BRS_TRY(store_exec_step(s, st));
 	BRS_TRY(store_event(s, BRS_OBJ_NOTE, note));
 	// the note counts of the folders it left and joined (the sidebar shows them)

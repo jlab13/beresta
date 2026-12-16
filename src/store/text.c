@@ -309,12 +309,11 @@ int store_reindex_all(brs_store_t *s) {
  * purge
  * ========================================================= */
 
-int store_erase_note(brs_store_t *s, const brs_id_t *note) {
+int store_note_hide(brs_store_t *s, const brs_id_t *note) {
 	static const char *const sql[] = {
-			"DELETE FROM note_text WHERE note = ?",
 			"DELETE FROM note_blobs WHERE note = ?",
-			("UPDATE notes SET title = '', title_key = x'ff', snippet = '', tasks_done = 0, tasks_total = 0, in_trash = 0, trash_ms = 0 "
-			 "WHERE id = ?"),
+			("UPDATE notes SET title = '', title_key = x'ff', snippet = '', tasks_done = 0, tasks_total = 0, in_trash = 2, trash_ms = 0, "
+			 "trash_seen_ms = 0 WHERE id = ?"),
 	};
 	bool tags;
 	sqlite3_stmt *st;
@@ -343,15 +342,26 @@ int store_erase_note(brs_store_t *s, const brs_id_t *note) {
 		store_bind_id(st, 1, note);
 		BRS_TRY(store_exec_step(s, st));
 	}
+	BRS_TRY(brs_search_remove(s->db, note));
+	// its text stays (a restore may still win over the purge), but nothing is derived from it
+	for (size_t i = 0; i < s->n_texts; i++)
+		if (brs_id_eq(&s->texts[i].note, note))
+			s->texts[i].changed = false;
+	return store_event(s, BRS_OBJ_NOTE_GONE, note);
+}
+
+int store_note_erase(brs_store_t *s, const brs_id_t *note) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "DELETE FROM note_text WHERE note = ?", &st));
+	store_bind_id(st, 1, note);
+	BRS_TRY(store_exec_step(s, st));
 	// the text ops of other devices are not needed any more (the own ones stay: they are the
 	// stream this device hands to the sync engine)
 	BRS_TRY(store_sql(s, "DELETE FROM ops WHERE obj = ? AND kind = 2 AND device != ?", &st));
 	store_bind_id(st, 1, note);
 	store_bind_u64(st, 2, s->device);
 	BRS_TRY(store_exec_step(s, st));
-	BRS_TRY(brs_search_remove(s->db, note));
-	for (size_t i = 0; i < s->n_texts; i++)
-		if (brs_id_eq(&s->texts[i].note, note))
-			s->texts[i].changed = false;
-	return store_event(s, BRS_OBJ_NOTE_GONE, note);
+	BRS_TRY(store_sql(s, "UPDATE notes SET erased = 1 WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	return store_exec_step(s, st);
 }

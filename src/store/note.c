@@ -152,12 +152,37 @@ int brs_store_note_restore(brs_store_t *s, const brs_id_t *id) {
 	return store_txn_end(s, restore_in(s, id));
 }
 
+// a purge op: it holds the note's placement stamp as this device sees it (apply.c)
+static int purge(brs_store_t *s, const brs_id_t *id) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT trashed_hlc, folder_hlc FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, id);
+	const int rc = sqlite3_step(st);
+	brs_hlc_t at = 0;
+	if (rc == SQLITE_ROW) {
+		const brs_hlc_t a = store_col_u64(st, 0), b = store_col_u64(st, 1);
+		at = a > b ? a : b;
+	}
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW)
+		return BRS_ERR_DB;
+	return note_set(s, id, BRS_NOTE_PURGED, at > 1 ? at : 2, NULL); // 0 and 1 mean other things
+}
+
 int brs_store_note_purge(brs_store_t *s, const brs_id_t *id) {
 	BRS_TRY(store_txn_begin(s));
 	int rc = note_live(s, id);
 	if (rc >= 0)
-		rc = note_set(s, id, BRS_NOTE_PURGED, 1, NULL);
+		rc = purge(s, id);
 	return store_txn_end(s, rc);
+}
+
+// ids of a query with ?1 bound to a cutoff
+static int ids_before(brs_store_t *s, const char *sql, uint64_t cutoff, brs_id_t **ids, size_t *n) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, sql, &st));
+	store_bind_u64(st, 1, cutoff);
+	return store_collect_ids(s, st, ids, n);
 }
 
 int brs_store_maintain(brs_store_t *s, size_t *purged) {
@@ -168,34 +193,31 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
 	if (now < BRS_STORE_TRASH_DAYS * STORE_DAY_MS)
 		return BRS_OK;
 	BRS_TRY(store_txn_begin(s));
-	sqlite3_stmt *st;
-	int rc		  = store_sql(s, "SELECT id FROM notes WHERE purged = 0 AND in_trash = 1 AND trash_ms > 0 AND trash_ms <= ?", &st);
+	// in the trash for the period by the ops' stamps and on this device: a device whose clock
+	// is far behind or ahead (or that was away) does not purge at once what it sees trashed
 	brs_id_t *ids = NULL;
-	size_t n = 0, cap = 0;
-	if (rc >= 0) {
-		store_bind_u64(st, 1, now - BRS_STORE_TRASH_DAYS * STORE_DAY_MS);
-		while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-			if (n == cap) {
-				cap			= cap ? cap * 2 : 16;
-				brs_id_t *p = realloc(ids, cap * sizeof *p);
-				if (!p) {
-					rc = BRS_ERR_NOMEM;
-					break;
-				}
-				ids = p;
-			}
-			store_col_id(st, 0, &ids[n++]);
-		}
-		sqlite3_reset(st);
-		rc = rc == SQLITE_DONE ? BRS_OK : rc < 0 ? rc : BRS_ERR_DB;
-	}
+	size_t n	  = 0;
+	int rc		  = ids_before(s,
+			"SELECT id FROM notes WHERE purged = 0 AND in_trash = 1 AND trash_ms > 0 AND trash_ms <= ?1 AND trash_seen_ms <= ?1",
+			now - BRS_STORE_TRASH_DAYS * STORE_DAY_MS, &ids, &n);
 	for (size_t i = 0; rc >= 0 && i < n; i++)
-		rc = note_set(s, &ids[i], BRS_NOTE_PURGED, 1, NULL);
+		rc = purge(s, &ids[i]);
 	free(ids);
-	rc = store_txn_end(s, rc);
 	if (rc >= 0 && purged)
 		*purged = n;
-	return rc;
+	// the text of a purged note stays (hidden): a restore made before the purge was seen may
+	// still come and win, and only a text kept here can come back with it. Erasing it safely
+	// needs to know that every device has seen the purge (docs/design.md §12). Text ops of
+	// other devices that come for an erased note (purged by version 1) are not needed
+	if (rc >= 0) {
+		sqlite3_stmt *st;
+		rc = store_sql(s, "DELETE FROM ops WHERE kind = 2 AND device != ? AND obj IN (SELECT id FROM notes WHERE erased = 1)", &st);
+		if (rc >= 0) {
+			store_bind_u64(st, 1, s->device);
+			rc = store_exec_step(s, st);
+		}
+	}
+	return store_txn_end(s, rc);
 }
 
 
