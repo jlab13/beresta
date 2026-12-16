@@ -565,12 +565,22 @@ struct dev_t {
 struct world_t;
 typedef void (*hook_fn)(struct world_t *w, struct dev_t *d, const struct brs_req_t *req);
 
+// how the driver hands requests to the storage and completes them
+enum order_t {
+	ORDER_SHUFFLED, // takes some, completes any of them
+	ORDER_ONE,		// one request at a time
+	ORDER_BATCH,	// takes all it can, completes them in order (as brs_transport_sync)
+	ORDER_COUNT,
+};
+
+static const char *const order_names[ORDER_COUNT] = {"shuffled", "one at a time", "in order"};
+
 struct world_t {
 	struct store_t st;
 	uint64_t clock;
 	struct dev_t dev[MAX_DEV];
 	size_t n_dev;
-	bool reorder;
+	enum order_t order;
 	hook_fn hook;
 	int hook_state;
 };
@@ -605,8 +615,8 @@ static void dev_free(struct dev_t *d) {
 
 static void world_init(struct world_t *w, size_t n_dev) {
 	memset(w, 0, sizeof *w);
-	w->clock   = 1700000000000ull;
-	w->reorder = true;
+	w->clock = 1700000000000ull;
+	w->order = ORDER_SHUFFLED;
 	uint8_t key[BRS_KEY_BYTES];
 	for (size_t i = 0; i < sizeof key; i++)
 		key[i] = (uint8_t)rnd();
@@ -643,7 +653,7 @@ static int drive(struct world_t *w, struct dev_t *d, unsigned flags, struct brs_
 			if (np >= d->max_inflight)
 				return DRV_TOO_MANY;
 			pend[np++] = req;
-			if (w->reorder && rnd_n(2))
+			if ((w->order == ORDER_SHUFFLED && rnd_n(2)) || w->order == ORDER_BATCH)
 				continue;
 		} else if (rc == BRS_DONE) {
 			const int res = brs_sync_result(d->s, stats);
@@ -653,7 +663,7 @@ static int drive(struct world_t *w, struct dev_t *d, unsigned flags, struct brs_
 			return rc;
 		} else if (!np)
 			return DRV_BUSY_IDLE;
-		const size_t i			 = w->reorder ? rnd_n(np) : 0;
+		const size_t i			 = w->order == ORDER_SHUFFLED ? rnd_n(np) : 0;
 		const struct brs_req_t r = pend[i];
 		memmove(pend + i, pend + i + 1, (np - i - 1) * sizeof *pend);
 		np--;
@@ -723,11 +733,11 @@ static void dump_storage(struct world_t *w) {
 
 // 2-5 devices, random ops and random rounds (with failures) in random order; then clean rounds:
 // everything converges
-static bool converge_run(uint64_t s, int steps, bool reorder) {
+static bool converge_run(uint64_t s, int steps, enum order_t order) {
 	rng				  = s ? s : 1;
 	struct world_t *w = malloc(sizeof *w);
 	world_init(w, 2 + rnd_n(4));
-	w->reorder = reorder;
+	w->order = order;
 	// BRS_TEST_NOFAIL: a storage that never fails
 	if (!getenv("BRS_TEST_NOFAIL")) {
 		w->st.p_net	 = 15;
@@ -800,16 +810,16 @@ static bool converge_run(uint64_t s, int steps, bool reorder) {
 	return ok;
 }
 
-// every seed twice: responses completed in the order of the requests (a synchronous
-// transport) and shuffled
+// every seed in every order: a synchronous transport completes the responses in the order of
+// the requests
 TEST(converge_random) {
 	const int runs	  = getenv("BRS_TEST_SEED") ? 1 : 24;
 	const char *steps = getenv("BRS_TEST_STEPS");
 	for (int i = 0; i < runs; i++)
-		for (int order = 0; order < 2; order++) {
+		for (int order = 0; order < ORDER_COUNT; order++) {
 			const uint64_t s = seed + (uint64_t)i;
-			if (!converge_run(s, steps ? atoi(steps) : 400, order == 1)) {
-				fprintf(stderr, "  BRS_TEST_SEED=%llu, %s\n", (unsigned long long)s, order ? "shuffled" : "in order");
+			if (!converge_run(s, steps ? atoi(steps) : 400, (enum order_t)order)) {
+				fprintf(stderr, "  BRS_TEST_SEED=%llu, %s\n", (unsigned long long)s, order_names[order]);
 				CHECK(false);
 			}
 		}
