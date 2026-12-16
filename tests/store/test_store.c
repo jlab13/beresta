@@ -2156,6 +2156,27 @@ TEST(search_index_rebuilt) {
 	peer_close(&a);
 }
 
+TEST(far_clock) {
+	// a device 50 years ahead does not drag the others' clocks there
+	struct peer_t peers[2];
+	for (int i = 0; i < 2; i++)
+		CHECK_OK(peer_open(&peers[i], NULL));
+	struct net_t net = {.peers = peers, .n_peers = 2};
+	peers[1].now += 50 * 365 * DAY_MS;
+	brs_id_t n, m;
+	CHECK_OK(brs_store_note_create(peers[1].s, NULL, "з майбутнього", strlen("з майбутнього"), &n));
+	CHECK_OK(settle(&net));
+	CHECK_OK(brs_store_note_create(peers[0].s, NULL, "тепер", strlen("тепер"), &m));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(peers[0].s, &m, copy_info, &i));
+	CHECK(brs_hlc_ms(i.n.created) <= peers[0].now + DAY_MS);
+	CHECK_OK(brs_store_note_get(peers[0].s, &n, copy_info, &i));
+	CHECK_EQ_STR(i.title, "з майбутнього");
+	net_free(&net);
+	for (int k = 0; k < 2; k++)
+		peer_close(&peers[k]);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -2187,5 +2208,6 @@ int main(void) {
 	RUN(doc_undo_deletes);
 	RUN(restored_backup);
 	RUN(search_index_rebuilt);
+	RUN(far_clock);
 	return test_summary();
 }

@@ -525,9 +525,14 @@ static int load_identity(brs_store_t *s) {
 		s->clock.last = (brs_hlc_t)v;
 	// the clock must be above every hlc stored, even if the last save of it was lost
 	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT max(hlc) FROM ops WHERE device = ?", &st));
+	store_bind_u64(st, 1, s->device);
+	if (sqlite3_step(st) == SQLITE_ROW && store_col_u64(st, 0) > s->clock.last)
+		s->clock.last = store_col_u64(st, 0);
+	sqlite3_reset(st);
 	BRS_TRY(store_sql(s, "SELECT max(hlc) FROM ops", &st));
 	if (sqlite3_step(st) == SQLITE_ROW)
-		brs_hlc_observe(&s->clock, store_col_u64(st, 0));
+		brs_hlc_observe(&s->clock, store_col_u64(st, 0), store_now_ms(s));
 	sqlite3_reset(st);
 	s->clock_saved = s->clock.last;
 

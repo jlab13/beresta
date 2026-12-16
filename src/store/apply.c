@@ -452,7 +452,10 @@ static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
 		if (!erased)
 			BRS_TRY(store_txn_text(s, &op.id, &x));
 	}
-	brs_hlc_observe(&s->clock, op.hlc);
+	if (o->device != s->device)
+		brs_hlc_observe(&s->clock, op.hlc, store_now_ms(s));
+	else if (op.hlc > s->clock.last)
+		s->clock.last = op.hlc; // an own stamp: the next own one must be above it, however far
 	int64_t n;
 	BRS_TRY(op_insert(s, o->device, o->seq, o->span, &op, o->data, o->len, &n));
 	BRS_TRY(effect(s, o->device, n, &op, false));

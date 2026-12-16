@@ -328,7 +328,7 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 	BRS_TRY(brs_reader_finish(&im->r));
 	// the folders may hold duplicates now, and notes moved to folders they did not know
 	s->folders_changed = true;
-	brs_hlc_observe(&s->clock, im->max_hlc);
+	brs_hlc_observe(&s->clock, im->max_hlc, store_now_ms(s));
 	return covers ? brs_vv_merge(&s->vv, covers) : BRS_OK;
 }
 
