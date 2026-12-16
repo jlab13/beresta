@@ -50,7 +50,9 @@ enum brs_md_format_t {
 // after it keep their numbers); in a block quote: "> " again; inside a container on a line of
 // its own (a continuation line) or an indented line: the same markers and indentation. On an
 // item with no text the item ends instead: a nested one becomes the next item of its parent's
-// list, a top-level one loses its marker; an empty quote line loses its ">". In fenced code only
+// list, a top-level one loses its marker; an empty quote line loses its ">". If the text typed
+// there next would continue the paragraph above lazily (and look part of it: struck through
+// after a done task), a blank line comes first ("- a\n- " -> "- a\n\n"). In fenced code only
 // the container markers and the indentation of the line are kept. BRS_DONE where a plain line
 // break is right (a line without containers or indentation, the caret inside the markers)
 int brs_md_newline(const char *text, size_t len, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *ins);

@@ -169,13 +169,18 @@ TEST(test_newline_tasks_quotes) {
 
 TEST(test_newline_ends) {
 	// an empty item ends the list; a nested one becomes the next item of its parent's list
-	NL("- a\n- ¦", "- a\n¦");
+	NL("- a\n- ¦", "- a\n\n¦");
 	NL("- ¦", "¦");
 	NL("-¦", "¦");
 	NL("a\n-¦", NULL); // a setext underline
-	NL("- a\n- [ ] ¦", "- a\n¦");
-	NL("- a\n- [ ]¦", "- a\n¦");
-	NL("- a\n-   ¦  ", "- a\n¦");
+	NL("- a\n- [ ] ¦", "- a\n\n¦");
+	NL("- a\n- [ ]¦", "- a\n\n¦");
+	NL("- a\n-   ¦  ", "- a\n\n¦");
+	// a blank line, so the next text is not the item's (lazily, struck through after a done task)
+	NL("- [x] done\n- [ ] ¦", "- [x] done\n\n¦");
+	NL("- a\n\n- ¦", "- a\n\n¦");
+	NL("- a\n- ¦\n- c", "- a\n\n¦\n- c");
+	NL("- a\n  ```\n  x\n  ```\n- ¦", "- a\n  ```\n  x\n  ```\n¦");
 	NL("- a\n  - ¦", "- a\n- ¦");
 	NL("1. a\n   - b\n   - ¦", "1. a\n   - b\n2. ¦");
 	NL("1. a\n   1. ¦", "1. a\n2. ¦");
@@ -183,8 +188,13 @@ TEST(test_newline_ends) {
 	NL("- a\n  - b\n    - ¦", "- a\n  - b\n  - ¦");
 	NL("- - ¦", "- ¦");
 	// an empty quote line ends the quote, one level at a time
-	NL("> a\n> ¦", "> a\n¦");
-	NL("> a\n>¦", "> a\n¦");
+	NL("> a\n> ¦", "> a\n\n¦");
+	NL("> a\n>¦", "> a\n\n¦");
+	NL("> a\n>\n> ¦", "> a\n>\n¦");
+	NL("> a\n> > ¦", "> a\n> ¦");
+	NL("> - a\n> - ¦", "> - a\n>\n> ¦");
+	NL("> - a\n>\n> ¦", "> - a\n>\n¦");
+	NL("> - a\n>¦", "> - a\n\n¦");
 	NL("> > ¦", "> ¦");
 	NL("> - ¦", "> ¦");
 	NL("> - a\n>   - ¦", "> - a\n> - ¦");
@@ -228,7 +238,7 @@ TEST(test_newline_text) {
 	NL("- a\r\n- b¦\r\n", "- a\r\n- b\r\n- ¦\r\n");
 	NL("- a\r\n- b¦", "- a\r\n- b\r\n- ¦");
 	NL("- a\r¦\n", "- a\r\n- ¦\r\n");
-	NL("- a\r\n- ¦\r\nx", "- a\r\n¦\r\nx");
+	NL("- a\r\n- ¦\r\nx", "- a\r\n\r\n¦\r\nx");
 	NL("- a\r- b¦", "- a\r- b\r- ¦");
 	// tabs
 	NL("-\ta¦", "-\ta\n-\t¦");
@@ -444,7 +454,7 @@ TEST(test_toggle_quote) {
 	TOG(QUOTE, "> a¦", "a¦");
 	TOG(QUOTE, ">a¦", "a¦");
 	TOG(QUOTE, "  > a¦", "a¦");
-	TOG(QUOTE, "¦", ">¦");
+	TOG(QUOTE, "¦", "> ¦");
 	TOG(QUOTE, "- a¦", "> - a¦");
 	TOG(QUOTE, "- > a¦", "> - > a¦");
 	TOG(QUOTE, "> > a¦", "> a¦");

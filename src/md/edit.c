@@ -739,7 +739,7 @@ static int shift_lines(struct ed *e, uint32_t bi, int32_t delta, uint32_t lo, bo
 	for (uint32_t li = first ? x.line : x.line + 1; delta && li <= x.last; li++) {
 		const struct line *L = &e->lines.v[li];
 		const struct seg *g	 = seg_of(e, L, bi);
-		if (!g || g->how == SEG_LAZY || L->blank)
+		if (!g || g->how == SEG_LAZY || (L->blank && g->how != SEG_NEW))
 			continue;
 		const uint32_t anchor = g->how == SEG_NEW ? x.mark : g->b;
 		if (delta > 0)
@@ -784,23 +784,50 @@ static int prefix(const struct ed *e, const struct line *L, bool next, brs_buf_t
 	return BRS_OK;
 }
 
-// Return on an item or a quote line with no text: the innermost container ends there
-static int end_container(struct ed *e, const struct line *L, struct brs_md_edit_t *edit, brs_buf_t *out) {
-	const struct seg *g	  = &e->segs.v[L->seg + L->nseg - 1];
+// whether text typed on line li, its containers before seg k kept, would continue the paragraph
+// of the line before lazily: a paragraph in a container the line leaves
+static bool lazy_after(const struct ed *e, uint32_t li, uint32_t k) {
+	if (!li)
+		return false;
+	const struct line *P = &e->lines.v[li - 1], *L = &e->lines.v[li];
+	if (P->kind != L_TEXT || !P->nseg)
+		return false;
+	const uint32_t box = e->segs.v[P->seg + P->nseg - 1].box;
+	for (uint32_t i = 0; i < k; i++)
+		if (e->segs.v[L->seg + i].box == box)
+			return false;
+	return true;
+}
+
+// Return on an item or a quote line with no text (g its innermost container written on it): the
+// container ends there. If the text typed next would continue the paragraph above lazily (and
+// be styled as part of it), a blank line comes first
+static int end_container(struct ed *e, uint32_t li, const struct seg *g, const char *brk, size_t brk_len, struct brs_md_edit_t *edit,
+		brs_buf_t *out) {
+	const struct line *L  = &e->lines.v[li];
 	const struct pin pin  = {L->end, true, 0};
 	const struct box *x	  = &e->boxes.v[g->box];
-	const struct seg *pg  = L->nseg > 1 ? g - 1 : NULL;
+	const struct seg *pg  = g > &e->segs.v[L->seg] ? g - 1 : NULL;
 	const struct box *par = pg ? &e->boxes.v[pg->box] : NULL;
+	brs_buf_t *t		  = &e->tmp;
+	brs_buf_reset(t);
 	if (x->type == BOX_ITEM && par && par->type == BOX_ITEM && pg->how == SEG_CONT) {
 		// a nested item becomes the item after its parent
-		brs_buf_t *t = &e->tmp;
-		brs_buf_reset(t);
 		BRS_TRY(brs_buf_append(t, e->s + par->ind, par->mark - par->ind));
 		BRS_TRY(put_marker(e, par, next_num(par), t));
 		BRS_TRY(put_spacing(e, par, t));
 		if (par->task >= 0)
 			BRS_TRY(brs_buf_append(t, "[ ] ", 4));
 		BRS_TRY(change_tmp(e, pg->a, L->end - pg->a));
+	} else if (lazy_after(e, li, (uint32_t)(g - &e->segs.v[L->seg]))) {
+		// the outer markers on a blank line, then again for the text
+		uint32_t r = g->a;
+		while (r > L->start && is_ws(e->s[r - 1]))
+			r--;
+		BRS_TRY(brs_buf_append(t, e->s + L->start, r - L->start));
+		BRS_TRY(brs_buf_append(t, brk, brk_len));
+		BRS_TRY(brs_buf_append(t, e->s + L->start, g->a - L->start));
+		BRS_TRY(change_tmp(e, L->start, L->end - L->start));
 	} else
 		BRS_TRY(change(e, g->a, L->end - g->a, NULL, 0));
 	return emit(e, pin, pin, edit, out);
@@ -815,16 +842,20 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
 		b = L->end;
 	if (b < L->body)
 		return BRS_DONE;
-	brs_buf_t *t = &e->tmp;
-	brs_buf_reset(t);
+	// the line break of the line, or of the one before on the last line
 	const struct line *B = L->next > L->end || !li ? L : L - 1;
-	if (B->next > B->end)
-		BRS_TRY(brs_buf_append(t, e->s + B->end, B->next - B->end));
-	else
-		BRS_TRY(brs_buf_put_u8(t, '\n'));
-	const size_t brk = t->len;
+	const char *brk		 = B->next > B->end ? (const char *)e->s + B->end : "\n";
+	const size_t brk_len = B->next > B->end ? B->next - B->end : 1;
+	brs_buf_t *t		 = &e->tmp;
+	brs_buf_reset(t);
+	BRS_TRY(brs_buf_append(t, brk, brk_len));
 
-	const struct seg *g = L->nseg ? &e->segs.v[L->seg + L->nseg - 1] : NULL;
+	// the innermost container written on the line (an item goes on over a blank line unwritten)
+	const struct seg *g = NULL;
+	for (uint32_t k = L->nseg; k-- > 0 && !g;)
+		if (e->segs.v[L->seg + k].how == SEG_NEW ||
+				(e->segs.v[L->seg + k].how == SEG_CONT && e->segs.v[L->seg + k].b > e->segs.v[L->seg + k].a))
+			g = &e->segs.v[L->seg + k];
 	const struct box *x = g ? &e->boxes.v[g->box] : NULL;
 	const bool code		= L->kind == L_FENCE || L->kind == L_CODE;
 	// in the checkbox: as at the start of the text (a new task before this one)
@@ -833,7 +864,7 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
 	if (!code && g && (g->how == SEG_NEW || (g->how == SEG_CONT && x->type == BOX_QUOTE))) {
 		// an item or a quote: the next one, or the end of an empty one
 		if (is_blank(e->s, g->how == SEG_NEW && x->type == BOX_ITEM ? x->text : L->body, L->end))
-			return end_container(e, L, edit, out);
+			return end_container(e, li, g, brk, brk_len, edit, out);
 		BRS_TRY(prefix(e, L, true, t));
 	} else {
 		// the containers and the indentation go on
@@ -842,7 +873,7 @@ static int newline(struct ed *e, uint32_t caret, struct brs_md_edit_t *edit, brs
 		while (q < b && is_ws(e->s[q]))
 			q++;
 		BRS_TRY(brs_buf_append(t, e->s + L->body, q - L->body));
-		if (t->len == brk)
+		if (t->len == brk_len)
 			return BRS_DONE;
 	}
 	BRS_TRY(change_tmp(e, b, 0));
@@ -1233,7 +1264,7 @@ static int toggle_lines(struct ed *e, enum brs_md_format_t f, uint32_t sa, uint3
 		if (is_format(e, L, f))
 			continue;
 		if (quote)
-			rc = change_str(e, L->start, 0, L->start == L->end ? ">" : "> ");
+			rc = change_str(e, L->start, 0, L->kind == L_BLANK && !single ? ">" : "> ");
 		else if (f == BRS_MD_FORMAT_TASK)
 			rc = x ? change_str(e, x->body, 0, x->body == x->mark_end ? " [ ] " : "[ ] ") : line_marker(e, L, "- [ ] ");
 		else if (f == BRS_MD_FORMAT_BULLET && !x)
