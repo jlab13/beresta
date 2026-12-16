@@ -577,9 +577,10 @@ struct listen_ctx {
 
 static int on_poke(void *arg, const char *from) {
 	struct listen_ctx *c = arg;
-	if (!strcmp(from, c->tag))
+	// NULL: (re)connected, pokes may have been missed meanwhile
+	if (from && !strcmp(from, c->tag))
 		return 0;
-	fprintf(stderr, "beresta: poke from %s\n", from);
+	fprintf(stderr, "beresta: %s%s\n", from ? "poke from " : "connected", from ? from : "");
 	struct brs_sync_stats_t st;
 	const int rc = brs_lib_sync(c->lib, c->uri, BRS_SYNC_PULL | BRS_SYNC_BLOBS, &st);
 	if (rc < 0)

@@ -50,7 +50,13 @@ int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags) {
 	return brs_sync_begin(lib->sync, flags);
 }
 
-int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req) { return lib->sync ? brs_sync_next(lib->sync, req) : BRS_ERR_STATE; }
+int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req) {
+	if (!lib->sync)
+		return BRS_ERR_STATE;
+	// waiting is no error for the platform: a positive status (Swift sees it as such)
+	const int rc = brs_sync_next(lib->sync, req);
+	return rc == BRS_ERR_BUSY ? BRS_WAIT : rc;
+}
 
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp) {
 	if (!lib->sync)
