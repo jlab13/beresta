@@ -27,7 +27,8 @@ int md_prepare_scan(brs_md_t *m) {
 		m->bounds.v[m->bounds.n++] = m->raw.v[i].start;
 		m->bounds.v[m->bounds.n++] = m->raw.v[i].end;
 	}
-	qsort(m->bounds.v, m->bounds.n, sizeof *m->bounds.v, u32_cmp);
+	if (m->bounds.n) // qsort's array is nonnull in glibc, even when empty
+		qsort(m->bounds.v, m->bounds.n, sizeof *m->bounds.v, u32_cmp);
 	return BRS_OK;
 }
 
