@@ -56,6 +56,10 @@ struct brs_req_t {
 	// GET: write the body to this file instead of memory (blobs), only on status 200: after any
 	// other outcome the file does not exist
 	const char *save_path;
+	// GET, LIST: the most bytes the engine accepts for the body (an object's or blob's largest
+	// possible size); a transport stops reading beyond it and fails the request with status 0
+	// and BRS_ERR_RANGE, so a hostile storage cannot exhaust memory or disk. 0: no limit
+	uint64_t max_len;
 };
 
 struct brs_list_entry_t {
