@@ -358,10 +358,11 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULL
 // begin a round: flags of enum brs_sync_flags_t (BRS_SYNC_ALL daily, PULL | PUSH | BLOBS
 // otherwise). BRS_ERR_STATE if one is running
 int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags);
-// the next request to perform: BRS_OK and *req (valid until the request is completed or the round
-// ends: copy what a background session needs); BRS_WAIT while the engine waits for responses
+// the next request to perform: BRS_OK and *req; BRS_WAIT while the engine waits for responses
 // (call again after the next brs_lib_sync_complete); BRS_DONE when the round is over (then
-// brs_lib_sync_result); a negative error ends the round
+// brs_lib_sync_result); a negative error ends the round. What *req points to stays valid until
+// the request is completed, also after its round ended (cancel, an error): a late completion is
+// taken and dropped. brs_lib_close() frees requests still out: complete or abandon them before
 int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req);
 // the response to request id; resp and what it points to only need to live during the call.
 // Changes of open notes reach their editors from here. A negative error ends the round
