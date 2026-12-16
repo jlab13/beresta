@@ -661,6 +661,10 @@ static int drive(struct world_t *w, struct dev_t *d, unsigned flags, struct brs_
 			w->hook(w, d, &r);
 		struct held_t h;
 		store_exec(&w->st, &r, &h);
+		if (getenv("BRS_TEST_TRACE"))
+			fprintf(stderr, "    dev %d: %s %s%s -> %d\n", (int)(d - w->dev),
+					(const char *[]){"", "GET", "PUT", "DELETE", "LIST", "NOTIFY"}[r.kind], r.path, r.create_only ? " (create)" : "",
+					h.resp.status);
 		brs_sync_complete(d->s, r.id, &h.resp);
 		held_free(&h);
 	}
@@ -740,16 +744,22 @@ static bool converge_run(uint64_t s, int steps, bool reorder) {
 		if (a < 5)
 			host_new_ops(&d->h, 1 + (unsigned)rnd_n(4), 40, 0, false);
 		else if (a < 11) {
-			const int rc = drive(w, d, flag_choices[rnd_n(BRS_ARRAY_SIZE(flag_choices))], NULL);
+			const unsigned flags = flag_choices[rnd_n(BRS_ARRAY_SIZE(flag_choices))];
+			if (getenv("BRS_TEST_TRACE"))
+				fprintf(stderr, "  dev %d: round %x at day %llu\n", (int)(d - w->dev), flags,
+						(unsigned long long)((w->clock - 1700000000000ull) / DAY_MS));
+			const int rc = drive(w, d, flags, NULL);
 			if (rc < 0 && rc != BRS_ERR_NET) {
 				fprintf(stderr, "  step %d: round failed: %d (%s)\n", step, rc, brs_strerror(rc));
 				ok = false;
 			}
 		} else if (a < 13)
 			w->clock += rnd_n(3 * DAY_MS);
-		else if (rnd_n(8) == 0)
+		else if (rnd_n(8) == 0) {
+			if (getenv("BRS_TEST_TRACE"))
+				fprintf(stderr, "    dev %d: state lost\n", (int)(d - w->dev));
 			d->h.has_state = false, dev_restart(d);
-		else
+		} else
 			dev_restart(d);
 		ok = ok && check_host(d);
 	}

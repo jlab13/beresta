@@ -340,6 +340,18 @@ static int refresh_applied(brs_sync_t *s) { return s->host.applied(s->host.ctx, 
 
 static bool own_put(enum rq_t type) { return type == RQ_SEGMENT_PUT || type == RQ_MERGE_PUT || type == RQ_SNAPSHOT_PUT; }
 
+// an own create-only PUT without an answer may have landed: its number is never taken again
+// (a pending delete of it as an orphan would remove the next object under that number), and
+// the object is an orphan to collect
+static void own_put_lost(brs_sync_t *s, const struct slot_t *sl) {
+	if (sl->type == RQ_SNAPSHOT_PUT)
+		s->next_snap = MAX(s->next_snap, sl->n + 1);
+	else
+		s->next_seg = MAX(s->next_seg, sl->n + 1);
+	s->orphans = true;
+	s->dirty   = true;
+}
+
 
 /* =========================================================
  * peers
@@ -1008,14 +1020,14 @@ static int done_own_list(brs_sync_t *s, struct slot_t *sl, const struct brs_resp
 		uint64_t n;
 		if (!parse_n(resp->entries[i].name, &n))
 			continue;
+		// numbers in use, listed or not, are never taken again
+		if (sl->kind == 's')
+			s->next_seg = MAX(s->next_seg, n + 1);
+		else
+			s->next_snap = MAX(s->next_snap, n + 1);
+		s->dirty = true;
 		if (s->phase == PH_OWN) {
 			s->own_objects = true;
-			// numbers in use, listed or not, are never taken again
-			if (sl->kind == 's')
-				s->next_seg = MAX(s->next_seg, n + 1);
-			else
-				s->next_snap = MAX(s->next_snap, n + 1);
-			s->dirty = true;
 			continue;
 		}
 		// compaction: delete what no manifest lists
@@ -2031,11 +2043,8 @@ static int finish(brs_sync_t *s) {
 	int err = s->err;
 	for (unsigned i = 0; i < s->max_inflight; i++) {
 		struct slot_t *sl = &s->slots[i];
-		// an own create-only PUT may have landed without us knowing its number is taken
-		if (sl->used && own_put(sl->type)) {
-			s->orphans = true;
-			s->dirty   = true;
-		}
+		if (sl->used && own_put(sl->type))
+			own_put_lost(s, sl);
 		slot_clear(sl);
 		slot_free(sl);
 	}
@@ -2231,10 +2240,8 @@ int brs_sync_complete(brs_sync_t *s, uint32_t id, const struct brs_resp_t *resp)
 	int rc;
 	if (resp->status == 0) {
 		rc = resp->err < 0 ? resp->err : BRS_ERR_NET;
-		if (own_put(sl->type)) {
-			s->orphans = true;
-			s->dirty   = true;
-		}
+		if (own_put(sl->type))
+			own_put_lost(s, sl);
 	} else {
 		if (sl->req.kind == BRS_REQ_GET && resp->status == 200)
 			s->stats.bytes_down += resp->body_len;
