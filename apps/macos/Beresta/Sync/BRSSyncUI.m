@@ -82,20 +82,33 @@ static NSString *twoLines(NSString *key) {
 		return nil;
 	_recoveryKey = [text copy];
 
-	NSTextField *key = [NSTextField labelWithString:twoLines(text)];
+	// a plain label shows its first line only: a wrapping one as wide as the longer line
+	NSString *lines	 = twoLines(text);
+	NSTextField *key = [NSTextField wrappingLabelWithString:lines];
 	key.font		 = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightMedium];
 	key.selectable	 = YES;
 	key.alignment	 = NSTextAlignmentCenter;
+	CGFloat width	 = 0;
+	for (NSString *line in [lines componentsSeparatedByString:@"\n"])
+		width = MAX(width, [line sizeWithAttributes:@{NSFontAttributeName : key.font}].width);
+	key.preferredMaxLayoutWidth = ceil(width) + 8;
 	[key setAccessibilityLabel:T(@"Recovery key")];
 
-	NSBox *box			   = [[NSBox alloc] init];
-	box.boxType			   = NSBoxCustom;
-	box.cornerRadius	   = 8;
-	box.borderColor		   = NSColor.separatorColor;
-	box.fillColor		   = NSColor.textBackgroundColor;
-	box.contentViewMargins = NSMakeSize(16, 12);
-	box.titlePosition	   = NSNoTitle;
-	box.contentView		   = key;
+	NSBox *box		  = [[NSBox alloc] init];
+	box.boxType		  = NSBoxCustom;
+	box.cornerRadius  = 8;
+	box.borderColor	  = NSColor.separatorColor;
+	box.fillColor	  = NSColor.textBackgroundColor;
+	box.titlePosition = NSNoTitle;
+	// a box takes no size from its content: the key holds it open
+	key.translatesAutoresizingMaskIntoConstraints = NO;
+	[box.contentView addSubview:key];
+	[NSLayoutConstraint activateConstraints:@[
+		[key.topAnchor constraintEqualToAnchor:box.topAnchor constant:12],
+		[key.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-12],
+		[key.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
+		[key.leadingAnchor constraintGreaterThanOrEqualToAnchor:box.leadingAnchor constant:16],
+	]];
 
 	_copy				= BRSPushButton(T(@"Copy"), self, @selector(copyKey:));
 	_copy.image			= [NSImage imageWithSystemSymbolName:@"doc.on.doc" accessibilityDescription:nil];
