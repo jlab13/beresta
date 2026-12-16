@@ -14,30 +14,41 @@
  * changes here.
  *
  * All positions are code point offsets into the text given to brs_md_parse(), [start, end).
+ * Block spans (headings, code blocks, quotes, tables, ...) end at the end of their last line,
+ * without the line break. Every syntax character is in a MARKER span; the kinds that are all
+ * syntax (LIST_MARKER, TASK, TABLE_DELIM, THEMATIC_BREAK) hold a MARKER of the same range, so a
+ * UI that only dims markers dims them all.
+ *
+ * Tags (design §3): '#' at the start of a line, after white space, after '(' or right after a
+ * block marker ("> #a", "|#a|"); then letters (any Unicode letter), digits, '_', '-', '/' (and
+ * combining marks); at least one letter; a trailing '/' or '-' is not part of the tag. Never in
+ * code, HTML, link destinations or URLs. "# x" is a heading, "##x" no tag.
+ *
+ * One brs_md_t is used by one thread at a time.
  * ========================================================= */
 
 enum brs_md_kind_t {
-	BRS_MD_HEADING = 1,	   // a heading line, level 1..6 in level (ATX and setext)
-	BRS_MD_MARKER,		   // syntax characters to dim: # * _ ~ ` > - + 1. [ ] ( ) | ``` and the like
+	BRS_MD_HEADING = 1,	   // a heading, level 1..6 in level: an ATX line or a setext text and underline
+	BRS_MD_MARKER,		   // syntax to dim: # * _ ~ ` > - + 1. [ ] ( ) ! < > | ``` \ "title", info strings, ...
 	BRS_MD_EMPHASIS,	   // *x* _x_
 	BRS_MD_STRONG,		   // **x** __x__
-	BRS_MD_STRIKE,		   // ~~x~~
+	BRS_MD_STRIKE,		   // ~~x~~ ~x~
 	BRS_MD_CODE,		   // `x` (inline code)
-	BRS_MD_CODE_BLOCK,	   // fenced or indented code block, the whole block; info string in level = 0
-	BRS_MD_LINK,		   // link text of [text](url) and autolinks
-	BRS_MD_URL,			   // the destination of a link or an image, and bare URLs
+	BRS_MD_CODE_BLOCK,	   // fenced or indented code block (or front matter), the whole block; level 0
+	BRS_MD_LINK,		   // the text of a link ([text](url), [text][ref] with ref defined) and autolinks <url>
+	BRS_MD_URL,			   // the destination of a link, an image or a definition, and bare http(s):// and www. URLs
 	BRS_MD_IMAGE,		   // ![alt](url): the whole image; a blob link is also in brs_md_blobs()
 	BRS_MD_QUOTE,		   // a block quote, the whole block
-	BRS_MD_LIST_MARKER,	   // - * + 1. of a list item
-	BRS_MD_TASK,		   // the checkbox [ ] or [x] of a task item; level 1 if checked
-	BRS_MD_TASK_DONE,	   // the text of a checked task item (shown struck through / dimmed)
+	BRS_MD_LIST_MARKER,	   // - * + 1. 1) of a list item
+	BRS_MD_TASK,		   // the checkbox [ ] or [x] of a task item (also of "- [ ]" with no text yet); level 1 if checked
+	BRS_MD_TASK_DONE,	   // the text (first paragraph) of a checked task item (shown struck through / dimmed)
 	BRS_MD_TABLE,		   // a whole pipe table
 	BRS_MD_TABLE_HEADER,   // the header row
 	BRS_MD_TABLE_DELIM,	   // the delimiter row |---|:--:|
-	BRS_MD_TABLE_CELL,	   // one cell (without its pipes); level = column index
+	BRS_MD_TABLE_CELL,	   // one cell (without its pipes and white space); level = column index, empty cells counted
 	BRS_MD_THEMATIC_BREAK, // --- *** ___
 	BRS_MD_TAG,			   // #tag, the # included
-	BRS_MD_HTML,		   // raw HTML (shown as code)
+	BRS_MD_HTML,		   // raw HTML, inline tags and HTML blocks (shown as code)
 };
 
 struct brs_md_span_t {
@@ -56,28 +67,39 @@ struct brs_md_task_t {
 
 typedef struct brs_md_t brs_md_t;
 
+// NULL if out of memory
 brs_md_t *brs_md_new(void);
 void brs_md_free(brs_md_t *m);
 
-// parse the whole text (valid UTF-8); the results below stay valid until the next parse
+// parse the whole text; the results below stay valid until the next parse (the text is copied,
+// the caller may free it). BRS_ERR_INVALID if the text is not valid UTF-8, BRS_ERR_RANGE from
+// 4 GiB; after an error the results are empty
 int brs_md_parse(brs_md_t *m, const char *utf8, size_t len);
 
-// style spans, sorted by start, then by end descending (outer before inner); spans nest or
-// are disjoint
+// style spans, sorted by start, then by end descending (outer before inner; of two spans with
+// the same range the more general kind first: LIST_MARKER before its MARKER); spans nest or are
+// disjoint
 const struct brs_md_span_t *brs_md_spans(const brs_md_t *m, size_t *n);
 // task checkboxes in text order
 const struct brs_md_task_t *brs_md_tasks(const brs_md_t *m, size_t *n);
+
+// The functions below append to out (a NUL follows the title and the plain text, not counted in
+// out->len).
+
 // the title: the first line with text, markers and leading/trailing white space stripped,
 // at most 200 code points (cut at a code point boundary); empty if the note has no text
 int brs_md_title(const brs_md_t *m, brs_buf_t *out);
 // the text without markup, for the search index and the snippet in the note list: markers
 // dropped, link destinations and blob links dropped, code kept, one space for a line break run
+// (and for block markers, pipes and HTML tags)
 int brs_md_plain(const brs_md_t *m, brs_buf_t *out);
 // tags in text order, as written, without the '#', each followed by a NUL in out; the count
-// in *n. Not normalized: the store folds case and normalization
+// in *n. Not normalized: the store folds case and normalization; only byte-equal repeats are
+// left out
 int brs_md_tags(const brs_md_t *m, brs_buf_t *out, size_t *n);
-// ids of the blobs the text links to (![..](blob:<hex>) and [..](blob:<hex>)), 32 lowercase hex
-// each followed by a NUL, in text order without duplicates, the count in *n
+// ids of the blobs the text links to (![..](blob:<hex>), [..](blob:<hex>), <blob:hex> and
+// "[ref]: blob:<hex>" definitions), 32 lowercase hex each followed by a NUL, in text order
+// without duplicates, the count in *n
 int brs_md_blobs(const brs_md_t *m, brs_buf_t *out, size_t *n);
 
 #endif // BRS_MD_MD_H
