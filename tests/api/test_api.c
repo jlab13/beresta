@@ -448,6 +448,190 @@ TEST(editor_units) {
 	brs_lib_close(lib);
 }
 
+// an editor and the view it keeps in step (its text changes only through the callback, or as
+// the user's typing)
+struct pane_t {
+	brs_editor_t *ed;
+	struct remote_t r;
+};
+
+static void pane_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, struct pane_t *p) {
+	p->r = (struct remote_t){.ui = BRS_BUF_INIT, .unit = unit};
+	CHECK_OK(brs_editor_open(lib, note, unit, &p->ed));
+	const char *t;
+	size_t len;
+	CHECK_OK(brs_editor_text(p->ed, &t, &len));
+	brs_buf_append(&p->r.ui, t, len);
+	brs_buf_cstr(&p->r.ui);
+	brs_editor_on_remote_edit(p->ed, on_remote, &p->r);
+}
+
+static void pane_type(struct pane_t *p, size_t pos, size_t del, const char *ins) {
+	apply_units(&p->r.ui, p->r.unit, pos, del, ins, strlen(ins));
+	CHECK_OK(brs_editor_replace(p->ed, pos, del, ins, strlen(ins)));
+}
+
+static void pane_close(struct pane_t *p) {
+	brs_editor_close(p->ed);
+	brs_buf_free(&p->r.ui);
+}
+
+// where needle starts in s, in unit
+static size_t unit_of(const char *s, enum brs_unit_t unit, const char *needle) {
+	const char *at = strstr(s, needle);
+	if (!at)
+		return SIZE_MAX; // the calls with it fail
+	const size_t b = (size_t)(at - s);
+	return unit == BRS_UNIT_UTF16 ? brs_utf16_len(s, b) : brs_utf8_count(s, b);
+}
+
+// s[start, end) in unit
+static const char *slice(const char *s, enum brs_unit_t unit, size_t start, size_t end, char *out, size_t cap) {
+	const size_t len = strlen(s);
+	if (unit == BRS_UNIT_UTF16) {
+		start = brs_utf16_to_cp(s, len, start);
+		end	  = brs_utf16_to_cp(s, len, end);
+	}
+	const size_t b0 = brs_utf8_offset(s, len, start), b1 = brs_utf8_offset(s, len, end);
+	snprintf(out, cap, "%.*s", (int)(b1 - b0), s + b0);
+	return out;
+}
+
+static const char *text_of(brs_editor_t *ed) {
+	const char *t;
+	return brs_editor_text(ed, &t, NULL) < 0 ? "(error)" : t;
+}
+
+// Return, Tab, formats: made by the core, both views follow, a step of undo each
+TEST(editor_commands) {
+	brs_lib_t *lib = open_lib("commands");
+	CHECK(lib);
+	for (int u = 0; u < 2; u++) {
+		const enum brs_unit_t unit = u ? BRS_UNIT_CODEPOINT : BRS_UNIT_UTF16, other = u ? BRS_UNIT_UTF16 : BRS_UNIT_CODEPOINT;
+		printf("  %s\n", u ? "code points" : "UTF-16");
+		char note[BRS_ID_LEN + 1], buf[256];
+		struct pane_t a, b;
+		size_t caret, s, e;
+
+		// Return in a task list: a new task, then on the empty one the list ends
+		CHECK_OK(brs_note_create(lib, NULL, "- [ ] купити 🍞", note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		caret = brs_editor_length(a.ed);
+		CHECK_OK(brs_editor_newline(a.ed, caret, &caret));
+		CHECK_EQ_STR(text_of(a.ed), "- [ ] купити 🍞\n- [ ] ");
+		CHECK_EQ_INT((int)caret, (int)brs_editor_length(a.ed));
+		CHECK_EQ_INT(a.r.calls, 1);
+		CHECK_EQ_INT(b.r.calls, 1);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_newline(a.ed, caret, &caret));
+		CHECK(strstr(text_of(a.ed), "\n- [ ]") == NULL);
+		CHECK_EQ_INT((int)caret, (int)brs_editor_length(a.ed));
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), "- [ ] купити 🍞\n- [ ] ");
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		pane_close(&a);
+		pane_close(&b);
+
+		// a plain line is the view's; formats wrap and unwrap
+		CHECK_OK(brs_note_create(lib, NULL, "Привіт 👋 світ", note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		caret = brs_editor_length(a.ed);
+		CHECK_EQ_INT(brs_editor_newline(a.ed, caret, &caret), BRS_DONE);
+		CHECK_EQ_INT((int)caret, (int)brs_editor_length(a.ed));
+		CHECK_EQ_INT(a.r.calls, 0);
+		s = unit_of(text_of(a.ed), unit, "👋");
+		e = s + (unit == BRS_UNIT_UTF16 ? 2 : 1);
+		if (unit == BRS_UNIT_UTF16)
+			CHECK_EQ_INT(brs_editor_format(a.ed, s + 1, e, BRS_FORMAT_BOLD, NULL, NULL), BRS_ERR_RANGE);
+		CHECK_EQ_INT(brs_editor_format(a.ed, e, s, BRS_FORMAT_BOLD, NULL, NULL), BRS_ERR_RANGE);
+		CHECK_EQ_INT(brs_editor_format(a.ed, s, e, (enum brs_format_t)42, NULL, NULL), BRS_ERR_INVALID);
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_BOLD, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт **👋** світ");
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), "👋");
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_format(a.ed, s, e, BRS_FORMAT_BOLD, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт 👋 світ");
+		CHECK_EQ_STR(slice(text_of(a.ed), unit, s, e, buf, sizeof buf), "👋");
+		// typing, then a heading: undo takes back the heading only
+		brs_editor_break_undo(a.ed);
+		pane_type(&a, brs_editor_length(a.ed), 0, "!");
+		CHECK_OK(brs_editor_format(a.ed, 0, 0, BRS_FORMAT_HEADING, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), "# Привіт 👋 світ!");
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_undo(a.ed, NULL, NULL));
+		CHECK_EQ_STR(text_of(a.ed), "Привіт 👋 світ!");
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_EQ_INT(brs_editor_indent(a.ed, 0, 0, NULL, NULL), BRS_DONE);
+		pane_close(&a);
+		pane_close(&b);
+
+		// Tab and Shift-Tab in a numbered list
+		const char *list = "1. один\n2. два 🎉\n3. три";
+		CHECK_OK(brs_note_create(lib, NULL, list, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		s = e = unit_of(list, unit, "два");
+		CHECK_OK(brs_editor_indent(a.ed, s, e, &s, &e));
+		CHECK(strcmp(text_of(a.ed), list) != 0);
+		CHECK(!strncmp(slice(text_of(a.ed), unit, s, brs_editor_length(a.ed), buf, sizeof buf), "два 🎉", strlen("два 🎉")));
+		CHECK(s == e);
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		CHECK_OK(brs_editor_outdent(a.ed, s, e, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), list);
+		CHECK_EQ_INT((int)s, (int)unit_of(list, unit, "два"));
+		check_ui(a.ed, &a.r);
+		check_ui(b.ed, &b.r);
+		// the first item cannot go deeper: no change, no tab either
+		const int calls = a.r.calls;
+		CHECK_OK(brs_editor_indent(a.ed, 3, 3, &s, &e));
+		CHECK_EQ_STR(text_of(a.ed), list);
+		CHECK_EQ_INT(a.r.calls, calls);
+		CHECK_EQ_INT((int)s, 3);
+		pane_close(&a);
+		pane_close(&b);
+
+		// attachment links in each editor's unit
+		const char *with = "Фото 🐱 ![кіт](blob:00112233445566778899aabbccddeeff) і [звіт.pdf](blob:ffeeddccbbaa99887766554433221100)";
+		CHECK_OK(brs_note_create(lib, NULL, with, note));
+		pane_open(lib, note, unit, &a);
+		pane_open(lib, note, other, &b);
+		const struct brs_attachment_ref_t *refs;
+		size_t n;
+		CHECK_OK(brs_editor_attachments(a.ed, &refs, &n));
+		CHECK_EQ_INT((int)n, 2);
+		if (n == 2) {
+			CHECK(refs[0].image && !refs[1].image);
+			CHECK_EQ_STR(refs[0].id, "00112233445566778899aabbccddeeff");
+			CHECK_EQ_STR(slice(with, unit, refs[0].start, refs[0].end, buf, sizeof buf), "![кіт](blob:00112233445566778899aabbccddeeff)");
+			CHECK_EQ_STR(slice(with, unit, refs[1].start, refs[1].end, buf, sizeof buf),
+					"[звіт.pdf](blob:ffeeddccbbaa99887766554433221100)");
+		}
+		const size_t first = n ? refs[0].start : 0;
+		pane_type(&a, 0, 0, "😀");
+		CHECK_OK(brs_editor_attachments(b.ed, &refs, &n));
+		CHECK_EQ_INT((int)n, 2);
+		if (n == 2) {
+			CHECK_EQ_STR(slice(text_of(b.ed), other, refs[1].start, refs[1].end, buf, sizeof buf),
+					"[звіт.pdf](blob:ffeeddccbbaa99887766554433221100)");
+			CHECK_EQ_STR(refs[1].id, "ffeeddccbbaa99887766554433221100");
+		}
+		CHECK_OK(brs_editor_attachments(a.ed, &refs, &n));
+		CHECK_EQ_INT((int)(n ? refs[0].start : 0), (int)(first + (unit == BRS_UNIT_UTF16 ? 2 : 1)));
+		pane_close(&a);
+		pane_close(&b);
+	}
+	brs_lib_close(lib);
+}
+
 TEST(editor_undo_and_spans) {
 	brs_lib_t *lib = open_lib("undo");
 	CHECK(lib);
@@ -1220,6 +1404,7 @@ int main(void) {
 	RUN(folders_and_notes);
 	RUN(note_lists);
 	RUN(editor_units);
+	RUN(editor_commands);
 	RUN(editor_undo_and_spans);
 	RUN(editor_remote);
 	RUN(editor_surrogates);

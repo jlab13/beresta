@@ -326,6 +326,50 @@ void brs_editor_break_undo(brs_editor_t *ed);
 // tick or untick the task whose checkbox is at pos (any position inside "[ ]"); BRS_ERR_NOTFOUND
 // if there is none
 int brs_editor_toggle_task(brs_editor_t *ed, size_t pos);
+
+/* Markdown commands, the same on every platform. Each makes one replacement in the core (the
+ * views hear of it through the remote-edit callback, like of a change from elsewhere; a step of
+ * undo of its own) and gives the selection to set afterwards. BRS_DONE: nothing done, the view
+ * does what it does anyway (inserts the line break or the tab); the selection is as given. An
+ * item that cannot move gives BRS_OK with no change. BRS_ERR_RANGE for a position past the end,
+ * inside a surrogate pair or start > end; outputs may be NULL */
+
+// Return at the caret (a selection is first deleted by the view, as a user edit): continues a
+// list item ("2." after "1.", a new "- [ ] "), a quote, the indentation; on an empty item ends
+// the list
+int brs_editor_newline(brs_editor_t *ed, size_t caret, size_t *BRS_NULLABLE new_caret);
+// Tab and Shift-Tab on the list items of the selected lines: nest under the item before, or
+// move out to the parent's list (numbers follow)
+int brs_editor_indent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *BRS_NULLABLE new_start, size_t *BRS_NULLABLE new_end);
+int brs_editor_outdent(brs_editor_t *ed, size_t sel_start, size_t sel_end, size_t *BRS_NULLABLE new_start, size_t *BRS_NULLABLE new_end);
+
+enum BRS_CLOSED_ENUM brs_format_t {
+	BRS_FORMAT_BOLD = 1, // **x**: wraps the selection (each line apart) or unwraps it; no selection: a pair around the caret
+	BRS_FORMAT_ITALIC,	 // *x*
+	BRS_FORMAT_STRIKE,	 // ~~x~~
+	BRS_FORMAT_CODE,	 // `x`
+	BRS_FORMAT_HEADING,	 // the lines' heading level cycles: none, #, ##, ###, none
+	BRS_FORMAT_TASK,	 // the lines become "- [ ] " items, or stop being ones if all are
+	BRS_FORMAT_BULLET,	 // "- " items
+	BRS_FORMAT_NUMBERED, // "1. " items
+	BRS_FORMAT_QUOTE,	 // "> " lines
+};
+
+// the toolbar and its shortcuts (Cmd-B, ...); BRS_ERR_INVALID for an unknown format
+int brs_editor_format(brs_editor_t *ed, size_t sel_start, size_t sel_end, enum brs_format_t format, size_t *BRS_NULLABLE new_start,
+		size_t *BRS_NULLABLE new_end);
+
+// an attachment link, where the view draws the attachment in place of the text
+struct brs_attachment_ref_t {
+	size_t start;	// the whole link, [start, end) in the editor's unit: ![alt](blob:<id>), [name](blob:<id>),
+	size_t end;		// [name][ref] whose definition is a blob, <blob:<id>>
+	const char *id; // for brs_attachment_get()
+	bool image;		// ![..]: shown as the image; else as a file
+};
+
+// the attachment links in text order; valid until the next call on the library or any of its
+// handles (like spans: ask after a batch of changes)
+int brs_editor_attachments(brs_editor_t *ed, const struct brs_attachment_ref_t * BRS_NULLABLE * BRS_NONNULL refs, size_t *n);
 // insert an attachment at pos as ![name](blob:<id>) (an image) or [name](blob:<id>), and add the
 // file to the library (an encrypted copy: the file may go away afterwards). The thumbnail is
 // optional (JPEG or PNG bytes made by the UI, kept as "<name>.thumb.jpg" or ".png"). Encrypting a
