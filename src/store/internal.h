@@ -50,6 +50,7 @@ struct brs_store_t {
 	struct brs_clock_t clock;
 	brs_hlc_t clock_saved;
 	brs_vv_t vv;	   // applied ops
+	uint64_t durable;  // own ops up to this seq are on disk (brs_store_own_ops)
 	brs_vv_t vv_begin; // at the start of the transaction, restored on rollback
 	uint64_t (*wall_ms)(void *arg);
 	void *clock_arg;

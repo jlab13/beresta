@@ -2044,6 +2044,90 @@ TEST(doc_undo_deletes) {
 	peer_close(&a);
 }
 
+static int copy_file(const char *from, const char *to) {
+	brs_buf_t b = BRS_BUF_INIT;
+	int rc		= read_file(from, &b);
+	if (rc >= 0)
+		rc = write_file(to, b.data, b.len);
+	brs_buf_free(&b);
+	return rc;
+}
+
+static void seg_free(struct seg_t *g) {
+	for (size_t k = 0; k < g->n; k++)
+		free(g->data[k]);
+	free(g->ops);
+	free(g->data);
+	brs_vv_free(&g->deps);
+	memset(g, 0, sizeof *g);
+}
+
+static int reopen_at(struct peer_t *p, const char *path) {
+	char blobs[300];
+	snprintf(blobs, sizeof blobs, "%s/blobs", p->dir);
+	const struct brs_store_cfg_t cfg = {.path = path, .master_key = KEY, .blob_dir = blobs, .wall_ms = peer_clock, .clock_arg = p};
+	return brs_store_open(&cfg, &p->s);
+}
+
+TEST(restored_backup) {
+	struct peer_t a, b;
+	CHECK_OK(peer_open(&a, "lib.db"));
+	CHECK_OK(peer_open(&b, NULL));
+	char db[300], bak[300], bak2[300];
+	snprintf(db, sizeof db, "%s/lib.db", a.dir);
+	snprintf(bak, sizeof bak, "%s/backup.db", a.dir);
+	snprintf(bak2, sizeof bak2, "%s/backup2.db", a.dir);
+	brs_id_t n1, n2, n3, n4;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "one", 3, &n1));
+	brs_store_close(a.s);
+	CHECK_OK(copy_file(db, bak));
+	CHECK_OK(copy_file(db, bak2));
+	CHECK_OK(reopen_at(&a, db));
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "two", 3, &n2));
+	// what the storage has of a
+	struct seg_t up	   = {0};
+	struct collect_t c = {.seg = &up};
+	CHECK_OK(brs_store_own_ops(a.s, 0, collect_op, &c));
+	CHECK_OK(brs_store_apply(b.s, up.ops, up.n));
+	brs_store_close(a.s);
+
+	// restored from the backup: the op it lost comes back from the storage, new ops go after it
+	CHECK_OK(reopen_at(&a, bak));
+	CHECK_OK(brs_store_apply(a.s, up.ops, up.n));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &n2, copy_info, &i));
+	CHECK_EQ_STR(i.title, "two");
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "three", 5, &n3));
+	struct seg_t more	= {0};
+	struct collect_t c2 = {.seg = &more};
+	const uint64_t last = up.ops[up.n - 1].seq + up.ops[up.n - 1].span - 1;
+	CHECK_OK(brs_store_own_ops(a.s, last, collect_op, &c2));
+	CHECK(more.n > 0 && more.ops[0].seq == last + 1);
+	CHECK_OK(brs_store_apply(b.s, more.ops, more.n));
+	brs_buf_t da = BRS_BUF_INIT, dbb = BRS_BUF_INIT;
+	CHECK_OK(dump(a.s, &da));
+	CHECK_OK(dump(b.s, &dbb));
+	CHECK(da.len == dbb.len && memcmp(da.data, dbb.data, da.len) == 0);
+	CHECK_OK(brs_store_note_get(b.s, &n3, copy_info, &i));
+	brs_store_close(a.s);
+
+	// restored again, and it writes before it syncs: its stream forked, the storage's ops are
+	// refused
+	CHECK_OK(reopen_at(&a, bak2));
+	CHECK_OK(brs_store_note_create(a.s, NULL, "four", 4, &n4));
+	CHECK_EQ_INT(brs_store_apply(a.s, up.ops, up.n), BRS_ERR_CONFLICT);
+	CHECK_EQ_INT(brs_store_note_get(a.s, &n2, copy_info, &i), BRS_ERR_NOTFOUND);
+
+	brs_buf_free(&da);
+	brs_buf_free(&dbb);
+	seg_free(&up);
+	seg_free(&more);
+	peer_close(&a);
+	peer_close(&b);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -2073,5 +2157,6 @@ int main(void) {
 	RUN(purge_and_restore);
 	RUN(merge_into_deleted_folder);
 	RUN(doc_undo_deletes);
+	RUN(restored_backup);
 	return test_summary();
 }

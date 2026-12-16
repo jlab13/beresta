@@ -313,12 +313,16 @@ int brs_store_blob_cache_trim(brs_store_t *s, uint64_t max_bytes);
 // the functions the sync engine needs (src/sync/sync.h), ctx = s
 void brs_store_host(brs_store_t *s, struct brs_sync_host_t *out);
 
-// the same, callable directly (tests, tools)
+// the same, callable directly (tests, tools). Own ops after `after`, made durable first (a WAL
+// checkpoint when there are new ones): an op that went to the storage is never lost here
 int brs_store_own_ops(brs_store_t *s, uint64_t after, brs_op_emit_cb emit, void *arg);
-// ops of other devices (own ones are skipped), in each device's order, one transaction:
-// BRS_ERR_MISSING if an op does not follow the last applied one of its device or its text
-// needs ops not applied yet, BRS_ERR_CORRUPT / BRS_ERR_VERSION for an op that cannot be
-// read; nothing is applied then
+// ops in each device's order, one transaction: BRS_ERR_MISSING if an op does not follow the
+// last applied one of its device or its text needs ops not applied yet, BRS_ERR_CORRUPT /
+// BRS_ERR_VERSION for an op that cannot be read; nothing is applied then. Own ops come back
+// from the storage too: those this database has are checked (BRS_ERR_CONFLICT if another op
+// has that seq here: the database was restored from a backup and wrote new ops after it, the
+// device must not sync under this id any more), the ones after them are ops it lost
+// (a restored backup) and are applied like any other device's, so new ops take later seqs
 int brs_store_apply(brs_store_t *s, const struct brs_op_t *ops, size_t n);
 int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers);
 int brs_store_snapshot_import(brs_store_t *s, const uint8_t *data, size_t len, const brs_vv_t *covers);

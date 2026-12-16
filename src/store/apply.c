@@ -407,14 +407,39 @@ int store_op_local(brs_store_t *s, struct brs_opdata_t *op, uint64_t seq, uint64
 	return brs_vv_set(&s->vv, s->device, seq + span - 1);
 }
 
+// an own op that came back from the storage and that this device has: it must be the same one.
+// Another one means this database was restored from a backup (or lost a commit) after the op
+// was uploaded and then gave its seq to a new op: the device's stream forked
+static int own_check(brs_store_t *s, const struct brs_op_t *o) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT seq, span, data FROM ops WHERE device = ?1 AND seq <= ?2 ORDER BY seq DESC LIMIT 1", &st));
+	store_bind_u64(st, 1, s->device);
+	store_bind_u64(st, 2, o->seq);
+	int rc = sqlite3_step(st);
+	if (rc == SQLITE_ROW) {
+		const uint64_t seq = store_col_u64(st, 0), span = store_col_u64(st, 1);
+		if (seq == o->seq)
+			rc = span == o->span && (size_t)sqlite3_column_bytes(st, 2) == o->len &&
+								 (o->len == 0 || memcmp(sqlite3_column_blob(st, 2), o->data, o->len) == 0)
+						 ? BRS_OK
+						 : BRS_ERR_CONFLICT;
+		else // inside an op of another span, or covered by a snapshot (no row): nothing to compare
+			rc = o->seq < seq + span ? BRS_ERR_CONFLICT : BRS_OK;
+	} else
+		rc = rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
+	sqlite3_reset(st);
+	return rc;
+}
+
 static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
-	if (o->device == s->device || o->device == 0)
-		return o->device ? BRS_OK : BRS_ERR_CORRUPT; // own ops come back from the storage
-	if (o->span == 0 || o->seq == 0 || o->seq + o->span < o->seq)
+	if (o->device == 0 || o->span == 0 || o->seq == 0 || o->seq + o->span < o->seq)
 		return BRS_ERR_CORRUPT;
 	const uint64_t applied = brs_vv_get(&s->vv, o->device);
 	if (o->seq <= applied)
-		return BRS_OK;
+		return o->device == s->device ? own_check(s, o) : BRS_OK;
+	// own ops after the applied ones are ops this database lost (a restored backup, a commit
+	// lost to a power cut) that the storage has: taken like any other device's, so that new
+	// ops get seqs after them
 	if (o->seq != applied + 1)
 		return BRS_ERR_MISSING;
 	struct brs_opdata_t op;
@@ -446,6 +471,16 @@ int brs_store_apply(brs_store_t *s, const struct brs_op_t *ops, size_t n) {
 }
 
 int brs_store_own_ops(brs_store_t *s, uint64_t after, brs_op_emit_cb emit, void *arg) {
+	// ops leave only once they are on disk: with synchronous = NORMAL a commit in WAL mode can
+	// be lost to a power cut, and this device would then give an uploaded op's seq to another.
+	// A checkpoint syncs the WAL first: once per sync round, not per keystroke
+	const uint64_t mine = brs_vv_get(&s->vv, s->device);
+	if (mine > s->durable) {
+		const int rc = sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
+		if (rc != SQLITE_OK)
+			return store_dberr(s, rc) ? store_dberr(s, rc) : BRS_ERR_DB;
+		s->durable = mine;
+	}
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "SELECT seq, span, data FROM ops WHERE device = ? AND seq > ? ORDER BY seq", &st));
 	store_bind_u64(st, 1, s->device);
