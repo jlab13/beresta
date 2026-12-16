@@ -17,11 +17,12 @@ static NSToolbarItemIdentifier const itemSearch	   = @"search";
 static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 
 
-@interface BRSMainWindowController () <BRSSidebarDelegate, BRSNoteListDelegate, NSToolbarDelegate, NSSearchFieldDelegate,
-		NSMenuItemValidation, BRSActions>
+@interface BRSMainWindowController () <BRSSidebarDelegate, BRSNoteListDelegate, BRSEditorViewControllerDelegate, NSToolbarDelegate,
+		NSSearchFieldDelegate, NSMenuItemValidation, BRSActions>
 @end
 
 @implementation BRSMainWindowController {
+	NSString *_shownNoteID; // what the list last gave the editor
 	BRSLibrary *_library;
 	NSSplitViewController *_split;
 	BRSSidebarViewController *_sidebar;
@@ -51,7 +52,8 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	_sidebar.delegate = self;
 	if (sync)
 		_sidebar.footerView = [[BRSSyncStatusView alloc] initWithSync:sync];
-	_list.delegate = self;
+	_list.delegate	 = self;
+	_editor.delegate = self;
 
 	_split						  = [[NSSplitViewController alloc] init];
 	NSSplitViewItem *side		  = [NSSplitViewItem sidebarWithViewController:_sidebar];
@@ -95,7 +97,15 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 }
 
 - (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID {
+	_shownNoteID   = [noteID copy];
 	_editor.noteID = noteID;
+}
+
+// the note could not be opened or was purged: the list must not keep a selection the editor
+// does not show (unless it has already moved on to another note)
+- (void)editorViewControllerNoteDidGoAway:(BRSEditorViewController *)editor {
+	if (_shownNoteID && [_list.selectedNoteID isEqualToString:_shownNoteID])
+		[_list selectNoteID:nil];
 }
 
 
