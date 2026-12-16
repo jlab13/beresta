@@ -82,6 +82,15 @@ int brs_text_read(const brs_text_t *t, brs_buf_t *out);
 // past the end
 int brs_text_insert(brs_text_t *t, uint64_t device, uint64_t seq, size_t pos, const char *utf8, size_t nbytes, brs_buf_t *op_out,
 		uint64_t *used);
+// insert utf8 right after the code point `after` (visible or deleted; NULL or a zero id: at the
+// start), before whatever follows it in the document, tombstones included. For an undo of a
+// delete: put each range brs_text_ids() gave for the deleted text back after its own last id
+// (seq + len - 1); every piece then lands next to its own tombstones, so pieces deleted apart
+// come back in their order, whatever order they are put back in. *pos_out = the visible
+// position of the first inserted code point. Errors as brs_text_insert; BRS_ERR_NOTFOUND if
+// after is unknown to t. The op is a plain insert
+int brs_text_insert_after(brs_text_t *t, uint64_t device, uint64_t seq, const struct brs_text_id_t *after, const char *utf8, size_t nbytes,
+		brs_buf_t *op_out, uint64_t *used, size_t *pos_out);
 // delete count code points at pos; the deleted text is appended to deleted (if not NULL), so
 // an undo can insert it again. A delete takes no seq of its own from the CRDT. count 0:
 // BRS_DONE and no op; BRS_ERR_RANGE if [pos, pos + count) is not in the text
@@ -92,8 +101,10 @@ int brs_text_delete(brs_text_t *t, size_t pos, size_t count, brs_buf_t *op_out, 
 // id is unknown to t
 int brs_text_delete_ids(brs_text_t *t, const struct brs_text_range_t *ranges, size_t n, brs_text_change_cb cb, void *arg,
 		brs_buf_t *op_out);
-// the ids of the code points in [pos, pos + count) as runs (appended to *ranges, *n updated;
-// *ranges is realloc'ed): the undo manager keeps them for a later brs_text_delete_ids()
+// the ids of the code points in [pos, pos + count) as runs in text order (appended to *ranges,
+// *n updated; *ranges is realloc'ed): the undo manager keeps them for a later
+// brs_text_delete_ids() or brs_text_insert_after(). Nothing else of the document, not even a
+// tombstone, lies between the code points of one range
 int brs_text_ids(const brs_text_t *t, size_t pos, size_t count, struct brs_text_range_t **ranges, size_t *n);
 
 

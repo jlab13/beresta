@@ -487,9 +487,9 @@ static int cmp_right(const brs_text_t *t, const struct item_t *it, size_t i, siz
 }
 
 // put the item between its origins at l and r (NULL: the start / end of the text), where the
-// YjsMod rules (integrateYjsMod of josephg/reference-crdts) say. Origins known and in order,
-// room reserved (reserve_item), so it cannot fail
-static void integrate(brs_text_t *t, const struct item_t *it, const struct at_t *l, const struct at_t *r, struct emit_t *em) {
+// YjsMod rules (integrateYjsMod of josephg/reference-crdts) say; the visible position where it
+// went. Origins known and in order, room reserved (reserve_item), so it cannot fail
+static size_t integrate(brs_text_t *t, const struct item_t *it, const struct at_t *l, const struct at_t *r, struct emit_t *em) {
 	// split so the left origin ends a run and the right one starts a run: the scan then
 	// compares whole runs, as the later code points of a run never stop it (their left
 	// origin is after the new item's)
@@ -560,6 +560,7 @@ static void integrate(brs_text_t *t, const struct item_t *it, const struct at_t 
 	if (!it->deleted)
 		emit_insert(em, pos, t->arena.data + nr.off, nr.nbytes);
 	runs_merge_at(t, cand, nc);
+	return pos;
 }
 
 
@@ -598,15 +599,16 @@ static void delete_range(brs_text_t *t, const struct brs_text_range_t *rg, struc
 	}
 }
 
-// a growing list of id ranges, adjacent ones joined
+// a growing list of id ranges
 struct ranges_t {
 	struct brs_text_range_t *v;
 	size_t n;
 	size_t cap;
 };
 
-static int ranges_add(struct ranges_t *rs, uint64_t device, uint64_t seq, uint64_t len) {
-	if (rs->n) {
+// join: the range may extend the last one if its ids continue it
+static int ranges_add(struct ranges_t *rs, uint64_t device, uint64_t seq, uint64_t len, bool join) {
+	if (join && rs->n) {
 		struct brs_text_range_t *last = &rs->v[rs->n - 1];
 		if (last->device == device && last->seq + last->len == seq) {
 			last->len += len;
@@ -624,17 +626,21 @@ static int ranges_add(struct ranges_t *rs, uint64_t device, uint64_t seq, uint64
 }
 
 // the ids of the visible code points [pos, pos + count), their text appended to text (if not
-// NULL)
+// NULL). A range never spans anything else of the document, a tombstone included: an undo
+// puts a deleted range back right after its own last tombstone, which keeps the order only if
+// nothing lay between its code points
 static int collect_visible(const brs_text_t *t, size_t pos, size_t count, struct ranges_t *rs, brs_buf_t *text) {
-	size_t r, before;
+	size_t r, before, prev = SIZE_MAX;
 	uint32_t k;
 	seek(t, pos, &r, &k, &before);
 	while (count > 0) {
-		const struct run_t *run = &t->runs[r++];
+		const size_t i			= r++;
+		const struct run_t *run = &t->runs[i];
 		if (run->deleted)
 			continue;
 		const uint32_t m = (uint32_t)MIN(count, (size_t)(run->len - k));
-		BRS_TRY(ranges_add(rs, run->device, run->seq + k, m));
+		BRS_TRY(ranges_add(rs, run->device, run->seq + k, m, prev != SIZE_MAX && i == prev + 1));
+		prev = i;
 		if (text) {
 			const uint32_t a = run_byte(t, run, k), b = run_byte(t, run, k + m);
 			BRS_TRY(brs_buf_append(text, run_text(t, run) + a, b - a));
@@ -657,7 +663,7 @@ static int collect_ids(brs_text_t *t, const struct brs_text_range_t *ranges, siz
 			const struct run_t *run = &t->runs[at.run];
 			const uint64_t m		= MIN(end - s, (uint64_t)run->len - at.off);
 			if (!run->deleted)
-				BRS_TRY(ranges_add(rs, rg->device, s, m));
+				BRS_TRY(ranges_add(rs, rg->device, s, m, true));
 			s += m;
 		}
 	}
@@ -763,31 +769,15 @@ static int op_insert_encode(brs_buf_t *b, const struct item_t *it) {
 	return brs_buf_put_bytes(b, it->text, it->nbytes);
 }
 
-int brs_text_insert(brs_text_t *t, uint64_t device, uint64_t seq, size_t pos, const char *utf8, size_t nbytes, brs_buf_t *op_out,
-		uint64_t *used) {
-	if (!device || !seq || !utf8 || !nbytes || nbytes > UINT32_MAX || !brs_utf8_valid(utf8, nbytes))
-		return BRS_ERR_INVALID;
-	if (pos > t->vis)
-		return BRS_ERR_RANGE;
-	const size_t n = brs_utf8_count(utf8, nbytes);
-	if (n > UINT64_MAX - seq || ids_state(t, device, seq, n) != 0)
-		return BRS_ERR_INVALID;
-
-	// the origins: the code points around the insert point, tombstones included
-	size_t run, before;
-	uint32_t k;
-	seek(t, pos, &run, &k, &before);
-	struct at_t l = {0, 0}, r = {run, k};
-	const bool has_l = k > 0 || run > 0, has_r = run < t->nruns;
-	if (k > 0)
-		l = (struct at_t){run, k - 1};
-	else if (run > 0)
-		l = (struct at_t){run - 1, t->runs[run - 1].len - 1};
-	const struct item_t it = {device, seq, (uint32_t)n, (uint32_t)nbytes, has_l ? run_id(&t->runs[l.run], l.off) : NONE,
-			has_r ? run_id(&t->runs[r.run], r.off) : NONE, false, (const uint8_t *)utf8};
-
-	const size_t mark = op_out ? op_out->len : 0;
-	int rc			  = BRS_OK;
+// a local insert between the code points at l and r (NULL: none); *used and *pos_out (if
+// not NULL) = its code point count and visible position
+static int insert_between(brs_text_t *t, uint64_t device, uint64_t seq, const struct at_t *l, const struct at_t *r, const char *utf8,
+		size_t nbytes, brs_buf_t *op_out, uint64_t *used, size_t *pos_out) {
+	const size_t n		   = brs_utf8_count(utf8, nbytes);
+	const struct item_t it = {device, seq, (uint32_t)n, (uint32_t)nbytes, l ? run_id(&t->runs[l->run], l->off) : NONE,
+			r ? run_id(&t->runs[r->run], r->off) : NONE, false, (const uint8_t *)utf8};
+	const size_t mark	   = op_out ? op_out->len : 0;
+	int rc				   = BRS_OK;
 	if (op_out)
 		rc = op_insert_encode(op_out, &it);
 	if (rc == BRS_OK)
@@ -797,12 +787,54 @@ int brs_text_insert(brs_text_t *t, uint64_t device, uint64_t seq, size_t pos, co
 			op_out->len = mark;
 		return rc;
 	}
-	cache_at(t, run, before);
 	struct emit_t em = {0};
-	integrate(t, &it, has_l ? &l : NULL, has_r ? &r : NULL, &em);
+	const size_t pos = integrate(t, &it, l, r, &em);
 	if (used)
 		*used = n;
+	if (pos_out)
+		*pos_out = pos;
 	return BRS_OK;
+}
+
+static bool insert_valid(const brs_text_t *t, uint64_t device, uint64_t seq, const char *utf8, size_t nbytes) {
+	if (!device || !seq || !utf8 || !nbytes || nbytes > UINT32_MAX || !brs_utf8_valid(utf8, nbytes))
+		return false;
+	const size_t n = brs_utf8_count(utf8, nbytes);
+	return n <= UINT64_MAX - seq && ids_state(t, device, seq, n) == 0;
+}
+
+int brs_text_insert(brs_text_t *t, uint64_t device, uint64_t seq, size_t pos, const char *utf8, size_t nbytes, brs_buf_t *op_out,
+		uint64_t *used) {
+	if (!insert_valid(t, device, seq, utf8, nbytes))
+		return BRS_ERR_INVALID;
+	if (pos > t->vis)
+		return BRS_ERR_RANGE;
+	// the origins: the code points around the insert point, tombstones included
+	size_t run, before;
+	uint32_t k;
+	seek(t, pos, &run, &k, &before);
+	cache_at(t, run, before);
+	struct at_t l = {0, 0}, r = {run, k};
+	if (k > 0)
+		l = (struct at_t){run, k - 1};
+	else if (run > 0)
+		l = (struct at_t){run - 1, t->runs[run - 1].len - 1};
+	return insert_between(t, device, seq, k > 0 || run > 0 ? &l : NULL, run < t->nruns ? &r : NULL, utf8, nbytes, op_out, used, NULL);
+}
+
+int brs_text_insert_after(brs_text_t *t, uint64_t device, uint64_t seq, const struct brs_text_id_t *after, const char *utf8, size_t nbytes,
+		brs_buf_t *op_out, uint64_t *used, size_t *pos_out) {
+	if (!insert_valid(t, device, seq, utf8, nbytes))
+		return BRS_ERR_INVALID;
+	// the right origin: whatever follows `after` in the document, a tombstone included, so the
+	// new code points go right behind it and before anything else there
+	struct at_t l = {0, 0}, r = {0, 0};
+	const bool has_l = after && !id_none(*after);
+	if (has_l && !locate(t, *after, &l))
+		return BRS_ERR_NOTFOUND;
+	if (has_l)
+		r = l.off + 1 < t->runs[l.run].len ? (struct at_t){l.run, l.off + 1} : (struct at_t){l.run + 1, 0};
+	return insert_between(t, device, seq, has_l ? &l : NULL, r.run < t->nruns ? &r : NULL, utf8, nbytes, op_out, used, pos_out);
 }
 
 int brs_text_delete(brs_text_t *t, size_t pos, size_t count, brs_buf_t *op_out, brs_buf_t *deleted) {
