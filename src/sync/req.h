@@ -18,8 +18,9 @@ enum brs_req_kind_t {
 	BRS_REQ_PUT,	 // write an object (whole)
 	BRS_REQ_DELETE,	 // delete an object; deleting a missing one is a success
 	BRS_REQ_LIST,	 // the immediate children of a directory path (ending in '/')
-	BRS_REQ_NOTIFY,	 // tell the other devices that new data is there (realtime relay); a
-					 // transport without a relay completes it at once with status 204
+	BRS_REQ_NOTIFY,	 // tell the other devices that new data is there (realtime relay): path is
+					 // "", body the JSON {"from":"<tag>"}; a transport without a relay
+					 // completes it at once with status 204
 };
 
 struct brs_req_t {
@@ -37,7 +38,8 @@ struct brs_req_t {
 
 	// GET: the ETag the engine has; the transport may answer 304 (or ignore it and send 200)
 	const char *if_none_match;
-	// GET: write the body to this file instead of memory (blobs)
+	// GET: write the body to this file instead of memory (blobs), only on status 200: after any
+	// other outcome the file does not exist
 	const char *save_path;
 };
 
