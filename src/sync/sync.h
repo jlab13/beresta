@@ -40,15 +40,25 @@ struct brs_sync_host_t {
 	// transaction). Ops with seq <= what the store applied from that device are skipped. Own ops
 	// come too when the store lacks some that are on the storage (its database lost its last
 	// commits or came back from a backup): the store takes them like others' and must make no
-	// new own op until it has them all (else a seq would be taken twice)
+	// new own op until it has them all (else a seq would be taken twice). With own_sent, own ops
+	// come from own_sent + 1 even if the store has them: it compares them with its own (seq,
+	// span, bytes), returns BRS_ERR_CONFLICT at the first that differs (the round ends with it
+	// and nothing goes up), else takes what it lacks and moves own_sent past them
 	int (*apply)(void *ctx, const struct brs_op_t *ops, size_t n);
 	// what the store has applied: the greatest seq per device, its own included
 	int (*applied)(void *ctx, brs_vv_t *out);
+	// optional: the own seq up to which the store's ops are known to be those on the storage:
+	// handed out by own_ops, or compared or taken in apply and snapshot_import; it lives in the
+	// store's database (a backup brings it back with the ops), read once a round. Without it
+	// the engine trusts that own ops the store has are the storage's
+	int (*own_sent)(void *ctx, uint64_t *seq);
 
 	// a snapshot of the whole state (all notes, folders, blob metadata) and the version vector
 	// it reflects
 	int (*snapshot_export)(void *ctx, brs_buf_t *out, brs_vv_t *covers);
-	// merge a snapshot of any device into the local state
+	// merge a snapshot of any device into the local state. The own snapshot comes when own ops
+	// past own_sent are only in it (their segments were collected): the store compares those it
+	// has as in apply (BRS_ERR_CONFLICT if one differs or it cannot tell)
 	int (*snapshot_import)(void *ctx, const uint8_t *data, size_t len, const brs_vv_t *covers);
 
 	// blobs: ids of blobs encrypted locally and not uploaded yet (fn per id), the path of the

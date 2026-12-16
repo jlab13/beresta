@@ -218,6 +218,9 @@ struct brs_sync_t {
 	// pull
 	bool own_bad;	   // an own segment was malformed: no catching up this round
 	bool own_snap_bad; // the own snapshot was tried this round
+	// with host.own_sent: the own seq up to which the host's ops are those on the storage (handed
+	// to the engine, or compared this round); the own chain is pulled from there
+	uint64_t own_pos;
 	struct skipseg_t *skipsegs;
 	size_t n_skipsegs, cap_skipsegs;
 	uint64_t seg_bytes; // of the segment GETs out
@@ -373,6 +376,24 @@ static void refs_free(struct refs_t *r) {
 static uint64_t clock_now(const brs_sync_t *s) { return s->host.now_ms ? s->host.now_ms(s->host.ctx) : brs_wall_ms(); }
 
 static int refresh_applied(brs_sync_t *s) { return s->host.applied(s->host.ctx, &s->applied); }
+
+// where the chain of a device's segments stands: what the host applied of it; for the own chain
+// what the host has the same as the storage (with own_sent: those past it are compared)
+static uint64_t chain_pos(const brs_sync_t *s, uint64_t device) {
+	if (device == s->device && s->host.own_sent)
+		return s->own_pos;
+	return brs_vv_get(&s->applied, device);
+}
+
+// own_pos from the store's own_sent (moved by what it compared), never past what it applied
+static int refresh_own_pos(brs_sync_t *s) {
+	if (!s->host.own_sent)
+		return BRS_OK;
+	uint64_t sent = 0;
+	BRS_TRY(s->host.own_sent(s->host.ctx, &sent));
+	s->own_pos = MAX(s->own_pos, MIN(sent, brs_vv_get(&s->applied, s->device)));
+	return BRS_OK;
+}
 
 static bool own_put(enum rq_t type) { return type == RQ_SEGMENT_PUT || type == RQ_MERGE_PUT || type == RQ_SNAPSHOT_PUT; }
 
@@ -663,7 +684,7 @@ static bool queued(const brs_sync_t *s, uint64_t device, uint64_t n) {
 
 // the greatest seq of device that is applied or waits in the queue without a gap before it
 static uint64_t covered_upto(const brs_sync_t *s, uint64_t device) {
-	uint64_t c = brs_vv_get(&s->applied, device);
+	uint64_t c = chain_pos(s, device);
 	for (bool more = true; more;) {
 		more = false;
 		for (size_t i = 0; i < s->n_queue; i++) {
@@ -683,7 +704,7 @@ static int apply_ready(brs_sync_t *s) {
 		progress = false;
 		for (size_t i = 0; i < s->n_queue;) {
 			const struct brs_sync_segment_t *g = &s->queue[i]->seg;
-			const uint64_t a				   = brs_vv_get(&s->applied, g->device);
+			const uint64_t a				   = chain_pos(s, g->device);
 			if (g->last <= a) {
 				queue_remove(s, i);
 				continue;
@@ -713,8 +734,11 @@ static int apply_ready(brs_sync_t *s) {
 				queue_remove(s, i);
 				continue;
 			}
+			// BRS_ERR_CONFLICT: an own op differs from the storage's; the round ends, nothing goes up
 			BRS_TRY(rc);
 			s->stats.ops_applied += g->n_ops - k;
+			if (g->device == s->device)
+				s->own_pos = MAX(s->own_pos, g->last);
 			queue_remove(s, i);
 			BRS_TRY(refresh_applied(s));
 			progress = true;
@@ -1289,7 +1313,7 @@ static int done_manifest_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
 // the host lacks own ops that are in own segments on the storage (its database lost its last
 // commits or came back from a backup): they are pulled like another device's, before anything
 // new goes up
-static bool own_behind(const brs_sync_t *s) { return s->own_known && brs_vv_get(&s->applied, s->device) < s->uploaded; }
+static bool own_behind(const brs_sync_t *s) { return s->own_known && chain_pos(s, s->device) < s->uploaded; }
 
 // the chains of segments to pull: peer i, or SELF for the own one
 #define SELF (SIZE_MAX - 1)
@@ -1331,12 +1355,15 @@ static bool pick_bootstrap(brs_sync_t *s, bool stuck, size_t *out) {
 			continue;
 		const struct brs_sync_snap_t *snap = &chain_m(s, i)->snap;
 		const brs_vv_t *covers			   = &snap->covers;
-		if (!snap->n || brs_vv_covers(&s->applied, covers))
+		bool adds						   = false;
+		for (size_t e = 0; !adds && e < covers->n; e++)
+			adds = covers->e[e].seq > chain_pos(s, covers->e[e].device);
+		if (!snap->n || !adds)
 			continue;
 		bool useful = stuck || need > snap->size;
 		for (size_t e = 0; !useful && e < covers->n; e++) {
 			const uint64_t d = covers->e[e].device;
-			if (covers->e[e].seq <= brs_vv_get(&s->applied, d))
+			if (covers->e[e].seq <= chain_pos(s, d))
 				continue;
 			size_t ci = SELF;
 			if (d != s->device) {
@@ -1393,7 +1420,7 @@ static bool pick_segment(const brs_sync_t *s, size_t *pp, size_t *ps) {
 		const uint64_t dev					= m->device;
 		const uint64_t c					= covered_upto(s, dev);
 		// a queued head counts as the first level
-		size_t level = c > brs_vv_get(&s->applied, dev);
+		size_t level = c > chain_pos(s, dev);
 		bool first	 = true;
 		for (size_t j = 0; j < m->n_segs; j++) {
 			const struct brs_sync_seg_t *g = &m->segs[j];
@@ -1512,7 +1539,7 @@ static int done_segment_get(brs_sync_t *s, struct slot_t *sl, const struct brs_r
 		}
 		return BRS_OK;
 	}
-	if (q->seg.last <= brs_vv_get(&s->applied, q->seg.device)) {
+	if (q->seg.last <= chain_pos(s, q->seg.device)) {
 		qseg_free(q);
 		return BRS_OK;
 	}
@@ -1555,6 +1582,9 @@ static int done_snapshot_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
 		rc = BRS_ERR_CORRUPT;
 	if (rc == BRS_OK)
 		rc = s->host.snapshot_import(s->host.ctx, st, st_len, &covers);
+	// the own one: its own ops past own_pos were compared (or taken)
+	if (rc == BRS_OK && !p)
+		s->own_pos = MAX(s->own_pos, brs_vv_get(&covers, s->device));
 	brs_buf_free(&pt);
 	brs_vv_free(&covers);
 	// one import of it per round, whatever the host made of it: never a loop
@@ -1571,6 +1601,7 @@ static int done_snapshot_get(brs_sync_t *s, struct slot_t *sl, const struct brs_
 	}
 	BRS_TRY(rc);
 	BRS_TRY(refresh_applied(s));
+	BRS_TRY(refresh_own_pos(s));
 	return apply_ready(s);
 }
 
@@ -1644,21 +1675,25 @@ static int issue_push(brs_sync_t *s, struct slot_t *sl) {
 			s->reread_out++;
 			return ST_ISSUED;
 		}
-		// deps: what the host applied when the segment is made, which covers what every op in it
-		// depended on when it was made
-		BRS_TRY(refresh_applied(s));
-		brs_vv_t deps = BRS_VV_INIT;
-		rc			  = brs_vv_copy(&deps, &s->applied);
-		if (rc == BRS_OK)
-			rc = brs_vv_set(&deps, s->device, 0);
-		if (rc == BRS_OK)
-			rc = build_segment(s, sl, s->next_seg, s->uploaded + 1, UINT64_MAX, SEG_OPS_BYTES, &deps);
-		brs_vv_free(&deps);
-		BRS_TRY(rc);
-		if (rc == ST_ISSUED) {
-			sl->type   = RQ_SEGMENT_PUT;
-			s->seg_put = true;
-			return ST_ISSUED;
+		// nothing new while the host lacks own ops of the storage or has not compared them: its
+		// new ops would take their seqs, or follow ops that differ
+		if (!own_behind(s)) {
+			// deps: what the host applied when the segment is made, which covers what every op in
+			// it depended on when it was made
+			BRS_TRY(refresh_applied(s));
+			brs_vv_t deps = BRS_VV_INIT;
+			rc			  = brs_vv_copy(&deps, &s->applied);
+			if (rc == BRS_OK)
+				rc = brs_vv_set(&deps, s->device, 0);
+			if (rc == BRS_OK)
+				rc = build_segment(s, sl, s->next_seg, s->uploaded + 1, UINT64_MAX, SEG_OPS_BYTES, &deps);
+			brs_vv_free(&deps);
+			BRS_TRY(rc);
+			if (rc == ST_ISSUED) {
+				sl->type   = RQ_SEGMENT_PUT;
+				s->seg_put = true;
+				return ST_ISSUED;
+			}
 		}
 		s->step = PS_MANIFEST;
 	}
@@ -1712,6 +1747,7 @@ static int done_segment_put(brs_sync_t *s, struct slot_t *sl, const struct brs_r
 		return unexpected(resp);
 	BRS_TRY(brs_sync_manifest_insert(&s->own, s->own.n_segs, sl->n, sl->first, sl->last, sl->body.len, &sl->vv));
 	s->uploaded		  = sl->last;
+	s->own_pos		  = MAX(s->own_pos, sl->last);
 	s->manifest_dirty = true;
 	s->unannounced	  = true;
 	s->stats.ops_sent += sl->count;
@@ -1799,7 +1835,8 @@ static void merges_free(brs_sync_t *s) {
 static int plan_merges(brs_sync_t *s) {
 	merges_free(s);
 	const struct brs_sync_manifest_t *m = &s->own;
-	if (m->n_segs <= COMPACT_SEGS)
+	// they are built from the host's ops: not before those are known to be the storage's
+	if (m->n_segs <= COMPACT_SEGS || own_behind(s))
 		return BRS_OK;
 	s->merges = calloc(MAX_MERGES, sizeof *s->merges);
 	if (!s->merges)
@@ -1972,7 +2009,7 @@ static int issue_compact(brs_sync_t *s, struct slot_t *sl) {
 			BRS_TRY(refresh_applied(s));
 			// only when all own ops are in segments (see build_snapshot), and the host has them
 			// all (a snapshot covering fewer would replace one covering more)
-			if (brs_vv_get(&s->applied, s->device) == s->uploaded && snapshot_due(s)) {
+			if (brs_vv_get(&s->applied, s->device) == s->uploaded && !own_behind(s) && snapshot_due(s)) {
 				rc = build_snapshot(s, sl);
 				if (rc != ST_DONE)
 					return rc;
@@ -2358,6 +2395,8 @@ int brs_sync_begin(brs_sync_t *s, unsigned flags) {
 		s->loaded = true;
 	}
 	BRS_TRY(refresh_applied(s));
+	s->own_pos = 0;
+	BRS_TRY(refresh_own_pos(s));
 	for (size_t i = 0; i < s->n_peers; i++) {
 		struct peer_t *p = &s->peers[i];
 		p->listed = p->skip = p->want = p->busy = p->refetched = p->snap_bad = false;
