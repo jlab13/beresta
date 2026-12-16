@@ -1,0 +1,140 @@
+/* sync, its settings, keys and the first run (Sync/) */
+
+/* BRSOnboardingWindowController.m */
+"Drop an image of the QR code here" = "Перетягніть сюди зображення QR-коду";
+"Welcome to Beresta" = "Ласкаво просимо до Beresta";
+"These settings do not make a storage that Beresta can use." = "З цими параметрами Beresta не може скористатися сховищем.";
+"Notes that stay yours: encrypted on your devices and synced through a storage that you choose." = "Нотатки, які лишаються вашими: шифруються на ваших пристроях і синхронізуються через сховище, яке ви обираєте самі.";
+"Create a New Library" = "Створити нову бібліотеку";
+"Start fresh on this Mac. You will get a recovery key to keep." = "Почати з чистого аркуша на цьому Mac. Ви отримаєте ключ відновлення, який треба зберегти.";
+"Join an Existing Library" = "Приєднатися до наявної бібліотеки";
+"Your notes are already on another device: bring them here with its code or your recovery key." = "Ваші нотатки вже є на іншому пристрої: перенесіть їх сюди за його кодом або ключем відновлення.";
+"This key unlocks your notes. Save it now: it adds a device when this Mac is not at hand, and it brings your notes back if this Mac is lost. Beresta has no copy and cannot restore it." = "Цей ключ відмикає ваші нотатки. Збережіть його зараз: з ним можна додати пристрій, коли цього Mac немає під рукою, і повернути нотатки, якщо Mac загубиться. У Beresta немає копії ключа, і відновити його вона не зможе.";
+"Keep it private: anyone who has it can read your notes. A password manager, or a printout in a safe place, is a good home for it." = "Нікому його не показуйте: хто має ключ, той може читати ваші нотатки. Найкраще місце для нього — менеджер паролів або роздруківка в надійному місці.";
+"I have saved my recovery key in a safe place" = "Я зберіг ключ відновлення в надійному місці";
+"Back" = "Назад";
+"Continue" = "Далі";
+"Your Recovery Key" = "Ваш ключ відновлення";
+"Choose where your devices meet. Every device gets the same storage; it keeps only encrypted data. You can do this later in Settings too." = "Оберіть, де зустрічатимуться ваші пристрої. Усі пристрої під’єднуються до одного сховища, і воно зберігає лише зашифровані дані. Це можна зробити й пізніше в Параметрах.";
+"Not Now: This Mac Only" = "Не зараз: лише цей Mac";
+"Start Using Beresta" = "Почати роботу";
+"Sync Your Notes" = "Синхронізація нотаток";
+"On a device that has your notes, choose File > Add Another Device…, then drop a screenshot of its QR code here or paste its text. You can also type your recovery key." = "На пристрої з вашими нотатками оберіть «Файл > Додати інший пристрій…», а тоді перетягніть сюди знімок екрана з його QR-кодом або вставте його текст. Можна також ввести ключ відновлення.";
+"beresta:1:… or XXXXX-XXXXX-…" = "beresta:1:… або XXXXX-XXXXX-…";
+"Choose Image…" = "Вибрати зображення…";
+"Storage" = "Сховище";
+"None: Set Up Later" = "Немає: налаштувати пізніше";
+"Join" = "Приєднатися";
+"The code is right. Type the storage's credentials below: they never travel in the code." = "Код правильний. Введіть нижче облікові дані сховища: у коді їх ніколи немає.";
+"The code is right. Its storage is filled in below." = "Код правильний. Його сховище вже вказано нижче.";
+"The key is right, but this version of Beresta does not know the code's storage. Choose one below." = "Ключ правильний, але ця версія Beresta не знає сховища з коду. Оберіть сховище нижче.";
+"The code is right. The other device does not sync yet: choose the storage below, or set it up later." = "Код правильний. Інший пристрій ще не синхронізується: оберіть сховище нижче або налаштуйте його пізніше.";
+"The recovery key is right. Choose the storage where your notes are." = "Ключ відновлення правильний. Оберіть сховище, де лежать ваші нотатки.";
+"No QR code was found in this image. Try a sharper screenshot, or paste the text." = "На цьому зображенні не знайдено QR-коду. Спробуйте чіткіший знімок екрана або вставте текст.";
+"Choose a screenshot or a photo of the QR code." = "Оберіть знімок екрана чи фото QR-коду.";
+
+/* BRSPairing.m */
+"This code was made by a newer version of Beresta. Update the app on this Mac." = "Цей код створила новіша версія Beresta. Оновіть застосунок на цьому Mac.";
+"This is not a Beresta code, or it is damaged or cut short." = "Це не код Beresta, або він пошкоджений чи обрізаний.";
+"The recovery key has a typo. Check it and try again." = "Ключ відновлення введено з помилкою. Перевірте його й спробуйте ще раз.";
+
+/* BRSSyncController.m */
+"This storage belongs to another library: its notes were encrypted with another key." = "Це сховище належить іншій бібліотеці: його нотатки зашифровано іншим ключем.";
+"The storage refused the credentials. Check them in Settings." = "Сховище не прийняло облікові дані. Перевірте їх у Параметрах.";
+"The storage cannot be reached. Beresta will try again." = "Сховище недоступне. Beresta спробує ще раз.";
+"The history of this Mac forked while syncing. Beresta will try again later." = "Під час синхронізації історія цього Mac розійшлася. Beresta спробує пізніше.";
+"A note restored from a backup could not be rebuilt. Nothing was changed." = "Не вдалося перебудувати нотатку, відновлену з резервної копії. Нічого не змінено.";
+"The storage was written by a newer version of Beresta. Update the app." = "Сховище записала новіша версія Beresta. Оновіть застосунок.";
+"The storage settings are not valid." = "Параметри сховища хибні.";
+
+/* BRSSyncSettings.m */
+"Choose a folder." = "Оберіть теку.";
+"The folder must be a full path, starting with /." = "Тека має бути повним шляхом, що починається з /.";
+"Enter the bucket." = "Введіть бакет.";
+"The bucket is a name without slashes: put the folder inside it into Prefix." = "Бакет — це назва без скісних рисок: теку всередині нього вкажіть у полі «Префікс».";
+"The bucket and the prefix may hold only Latin letters, digits and - _ . ~ (and / in the prefix)." = "Бакет і префікс можуть містити лише латинські літери, цифри та - _ . ~ (а префікс ще й /).";
+"The prefix cannot have two slashes in a row." = "У префіксі не може бути двох скісних рисок поспіль.";
+"The endpoint must be an address such as https://<account>.r2.cloudflarestorage.com." = "Endpoint має бути адресою на кшталт https://<account>.r2.cloudflarestorage.com.";
+"Enter the access key and the secret key." = "Введіть ключ доступу й секретний ключ.";
+"Enter the server's address, such as https://cloud.example.com/remote.php/dav/files/me/Beresta." = "Введіть адресу сервера, наприклад https://cloud.example.com/remote.php/dav/files/me/Beresta.";
+"The WebDAV address cannot have a ? or # part." = "Адреса WebDAV не може містити частин після ? чи #.";
+"Use https://, or allow an unencrypted connection on a trusted network." = "Використайте https:// або дозвольте нешифроване з’єднання в довіреній мережі.";
+"Enter the address of your relay, such as beresta-relay.me.workers.dev." = "Введіть адресу свого relay, наприклад beresta-relay.me.workers.dev.";
+"Off" = "Вимкнено";
+"Folder · %@" = "Тека · %@";
+"S3 · %@" = "S3 · %@";
+"WebDAV · %@" = "WebDAV · %@";
+"Relay · %@" = "Relay · %@";
+
+/* BRSSyncStatusView.m */
+"just now" = "щойно";
+"Sync Off" = "Синхронізацію вимкнено";
+"Syncing…" = "Синхронізація…";
+"Synced %@" = "Синхронізовано %@";
+"Synced" = "Синхронізовано";
+"Offline" = "Немає зв’язку";
+"Credentials Refused" = "Облікові дані не прийнято";
+"Another Library's Storage" = "Сховище іншої бібліотеки";
+"Update Beresta" = "Оновіть Beresta";
+"Sync Failed" = "Помилка синхронізації";
+"Opens the sync settings" = "Відкриває параметри синхронізації";
+
+/* BRSSyncUI.m */
+"Recovery key" = "Ключ відновлення";
+"Copy" = "Копіювати";
+"Save to File…" = "Зберегти у файл…";
+"Copied" = "Скопійовано";
+"Beresta Recovery Key.txt" = "Ключ відновлення Beresta.txt";
+"Beresta recovery key\n\n%@\n\nWith this key your notes open on a new device. Keep it private: anyone who has it can read your notes.\n" = "Ключ відновлення Beresta\n\n%@\n\nЗ цим ключем ваші нотатки відкриються на новому пристрої. Нікому його не показуйте: хто має ключ, той може читати ваші нотатки.\n";
+"Folder: iCloud Drive, Dropbox, Syncthing" = "Тека: iCloud Drive, Dropbox, Syncthing";
+"S3-Compatible: R2, B2, MinIO, AWS" = "Сумісне з S3: R2, B2, MinIO, AWS";
+"WebDAV: Nextcloud, Synology" = "WebDAV: Nextcloud, Synology";
+"Beresta Relay (Cloudflare)" = "Relay Beresta (Cloudflare)";
+"Storage:" = "Сховище:";
+"Choose…" = "Вибрати…";
+"Folder:" = "Тека:";
+"optional: beresta" = "необов’язково: beresta";
+"https://<account>.r2.cloudflarestorage.com; empty for AWS" = "https://<account>.r2.cloudflarestorage.com; порожньо для AWS";
+"auto (R2), us-east-1 (AWS)" = "auto (R2), us-east-1 (AWS)";
+"Bucket:" = "Бакет:";
+"Prefix:" = "Префікс:";
+"Endpoint:" = "Endpoint:";
+"Region:" = "Регіон:";
+"Access Key ID:" = "Ключ доступу (ID):";
+"Secret Access Key:" = "Секретний ключ:";
+"Server:" = "Сервер:";
+"User:" = "Користувач:";
+"Password:" = "Пароль:";
+"Address:" = "Адреса:";
+"Allow an unencrypted connection (a trusted local network only)" = "Дозволити нешифроване з’єднання (лише в довіреній локальній мережі)";
+"Without a storage, the notes stay on this Mac only." = "Без сховища нотатки лишаються тільки на цьому Mac.";
+"A folder that another service keeps in sync: iCloud Drive, Dropbox, Syncthing. Every device picks the same folder. Everything Beresta puts there is encrypted." = "Тека, яку синхронізує інша служба: iCloud Drive, Dropbox, Syncthing. Кожен пристрій обирає ту саму теку. Усе, що Beresta туди кладе, зашифровано.";
+"Cloudflare R2, Backblaze B2, MinIO or Amazon S3. Leave Endpoint empty for Amazon. The keys stay in this Mac's Keychain; the storage sees only encrypted data." = "Cloudflare R2, Backblaze B2, MinIO чи Amazon S3. Для Amazon залиште Endpoint порожнім. Ключі зберігаються у В’язці ключів цього Mac; сховище бачить лише зашифровані дані.";
+"Nextcloud, Synology, Koofr or another WebDAV server. The password stays in this Mac's Keychain; the server sees only encrypted data." = "Nextcloud, Synology, Koofr чи інший сервер WebDAV. Пароль зберігається у В’язці ключів цього Mac; сервер бачить лише зашифровані дані.";
+"Your own Beresta relay on Cloudflare: changes reach the other devices at once. Its secret comes from the library's key: deploy it with the one `beresta relay-secret` prints." = "Ваш власний relay Beresta на Cloudflare: зміни одразу доходять до інших пристроїв. Його секрет виводиться з ключа бібліотеки: розгорніть relay із секретом, який друкує `beresta relay-secret`.";
+"Choose" = "Вибрати";
+"Choose the folder that your devices share. Beresta keeps its encrypted files in it." = "Оберіть теку, спільну для ваших пристроїв. Beresta зберігатиме в ній свої зашифровані файли.";
+
+/* BRSSyncWindows.m */
+"Sync" = "Синхронізація";
+"Beresta encrypts the notes on this Mac and keeps them in a storage that your devices share. You choose the storage; it never sees what your notes say." = "Beresta шифрує нотатки на цьому Mac і зберігає їх у сховищі, спільному для ваших пристроїв. Сховище обираєте ви, і воно ніколи не бачить, що написано в нотатках.";
+"Turn Off Sync" = "Вимкнути синхронізацію";
+"Check and Save" = "Перевірити й зберегти";
+"Sync is off: the notes are on this Mac only." = "Синхронізацію вимкнено: нотатки є лише на цьому Mac.";
+"Checking %@…" = "Перевірка: %@…";
+"Syncing with %@…" = "Синхронізація: %@…";
+"%@. Synced %@." = "%@. Синхронізовано %@.";
+"Sync failed." = "Синхронізація не вдалася.";
+"Last synced %@." = "Востаннє синхронізовано %@.";
+"Recovery Key" = "Ключ відновлення";
+"With this key your notes open on a new device, or on this Mac again if it is lost or replaced. Beresta has no copy of it and cannot restore it for you." = "З цим ключем ваші нотатки відкриються на новому пристрої або знову на цьому Mac, якщо його загублено чи замінено. У Beresta немає копії ключа, і відновити його вона не зможе.";
+"Keep it safe and private: anyone who has it can read your notes. A password manager, or a printout in a safe place, is a good home for it." = "Зберігайте його надійно й нікому не показуйте: хто має ключ, той може читати ваші нотатки. Найкраще місце для нього — менеджер паролів або роздруківка в надійному місці.";
+"On the new Mac, open Beresta and choose “Join an Existing Library”. Drop a screenshot of this code there, or copy the text below and paste it." = "На новому Mac відкрийте Beresta й оберіть «Приєднатися до наявної бібліотеки». Перетягніть туди знімок екрана з цим кодом або скопіюйте текст нижче й вставте його.";
+"QR code for adding a device" = "QR-код для додавання пристрою";
+"Add Another Device" = "Додати інший пристрій";
+"Sync is off, so the code carries only the key. Set up the same storage on both devices to sync them." = "Синхронізацію вимкнено, тож код містить лише ключ. Щоб пристрої синхронізувалися, налаштуйте на обох те саме сховище.";
+"The new device needs the same folder, kept in sync by iCloud Drive, Dropbox or Syncthing. If its path there differs, choose it when joining." = "Новому пристрою потрібна та сама тека, яку синхронізує iCloud Drive, Dropbox чи Syncthing. Якщо шлях до неї там інший, оберіть її під час приєднання.";
+"The S3 access keys are not in the code: type them on the new device." = "Ключів доступу S3 у коді немає: введіть їх на новому пристрої.";
+"The WebDAV user and password are not in the code: type them on the new device." = "Користувача й пароля WebDAV у коді немає: введіть їх на новому пристрої.";
+"The code holds the key to your notes: show it only to your own devices, and don't send it through apps you don't trust." = "Код містить ключ до ваших нотаток: показуйте його лише своїм пристроям і не пересилайте застосунками, яким не довіряєте.";
+"Done" = "Готово";

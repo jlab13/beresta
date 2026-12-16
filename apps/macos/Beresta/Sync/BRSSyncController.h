@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 
 #import "Core/BRSLibrary.h"
+#import "Sync/BRSSyncSettings.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -24,17 +25,38 @@ typedef NS_ENUM(NSInteger, BRSSyncStatus) {
 extern NSNotificationName const BRSSyncStatusDidChangeNotification;
 
 @interface BRSSyncController : NSObject
+// the standard defaults and the Keychain
 - (instancetype)initWithLibrary:(BRSLibrary *)library;
+// tests: settings from a defaults suite of their own and secrets in memory
+- (instancetype)initWithLibrary:(BRSLibrary *)library defaults:(NSUserDefaults *)defaults secrets:(id<BRSSecretStore>)secrets;
 @property(readonly) BRSSyncStatus status;
+// the error of the last round (domain BRSErrorDomain, code a brs_err_t), with a message for the
+// user; BRS_ERR_NET is retried by itself, BRS_ERR_AUTH and BRS_ERR_CRYPTO wait for the user
 @property(readonly, nullable) NSError *lastError;
 @property(readonly, nullable) NSDate *lastSync;
+// the settings in use (a copy)
+@property(readonly, copy) BRSSyncSettings *settings;
 // reads the settings and starts planning rounds (and the relay listener)
 - (void)start;
 // cancels the round, the timers and the listener (before the library closes)
 - (void)stop;
-// a round now (File > Sync Now)
+// a round now (File > Sync Now); also after an error that waits for the user
 - (void)syncNow;
+// saves new settings and starts over with them: a round at once. NO if they cannot be saved
+// (the Keychain refused) or do not make a storage (BRS_ERR_INVALID)
+- (BOOL)applySettings:(BRSSyncSettings *)settings error:(NSError **)error;
+
+// tests: shorter pauses (2 s after an edit, 45 s while in front, 5 min behind, 5 s first retry)
+@property NSTimeInterval editDelay;
+@property NSTimeInterval activeInterval;
+@property NSTimeInterval backgroundInterval;
+@property NSTimeInterval firstRetryDelay;
+// rounds finished since start (tests wait for them)
+@property(readonly) NSUInteger roundCount;
 @end
+
+// an NSError for the result of a round, with a message about sync for the user
+NSError *BRSSyncErrorMake(int rc);
 
 NS_ASSUME_NONNULL_END
 
