@@ -11,6 +11,8 @@ const char *brs_strerror(int err) {
 		return "ok";
 	case BRS_DONE:
 		return "done";
+	case BRS_WAIT:
+		return "in progress: call again after the next event";
 	case BRS_ERR_NOMEM:
 		return "out of memory";
 	case BRS_ERR_INVALID:
@@ -30,7 +32,7 @@ const char *brs_strerror(int err) {
 	case BRS_ERR_VERSION:
 		return "unsupported format version";
 	case BRS_ERR_BUSY:
-		return "busy";
+		return "in use (the database or the note is busy); try again";
 	case BRS_ERR_RANGE:
 		return "out of range";
 	case BRS_ERR_STATE:
@@ -40,7 +42,7 @@ const char *brs_strerror(int err) {
 	case BRS_ERR_AUTH:
 		return "access denied";
 	case BRS_ERR_CONFLICT:
-		return "precondition failed";
+		return "conflict (it already exists or was changed meanwhile)";
 	default:
 		return err >= 0 ? "ok" : "unknown error";
 	}
