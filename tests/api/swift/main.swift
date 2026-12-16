@@ -217,6 +217,29 @@ var pos = 0
 ok(brs_editor_cursor_pos(ed!, &cur, &pos), "cursor back")
 check(pos == 2, "cursor position")
 
+// Markdown commands: the core makes the edit, the view hears of it as a remote edit
+var caret = view.text.length
+ok(brs_editor_newline(ed!, caret, &caret), "Return")
+check(same(ed!, view) && view.text.hasSuffix("\n- [ ] ") && caret == view.text.length, "Return continues the task list")
+let wave = view.text.range(of: "👋")
+var selStart = wave.location, selEnd = wave.location + wave.length
+ok(brs_editor_format(ed!, selStart, selEnd, .BRS_FORMAT_BOLD, &selStart, &selEnd), "Cmd-B")
+check(same(ed!, view) && view.text.contains("**👋**")
+      && view.text.substring(with: NSRange(location: selStart, length: selEnd - selStart)) == "👋", "bold keeps the emoji selected")
+
+// attachment links as NSRanges, to draw the attachment in place of the text
+let link = "![кіт](blob:00112233445566778899aabbccddeeff)"
+let linkAt = view.text.length
+view.text.append(link)
+ok(brs_editor_replace(ed!, linkAt, 0, link, strlen(link)), "type a link")
+var refs: UnsafePointer<brs_attachment_ref_t>?
+var nRefs = 0
+ok(brs_editor_attachments(ed!, &refs, &nRefs), "attachments")
+let ref = UnsafeBufferPointer(start: refs, count: nRefs).first
+check(ref.map { $0.image && String(cString: $0.id) == "00112233445566778899aabbccddeeff"
+                && view.text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) == link } ?? false,
+      "the attachment link")
+
 // Swift may free the library first: the editor is detached, its close frees it
 brs_lib_close(phone)
 check(brs_err_t(rawValue: brs_editor_text(ed!, &tp, nil)) == .BRS_ERR_STATE, "detached editor")
