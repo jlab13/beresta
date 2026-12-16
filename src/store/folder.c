@@ -73,7 +73,7 @@ int store_note_place(brs_store_t *s, const brs_id_t *note) {
 	store_col_id(st, 4, &view);
 	const uint64_t trashed = store_col_u64(st, 1);
 	const bool purged	   = sqlite3_column_int(st, 2) != 0;
-	const bool was_trash   = sqlite3_column_int(st, 3) != 0;
+	const int was_trash	   = sqlite3_column_int(st, 3); // 2: not placed yet (store_note_ensure)
 	const uint64_t was_ms  = store_col_u64(st, 5);
 	sqlite3_reset(st);
 
@@ -83,7 +83,7 @@ int store_note_place(brs_store_t *s, const brs_id_t *note) {
 	BRS_TRY(store_folder_resolve(s, &folder, &vf, &deleted, &deleted_ms));
 	const bool in_trash		= !purged && (trashed != 0 || deleted);
 	const uint64_t trash_ms = !in_trash ? 0 : trashed ? trashed : deleted_ms;
-	if (in_trash == was_trash && trash_ms == was_ms && brs_id_eq(&vf, &view))
+	if ((int)in_trash == was_trash && trash_ms == was_ms && brs_id_eq(&vf, &view))
 		return BRS_OK;
 
 	BRS_TRY(store_sql(s, "UPDATE notes SET view_folder = ?, in_trash = ?, trash_ms = ? WHERE id = ?", &st));
@@ -93,7 +93,14 @@ int store_note_place(brs_store_t *s, const brs_id_t *note) {
 	store_bind_id(st, 4, note);
 	BRS_TRY(store_exec_step(s, st));
 	BRS_TRY(store_event(s, BRS_OBJ_NOTE, note));
-	if (in_trash != was_trash) {
+	// the note counts of the folders it left and joined (the sidebar shows them)
+	const bool was_counted = !purged && was_trash == 0, counted = !purged && !in_trash;
+	const bool moved = !brs_id_eq(&vf, &view);
+	if (was_counted && (!counted || moved))
+		BRS_TRY(store_event(s, BRS_OBJ_FOLDER, &view));
+	if (counted && (!was_counted || moved))
+		BRS_TRY(store_event(s, BRS_OBJ_FOLDER, &vf));
+	if (in_trash != (was_trash == 1)) {
 		bool tags;
 		BRS_TRY(note_has_tags(s, note, &tags));
 		if (tags)
@@ -103,7 +110,7 @@ int store_note_place(brs_store_t *s, const brs_id_t *note) {
 }
 
 // ids of a query's first column, collected before the rows are changed
-static int collect_ids(brs_store_t *s, sqlite3_stmt *st, brs_id_t **ids, size_t *n) {
+int store_collect_ids(brs_store_t *s, sqlite3_stmt *st, brs_id_t **ids, size_t *n) {
 	size_t cap = 0;
 	int rc;
 	*ids = NULL;
@@ -129,7 +136,7 @@ int store_notes_place_all(brs_store_t *s) {
 	BRS_TRY(store_sql(s, "SELECT id FROM notes WHERE purged = 0", &st));
 	brs_id_t *ids;
 	size_t n;
-	int rc = collect_ids(s, st, &ids, &n);
+	int rc = store_collect_ids(s, st, &ids, &n);
 	for (size_t i = 0; rc >= 0 && i < n; i++)
 		rc = store_note_place(s, &ids[i]);
 	free(ids);
@@ -391,7 +398,7 @@ int brs_store_folder_delete(brs_store_t *s, const brs_id_t *id) {
 		rc = store_sql(s, "SELECT id FROM notes WHERE view_folder = ? AND in_trash = 0 AND purged = 0", &st);
 	if (rc >= 0) {
 		store_bind_id(st, 1, id);
-		rc = collect_ids(s, st, &notes, &n);
+		rc = store_collect_ids(s, st, &notes, &n);
 	}
 	if (rc >= 0) {
 		struct brs_opdata_t op = {.num = 1};

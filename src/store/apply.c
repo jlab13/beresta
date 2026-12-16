@@ -104,21 +104,27 @@ int store_folder_reg(brs_store_t *s, enum brs_folder_field_t field, const brs_id
  * ========================================================= */
 
 // the row of a note; made if missing, so an op that names a note before its create (which
-// causal delivery rules out, but a snapshot may cover the create) still has a place
+// causal delivery rules out, but a snapshot may cover the create) still has a place. A new row
+// shows nowhere (in_trash 2) until store_note_place() puts it in a folder or the trash
 int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *purged) {
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s, "INSERT OR IGNORE INTO notes (id) VALUES (?)", &st));
+	BRS_TRY(store_sql(s, "INSERT OR IGNORE INTO notes (id, in_trash) VALUES (?, 2)", &st));
 	store_bind_id(st, 1, note);
 	BRS_TRY(store_exec_step(s, st));
 	bool exists;
 	return store_note_state(s, note, &exists, purged);
 }
 
-static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc) {
+// changed: any op; updated: the content (create and text) only, so that moving or pinning a
+// note does not bring it to the top of a list sorted by it
+static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content) {
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s, "UPDATE notes SET updated = max(updated, ?) WHERE id = ?", &st));
+	BRS_TRY(store_sql(s,
+			"UPDATE notes SET changed = max(changed, ?1), updated = CASE WHEN ?2 THEN max(updated, ?1) ELSE updated END WHERE id = ?3",
+			&st));
 	store_bind_u64(st, 1, hlc);
-	store_bind_id(st, 2, note);
+	sqlite3_bind_int(st, 2, content);
+	store_bind_id(st, 3, note);
 	BRS_TRY(store_exec_step(s, st));
 	return store_event(s, BRS_OBJ_NOTE, note);
 }
@@ -142,7 +148,7 @@ int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t create
 static int effect_note_set(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
 	bool purged, won;
 	BRS_TRY(store_note_ensure(s, &op->id, &purged));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
+	BRS_TRY(note_touch(s, &op->id, op->hlc, false));
 	if (purged)
 		return BRS_OK; // a tombstone: nothing changes it any more
 	const struct store_value_t v = {.id = op->field == BRS_NOTE_FOLDER ? &op->ref : NULL, .num = (int64_t)op->num};
@@ -207,7 +213,7 @@ static int effect_note_create(brs_store_t *s, uint64_t dev, const struct brs_opd
 	store_bind_u64(st, 1, op->hlc);
 	store_bind_id(st, 2, &op->id);
 	BRS_TRY(store_exec_step(s, st));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
+	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
 	if (purged)
 		return BRS_OK;
 	const struct store_value_t v = {.id = &op->ref};
@@ -218,7 +224,7 @@ static int effect_note_create(brs_store_t *s, uint64_t dev, const struct brs_opd
 static int effect_note_text(brs_store_t *s, int64_t n, const struct brs_opdata_t *op, bool local) {
 	bool purged;
 	BRS_TRY(store_note_ensure(s, &op->id, &purged));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
+	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
 	if (purged)
 		return BRS_OK; // late edits of a purged note are dropped
 	if (local) {
@@ -259,6 +265,18 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 	store_bind_u64(st, 8, hlc);
 	store_bind_u64(st, 9, dev);
 	BRS_TRY(store_exec_step(s, st));
+	if (hlc && sqlite3_changes(s->db) > 0) {
+		// the notes that link it may show it now (brs_note_info_t.first_image)
+		BRS_TRY(store_sql(s, "SELECT note FROM note_blobs WHERE blob = ?", &st));
+		store_bind_id(st, 1, id);
+		brs_id_t *notes = NULL;
+		size_t n		= 0;
+		int rc			= store_collect_ids(s, st, &notes, &n);
+		for (size_t i = 0; rc >= 0 && i < n; i++)
+			rc = store_event(s, BRS_OBJ_NOTE, &notes[i]);
+		free(notes);
+		BRS_TRY(rc);
+	}
 	return store_event(s, BRS_OBJ_BLOB, id);
 }
 

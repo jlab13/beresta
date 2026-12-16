@@ -4,7 +4,8 @@
 #include "store/internal.h"
 #include "util/utf8.h"
 
-#define SNAPSHOT_VERSION 1
+// 2: a note has changed after updated (version 1 is still read: changed = updated)
+#define SNAPSHOT_VERSION 2
 
 
 /* =========================================================
@@ -77,6 +78,7 @@ static int note_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 	BRS_TRY(put_id(out, &id));
 	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 1)));
 	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 2)));
+	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 15)));
 	BRS_TRY(put_col_id(out, st, 3));
 	BRS_TRY(put_stamp(out, st, 4));
 	for (int col = 6; col <= 12; col += 3) {
@@ -121,7 +123,7 @@ int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) 
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM notes",
 				"SELECT id, created, updated, folder, folder_hlc, folder_dev, pinned, pinned_hlc, pinned_dev, trashed, trashed_hlc, "
-				"trashed_dev, purged, purged_hlc, purged_dev FROM notes ORDER BY id",
+				"trashed_dev, purged, purged_hlc, purged_dev, changed FROM notes ORDER BY id",
 				note_row);
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM blobs WHERE hlc != 0",
@@ -146,6 +148,7 @@ struct stamp_t {
 struct import_t {
 	brs_store_t *s;
 	brs_reader_t r;
+	uint8_t version;
 	brs_hlc_t max_hlc; // the clock observes it
 };
 
@@ -213,6 +216,7 @@ static int import_note(struct import_t *im) {
 	get_id(r, &id);
 	const brs_hlc_t created = brs_get_u64le(r);
 	const brs_hlc_t updated = brs_get_u64le(r);
+	const brs_hlc_t changed = im->version >= 2 ? brs_get_u64le(r) : updated;
 	get_id(r, &folder);
 	const struct stamp_t folder_at = get_stamp(im);
 	uint64_t num[3];
@@ -225,6 +229,8 @@ static int import_note(struct import_t *im) {
 	const uint8_t *text = brs_get_bytes(r, &text_len);
 	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || num[2] > 1)
 		return BRS_ERR_CORRUPT;
+	if (changed > im->max_hlc)
+		im->max_hlc = changed;
 	if (updated > im->max_hlc)
 		im->max_hlc = updated;
 
@@ -232,10 +238,13 @@ static int import_note(struct import_t *im) {
 	BRS_TRY(store_note_ensure(s, &id, &purged));
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s,
-			"UPDATE notes SET created = CASE WHEN created = 0 THEN ?1 ELSE created END, updated = max(updated, ?2) WHERE id = ?3", &st));
+			"UPDATE notes SET created = CASE WHEN created = 0 THEN ?1 ELSE created END, updated = max(updated, ?2), "
+			"changed = max(changed, ?4) WHERE id = ?3",
+			&st));
 	store_bind_u64(st, 1, created);
 	store_bind_u64(st, 2, updated);
 	store_bind_id(st, 3, &id);
+	store_bind_u64(st, 4, changed);
 	BRS_TRY(store_exec_step(s, st));
 	if (purged)
 		return BRS_OK;
@@ -295,8 +304,9 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 	const uint8_t version = brs_get_u8(&im->r);
 	if (!brs_reader_ok(&im->r))
 		return BRS_ERR_CORRUPT;
-	if (version != SNAPSHOT_VERSION)
+	if (version < 1 || version > SNAPSHOT_VERSION)
 		return BRS_ERR_VERSION;
+	im->version								= version;
 	int (*const parts[])(struct import_t *) = {import_folder, import_note, import_blob};
 	for (size_t p = 0; p < BRS_ARRAY_SIZE(parts); p++) {
 		const uint64_t n = brs_get_varint(&im->r);

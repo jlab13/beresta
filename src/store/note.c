@@ -165,7 +165,7 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
 		*purged = 0;
 	BRS_TRY(store_doc_flush_all(s));
 	const uint64_t now = store_now_ms(s);
-	if (now < STORE_TRASH_DAYS * STORE_DAY_MS)
+	if (now < BRS_STORE_TRASH_DAYS * STORE_DAY_MS)
 		return BRS_OK;
 	BRS_TRY(store_txn_begin(s));
 	sqlite3_stmt *st;
@@ -173,7 +173,7 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
 	brs_id_t *ids = NULL;
 	size_t n = 0, cap = 0;
 	if (rc >= 0) {
-		store_bind_u64(st, 1, now - STORE_TRASH_DAYS * STORE_DAY_MS);
+		store_bind_u64(st, 1, now - BRS_STORE_TRASH_DAYS * STORE_DAY_MS);
 		while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
 			if (n == cap) {
 				cap			= cap ? cap * 2 : 16;
@@ -204,15 +204,17 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
  * ========================================================= */
 
 #define NOTE_COLS                                                                                                                          \
-	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total"
+	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total, "       \
+	"n.changed"
 
 // tags and blob links of one note into bufs, then the callback
 static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf_t *blobs, brs_store_note_cb cb, void *arg) {
 	struct brs_note_info_t n = {
 			.created	 = store_col_u64(row, 2),
 			.updated	 = store_col_u64(row, 3),
+			.changed	 = store_col_u64(row, 11),
 			.pinned		 = sqlite3_column_int(row, 4) != 0,
-			.trashed	 = sqlite3_column_int(row, 5) != 0,
+			.trashed	 = sqlite3_column_int(row, 5) == 1,
 			.trashed_ms	 = store_col_u64(row, 6),
 			.title		 = (const char *)sqlite3_column_text(row, 7),
 			.snippet	 = (const char *)sqlite3_column_text(row, 8),
@@ -236,13 +238,19 @@ static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf
 	sqlite3_reset(st);
 	if (rc < 0 || rc != SQLITE_DONE)
 		return rc < 0 ? rc : BRS_ERR_DB;
-	BRS_TRY(store_sql(s, "SELECT blob FROM note_blobs WHERE note = ? ORDER BY pos", &st));
+	BRS_TRY(store_sql(s,
+			"SELECT nb.blob, coalesce(b.mime LIKE 'image/%', 0) FROM note_blobs nb LEFT JOIN blobs b ON b.id = nb.blob "
+			"WHERE nb.note = ? ORDER BY nb.pos",
+			&st));
 	store_bind_id(st, 1, &n.id);
+	size_t image = SIZE_MAX;
 	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
 		brs_id_t b;
 		store_col_id(st, 0, &b);
 		if ((rc = brs_buf_append(blobs, &b, sizeof b)) < 0)
 			break;
+		if (image == SIZE_MAX && sqlite3_column_int(st, 1))
+			image = n.n_blobs;
 		n.n_blobs++;
 	}
 	sqlite3_reset(st);
@@ -250,6 +258,8 @@ static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf
 		return rc < 0 ? rc : BRS_ERR_DB;
 	n.tags	= n.n_tags ? (const char *)tags->data : "";
 	n.blobs = n.n_blobs ? (const brs_id_t *)(const void *)blobs->data : NULL;
+	if (image != SIZE_MAX)
+		n.first_image = &n.blobs[image];
 	return cb(arg, &n);
 }
 
@@ -262,14 +272,22 @@ static int filter_tag(const char *tag, brs_buf_t *fold) {
 }
 
 static int notes_query(brs_store_t *s, const struct brs_note_filter_t *f, bool count, sqlite3_stmt **out, brs_buf_t *fold) {
-	static const char *const where = "FROM notes n WHERE n.purged = 0 AND n.in_trash = ?1 AND (?2 IS NULL OR n.view_folder = ?2) "
-									 "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note = n.id AND t.fold = ?3)) ";
-	brs_buf_t sql				   = BRS_BUF_INIT;
-	int rc = count ? brs_buf_printf(&sql, "SELECT count(*) %s", where)
-				   : brs_buf_printf(&sql,
-							 "SELECT " NOTE_COLS " %s ORDER BY CASE WHEN ?4 THEN n.pinned ELSE 0 END DESC, n.updated DESC, n.id "
-							 "LIMIT ?5 OFFSET ?6",
-							 where);
+	static const char *const where	 = "FROM notes n WHERE n.purged = 0 AND n.in_trash = ?1 AND (?2 IS NULL OR n.view_folder = ?2) "
+									   "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note = n.id AND t.fold = ?3)) ";
+	static const char *const order[] = {
+			[BRS_SORT_UPDATED] = "n.updated DESC",
+			[BRS_SORT_CREATED] = "n.created DESC",
+			[BRS_SORT_TITLE]   = "n.title_key",
+	};
+	const unsigned sort = f ? (unsigned)f->sort : BRS_SORT_UPDATED;
+	if (sort >= BRS_ARRAY_SIZE(order))
+		return BRS_ERR_INVALID;
+	brs_buf_t sql = BRS_BUF_INIT;
+	int rc		  = count ? brs_buf_printf(&sql, "SELECT count(*) %s", where)
+						  : brs_buf_printf(&sql,
+									"SELECT " NOTE_COLS " %s ORDER BY CASE WHEN ?4 THEN n.pinned ELSE 0 END DESC, %s, n.id "
+									"LIMIT ?5 OFFSET ?6",
+									where, order[sort]);
 	if (rc >= 0)
 		rc = brs_buf_cstr(&sql);
 	if (rc >= 0 && sqlite3_prepare_v2(s->db, (const char *)sql.data, -1, out, NULL) != SQLITE_OK)

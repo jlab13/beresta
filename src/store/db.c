@@ -4,7 +4,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "search/norm.h"
 #include "store/internal.h"
+#include "util/utf8.h"
 
 
 /* =========================================================
@@ -65,9 +67,76 @@ static const char *const migrations[] = {
 		"  hlc INTEGER NOT NULL, dev INTEGER NOT NULL,"
 		"  local INTEGER NOT NULL DEFAULT 0, uploaded INTEGER NOT NULL DEFAULT 0"
 		") WITHOUT ROWID;",
+		// 1 -> 2: updated counts the text only (moving or pinning a note does not bring it to
+		// the top), changed any op; the title's sort key
+		"ALTER TABLE notes ADD COLUMN changed INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN title_key BLOB NOT NULL DEFAULT x'ff';"
+		"UPDATE notes SET changed = updated, title_key = brs_title_key(title);"
+		"UPDATE notes SET updated = (SELECT max(hlc) FROM ops WHERE obj = notes.id AND kind IN (1, 2)) "
+		"  WHERE EXISTS (SELECT 1 FROM ops WHERE obj = notes.id AND kind IN (1, 2));",
 };
 
 _Static_assert(BRS_ARRAY_SIZE(migrations) == STORE_SCHEMA_VERSION, "a migration per schema version");
+
+
+/* =========================================================
+ * the sort key of a title
+ *
+ * Titles sort by code point after case folding, except that Ukrainian letters outside а..я
+ * take their place in the alphabet (ґ after г, є after е, і and ї after и), apostrophes are
+ * ignored and an empty title goes last. Each code point becomes 3 bytes big-endian of
+ * 4 × cp (+1, +2 for the letters placed after another), so memcmp() of the keys is the order.
+ * ========================================================= */
+
+static uint32_t title_weight(uint32_t cp) {
+	switch (cp) {
+	case 0x491: // ґ
+		return 0x433 * 4 + 1;
+	case 0x454: // є
+		return 0x435 * 4 + 1;
+	case 0x456: // і
+		return 0x438 * 4 + 1;
+	case 0x457: // ї
+		return 0x438 * 4 + 2;
+	default:
+		return cp * 4;
+	}
+}
+
+int store_title_key(const char *title, size_t len, brs_buf_t *out) {
+	brs_buf_t fold = BRS_BUF_INIT;
+	int rc		   = brs_norm_fold(title, len, &fold);
+	for (size_t i = 0; rc >= 0 && i < fold.len;) {
+		uint32_t cp;
+		const size_t n = brs_utf8_decode(fold.data + i, fold.len - i, &cp);
+		if (!n) {
+			rc = BRS_ERR_INVALID;
+			break;
+		}
+		i += n;
+		if (cp == '\'' || cp == 0x2019 || cp == 0x2bc)
+			continue;
+		const uint32_t w   = title_weight(cp);
+		const uint8_t b[3] = {(uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w};
+		rc				   = brs_buf_append(out, b, sizeof b);
+	}
+	brs_buf_free(&fold);
+	if (rc >= 0 && out->len == 0)
+		rc = brs_buf_put_u8(out, 0xff); // above every weight (4 × U+10FFFF < 0x440000)
+	return rc;
+}
+
+// brs_title_key(text): the key as a blob (the migration to version 2 uses it)
+static void sql_title_key(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+	(void)argc;
+	const char *t = (const char *)sqlite3_value_text(argv[0]);
+	brs_buf_t key = BRS_BUF_INIT;
+	if (store_title_key(t ? t : "", t ? (size_t)sqlite3_value_bytes(argv[0]) : 0, &key) < 0)
+		sqlite3_result_error_nomem(ctx);
+	else
+		sqlite3_result_blob(ctx, key.data, (int)key.len, SQLITE_TRANSIENT);
+	brs_buf_free(&key);
+}
 
 
 /* =========================================================
@@ -293,25 +362,48 @@ static int finish(brs_store_t *s) {
 	return save_vv_clock(s);
 }
 
-// after the commit: open documents get the new texts, the listener the events
+// after the commit: open documents get the new texts, the listener the events. Both may call
+// back into the store and write (a transaction of its own, which ends here too), so the arrays
+// of this one are taken out of s first
 static void after_commit(brs_store_t *s) {
-	for (size_t i = 0; i < s->n_texts; i++) {
-		struct store_text_t *x = &s->texts[i];
-		brs_doc_t *d		   = x->changed ? store_doc_find(s, &x->note) : NULL;
+	struct store_text_t *texts		 = s->texts;
+	const size_t n_texts			 = s->n_texts;
+	const size_t cap_texts			 = s->cap_texts;
+	struct brs_store_event_t *events = s->events;
+	const size_t n_events			 = s->n_events;
+	const size_t cap_events			 = s->cap_events;
+	s->texts						 = NULL;
+	s->n_texts = s->cap_texts = 0;
+	s->events				  = NULL;
+	s->n_events = s->cap_events = 0;
+
+	for (size_t i = 0; i < n_texts; i++) {
+		brs_doc_t *d = texts[i].changed ? store_doc_find(s, &texts[i].note) : NULL;
 		if (d)
-			store_doc_sync(d, x->t, x->upto);
+			store_doc_sync(d, texts[i].t, texts[i].upto);
 	}
-	texts_free(s);
-	const size_t n = s->n_events;
-	s->n_events	   = 0;
-	for (size_t i = 0; i < n; i++) {
-		brs_doc_t *d = s->events[i].obj == BRS_OBJ_NOTE_GONE ? store_doc_find(s, &s->events[i].id) : NULL;
+	for (size_t i = 0; i < n_texts; i++)
+		brs_text_free(texts[i].t);
+	for (size_t i = 0; i < n_events; i++) {
+		brs_doc_t *d = events[i].obj == BRS_OBJ_NOTE_GONE ? store_doc_find(s, &events[i].id) : NULL;
 		if (d)
 			store_doc_purged(d);
 	}
-	if (s->listener)
-		for (size_t i = 0; i < n; i++)
-			s->listener(s->listener_arg, &s->events[i]);
+	for (size_t i = 0; i < n_events; i++)
+		if (s->listener) // a callback may set another one, or none
+			s->listener(s->listener_arg, &events[i]);
+
+	// keep the arrays for the next transaction unless a nested one made its own
+	if (!s->texts) {
+		s->texts	 = texts;
+		s->cap_texts = cap_texts;
+	} else
+		free(texts);
+	if (!s->events) {
+		s->events	  = events;
+		s->cap_events = cap_events;
+	} else
+		free(events);
 }
 
 static void rollback(brs_store_t *s) {
@@ -484,6 +576,9 @@ static int open_db(brs_store_t *s, const struct brs_store_cfg_t *cfg) {
 	BRS_TRY(store_exec(s, "PRAGMA journal_mode = WAL"));
 	BRS_TRY(store_exec(s, "PRAGMA synchronous = NORMAL"));
 	BRS_TRY(store_exec(s, "PRAGMA foreign_keys = OFF"));
+	if (sqlite3_create_function_v2(s->db, "brs_title_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_INNOCUOUS, NULL, sql_title_key,
+				NULL, NULL, NULL) != SQLITE_OK)
+		return BRS_ERR_DB;
 	BRS_TRY(migrate(s));
 	BRS_TRY(load_identity(s));
 	const int created = brs_search_init(s->db);

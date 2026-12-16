@@ -335,15 +335,24 @@ static int change_add(brs_doc_t *d, size_t pos, size_t del, const char *ins, siz
 
 // hand the collected changes to the listener (or drop them)
 static void changes_end(brs_doc_t *d, bool deliver) {
-	for (size_t i = 0; i < d->n_changes; i++) {
-		const struct change_t *c = &d->changes[i];
+	// taken out first: the listener may call undo or toggle_task, which collect anew
+	struct change_t *changes = d->changes;
+	const size_t n = d->n_changes, cap = d->cap_changes;
+	d->changes	 = NULL;
+	d->n_changes = d->cap_changes = 0;
+	for (size_t i = 0; i < n; i++) {
+		const struct change_t *c = &changes[i];
 		if (deliver && d->cb) {
 			const struct brs_text_change_t tc = {c->pos, c->del, c->ins ? c->ins : "", c->ins_len};
 			d->cb(d->cb_arg, &tc);
 		}
 		free(c->ins);
 	}
-	d->n_changes = 0;
+	if (!d->changes) {
+		d->changes	   = changes;
+		d->cap_changes = cap;
+	} else
+		free(changes);
 }
 
 // derived data and the CRDT state, in the caller's transaction
@@ -493,7 +502,15 @@ int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
 	d->changes_lost		= false;
 	int rc				= brs_text_merge(d->t, t, collect_change, d);
 	doc_changed(d);
-	if (rc >= 0 && d->changes_lost) {
+	if (upto > d->upto)
+		d->upto = upto;
+	// the transaction wrote the state and the derived data
+	d->unsaved	  = 0;
+	d->derive_due = false;
+	if (rc < 0) {
+		changes_end(d, false);
+		doc_reload(d, brs_text_length(d->t));
+	} else if (d->changes_lost) {
 		// out of memory for the deltas: the whole text is one
 		changes_end(d, false);
 		if (doc_text(d) >= 0 && d->cb) {
@@ -501,14 +518,7 @@ int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
 			d->cb(d->cb_arg, &all);
 		}
 	} else
-		changes_end(d, rc >= 0);
-	if (upto > d->upto)
-		d->upto = upto;
-	// the transaction wrote the state and the derived data
-	d->unsaved	  = 0;
-	d->derive_due = false;
-	if (rc < 0)
-		doc_reload(d, brs_text_length(d->t));
+		changes_end(d, true);
 	return rc;
 }
 
@@ -800,10 +810,10 @@ static int undo_redo(brs_doc_t *d, struct undo_stack_t *from, struct undo_stack_
 		}
 		group_free(&g);
 		const bool changed = d->n_changes > 0;
-		changes_end(d, true);
 		if (inv.n)
 			stack_push(to, &inv); // a failure loses the way back, not text
 		group_free(&inv);
+		changes_end(d, true); // last: the listener may undo again
 		if (changed) {
 			if (cursor)
 				*cursor = where;

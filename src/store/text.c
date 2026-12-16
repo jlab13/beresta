@@ -245,7 +245,9 @@ int store_derive(brs_store_t *s, const brs_id_t *note, const char *text, size_t 
 	snippet_of(&plain, &title, &snip, &snip_len);
 	sqlite3_stmt *st;
 	if (rc >= 0)
-		rc = store_sql(s, "UPDATE notes SET title = ?, snippet = ?, tasks_done = ?, tasks_total = ? WHERE id = ?", &st);
+		rc = store_sql(s,
+				"UPDATE notes SET title = ?1, title_key = brs_title_key(?1), snippet = ?2, tasks_done = ?3, tasks_total = ?4 WHERE id = ?5",
+				&st);
 	if (rc >= 0) {
 		store_bind_text(st, 1, (const char *)title.data, title.len);
 		store_bind_text(st, 2, snip, snip_len);
@@ -311,10 +313,21 @@ int store_erase_note(brs_store_t *s, const brs_id_t *note) {
 	static const char *const sql[] = {
 			"DELETE FROM note_text WHERE note = ?",
 			"DELETE FROM note_blobs WHERE note = ?",
-			"UPDATE notes SET title = '', snippet = '', tasks_done = 0, tasks_total = 0, in_trash = 0, trash_ms = 0 WHERE id = ?",
+			("UPDATE notes SET title = '', title_key = x'ff', snippet = '', tasks_done = 0, tasks_total = 0, in_trash = 0, trash_ms = 0 "
+			 "WHERE id = ?"),
 	};
 	bool tags;
 	sqlite3_stmt *st;
+	// a note that showed in a folder leaves its count
+	BRS_TRY(store_sql(s, "SELECT view_folder FROM notes WHERE id = ? AND in_trash = 0", &st));
+	store_bind_id(st, 1, note);
+	if (sqlite3_step(st) == SQLITE_ROW) {
+		brs_id_t folder;
+		store_col_id(st, 0, &folder);
+		sqlite3_reset(st);
+		BRS_TRY(store_event(s, BRS_OBJ_FOLDER, &folder));
+	} else
+		sqlite3_reset(st);
 	BRS_TRY(store_sql(s, "SELECT 1 FROM note_tags WHERE note = ? LIMIT 1", &st));
 	store_bind_id(st, 1, note);
 	tags = sqlite3_step(st) == SQLITE_ROW;

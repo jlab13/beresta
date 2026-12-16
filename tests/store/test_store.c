@@ -1,4 +1,5 @@
 #include <dirent.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -80,6 +81,7 @@ struct info_t {
 	struct brs_note_info_t n;
 	char title[256], snippet[256], tags[256];
 	brs_id_t blobs[8];
+	brs_id_t image; // first_image, zero if NULL
 };
 
 static int copy_info(void *arg, const struct brs_note_info_t *n) {
@@ -97,6 +99,9 @@ static int copy_info(void *arg, const struct brs_note_info_t *n) {
 	}
 	for (size_t k = 0; k < n->n_blobs && k < 8; k++)
 		i->blobs[k] = n->blobs[k];
+	memset(&i->image, 0, sizeof i->image);
+	if (n->first_image)
+		i->image = *n->first_image;
 	return 0;
 }
 
@@ -1407,7 +1412,7 @@ TEST(purge_after_30_days) {
 	struct info_t i;
 	CHECK_EQ_INT(brs_store_note_get(a.s, &n1, copy_info, &i), BRS_ERR_NOTFOUND);
 	CHECK_OK(brs_store_note_get(a.s, &n2, copy_info, &i));
-	a.now += 10ull * 24 * 3600 * 1000;
+	a.now += (BRS_STORE_TRASH_DAYS - 20) * 24ull * 3600 * 1000;
 	CHECK_OK(brs_store_maintain(a.s, &purged));
 	CHECK_EQ_INT(purged, 1);
 	CHECK_EQ_INT(brs_store_note_get(a.s, &n2, copy_info, &i), BRS_ERR_NOTFOUND);
@@ -1415,6 +1420,356 @@ TEST(purge_after_30_days) {
 	struct hits_t h = {0};
 	CHECK_OK(brs_store_search(a.s, "сміття", strlen("сміття"), 0, true, collect_hit, &h));
 	CHECK_EQ_INT(h.n, 0);
+	peer_close(&a);
+}
+
+
+/* =========================================================
+ * listeners that write, folder counts, list order, images, the cache
+ * ========================================================= */
+
+struct rec_t {
+	brs_store_t *s;
+	brs_id_t del; // the folder to delete from the listener, once
+	bool armed;
+	int rc;
+	struct brs_store_event_t ev[64];
+	size_t n;
+};
+
+static void on_rec(void *arg, const struct brs_store_event_t *ev) {
+	struct rec_t *r = arg;
+	if (r->n < 64)
+		r->ev[r->n++] = *ev;
+	if (r->armed) {
+		r->armed = false;
+		r->rc	 = brs_store_folder_delete(r->s, &r->del);
+	}
+}
+
+static size_t rec_count(const struct rec_t *r, enum brs_store_obj_t obj, const brs_id_t *id) {
+	size_t n = 0;
+	for (size_t i = 0; i < r->n; i++)
+		n += r->ev[i].obj == obj && (!id || brs_id_eq(&r->ev[i].id, id));
+	return n;
+}
+
+TEST(listener_writes) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	brs_id_t fa, fb, na[3], nb[2];
+	CHECK_OK(brs_store_folder_create(a.s, "A", &fa));
+	CHECK_OK(brs_store_folder_create(a.s, "B", &fb));
+	for (int i = 0; i < 3; i++)
+		CHECK_OK(brs_store_note_create(a.s, &fa, "a", 1, &na[i]));
+	CHECK_OK(brs_store_note_create(a.s, &fb, "b1 #x", strlen("b1 #x"), &nb[0]));
+	CHECK_OK(brs_store_note_create(a.s, &fb, "b2 #y", strlen("b2 #y"), &nb[1]));
+	struct rec_t r = {.s = a.s, .del = fb, .armed = true};
+	brs_store_set_listener(a.s, on_rec, &r);
+	// the listener deletes B at the first event of A's deletion: every event comes once
+	CHECK_OK(brs_store_folder_delete(a.s, &fa));
+	CHECK_OK(r.rc);
+	CHECK_EQ_INT(r.n, 8);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &fa), 1);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &fb), 1);
+	for (int i = 0; i < 3; i++)
+		CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE, &na[i]), 1);
+	for (int i = 0; i < 2; i++)
+		CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE, &nb[i]), 1);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_TAGS, NULL), 1);
+	size_t n;
+	CHECK_OK(brs_store_note_count(a.s, &(struct brs_note_filter_t){.trash = true}, &n));
+	CHECK_EQ_INT(n, 5);
+	// and once more, the store still works
+	r.n = 0;
+	CHECK_OK(brs_store_note_restore(a.s, &nb[0]));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE, &nb[0]), 1);
+	peer_close(&a);
+}
+
+TEST(folder_count_events) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	const brs_id_t zero = {0};
+	brs_id_t f, g, n, m;
+	CHECK_OK(brs_store_folder_create(a.s, "Ф", &f));
+	CHECK_OK(brs_store_folder_create(a.s, "Г", &g));
+	struct rec_t r = {0};
+	brs_store_set_listener(a.s, on_rec, &r);
+	CHECK_OK(brs_store_note_create(a.s, &f, "x", 1, &n));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &f), 1);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, NULL), 1); // not the default folder
+	r.n = 0;
+	CHECK_OK(brs_store_note_move(a.s, &n, &g));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &f), 1);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &g), 1);
+	r.n = 0;
+	CHECK_OK(brs_store_note_pin(a.s, &n, true));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, NULL), 0);
+	r.n = 0;
+	CHECK_OK(edit_doc(a.s, &n, 1, 0, "y"));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, NULL), 0);
+	r.n = 0;
+	CHECK_OK(brs_store_note_trash(a.s, &n));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &g), 1);
+	r.n = 0;
+	CHECK_OK(brs_store_note_restore(a.s, &n));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &g), 1);
+	r.n = 0;
+	CHECK_OK(brs_store_note_purge(a.s, &n)); // from a folder, not the trash
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &g), 1);
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE_GONE, &n), 1);
+	r.n = 0;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "z", 1, &m));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, &zero), 1);
+	CHECK_OK(brs_store_note_trash(a.s, &m));
+	r.n = 0;
+	CHECK_OK(brs_store_note_purge(a.s, &m)); // from the trash: no folder count changes
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_FOLDER, NULL), 0);
+	peer_close(&a);
+}
+
+TEST(updated_is_content) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	brs_id_t f, n1, n2;
+	CHECK_OK(brs_store_folder_create(a.s, "Ф", &f));
+	CHECK_OK(brs_store_note_create(a.s, NULL, "перша", strlen("перша"), &n1));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "друга", strlen("друга"), &n2));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	// created by NOTE_CREATE, its text by the NOTE_TEXT after it (the next hlc)
+	const brs_hlc_t updated = i.n.updated;
+	CHECK(brs_hlc_ms(updated) == T0 && updated > i.n.created);
+	CHECK_EQ_U64(i.n.changed, updated);
+	// moving and pinning change the note, not its content: it stays below the second
+	a.now += 60000;
+	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
+	CHECK_OK(brs_store_note_move(a.s, &n1, &f));
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, updated);
+	CHECK(brs_hlc_ms(i.n.changed) == T0 + 120000);
+	struct list_t l;
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n2));
+	// an edit does bring it up
+	a.now += 60000;
+	CHECK_OK(edit_doc(a.s, &n1, 0, 0, "!"));
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK(brs_hlc_ms(i.n.updated) == T0 + 180000);
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n1));
+	// a snapshot carries both
+	struct peer_t b;
+	CHECK_OK(peer_open(&b, NULL));
+	brs_buf_t snap	= BRS_BUF_INIT;
+	brs_vv_t covers = BRS_VV_INIT;
+	CHECK_OK(brs_store_snapshot_export(a.s, &snap, &covers));
+	CHECK_OK(brs_store_snapshot_import(b.s, snap.data, snap.len, &covers));
+	struct info_t j;
+	CHECK_OK(brs_store_note_get(b.s, &n2, copy_info, &j));
+	CHECK_OK(brs_store_note_get(a.s, &n2, copy_info, &i));
+	CHECK_EQ_U64(j.n.updated, i.n.updated);
+	CHECK_EQ_U64(j.n.changed, i.n.changed);
+	brs_buf_free(&snap);
+	brs_vv_free(&covers);
+	peer_close(&b);
+	peer_close(&a);
+}
+
+TEST(snapshot_version_1) {
+	// a snapshot of the first format (no changed): one note in the default folder
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	const brs_id_t id =
+						   {
+								   {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	  },
+				   zero = {0};
+	const brs_hlc_t at	= (T0 - 5000) << 16;
+	brs_buf_t b			= BRS_BUF_INIT;
+	CHECK_OK(brs_buf_put_u8(&b, 1));
+	CHECK_OK(brs_buf_put_varint(&b, 0)); // folders
+	CHECK_OK(brs_buf_put_varint(&b, 1)); // notes
+	CHECK_OK(brs_buf_append(&b, id.b, sizeof id.b));
+	CHECK_OK(brs_buf_put_u64le(&b, at));
+	CHECK_OK(brs_buf_put_u64le(&b, at + 7));
+	CHECK_OK(brs_buf_append(&b, zero.b, sizeof zero.b));
+	for (int k = 0; k < 4; k++) {
+		if (k)
+			CHECK_OK(brs_buf_put_varint(&b, 0));
+		CHECK_OK(brs_buf_put_u64le(&b, at));
+		CHECK_OK(brs_buf_put_u64le(&b, 99));
+	}
+	CHECK_OK(brs_buf_put_varint(&b, 0)); // text
+	CHECK_OK(brs_buf_put_varint(&b, 0)); // blobs
+	CHECK_OK(brs_store_snapshot_import(a.s, b.data, b.len, NULL));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &id, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, at + 7);
+	CHECK_EQ_U64(i.n.changed, at + 7);
+	struct list_t l;
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 1);
+	b.data[0] = 3;
+	CHECK_EQ_INT(brs_store_snapshot_import(a.s, b.data, b.len, NULL), BRS_ERR_VERSION);
+	brs_buf_free(&b);
+	peer_close(&a);
+}
+
+TEST(sort_orders) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	// created in this order; alphabetically: apple, гора, Ґанок, іграшка, їжак, мак, м'ята,
+	// Яблуко, then the untitled one
+	static const char *const texts[] = {"Яблуко", "м'ята", "їжак\nтекст", "", "Ґанок", "apple", "іграшка", "мак", "гора"};
+	static const int alpha[]		 = {5, 8, 4, 6, 2, 7, 1, 0, 3};
+	const size_t n					 = BRS_ARRAY_SIZE(texts);
+	brs_id_t ids[BRS_ARRAY_SIZE(texts)];
+	for (size_t k = 0; k < n; k++) {
+		a.now += 1000;
+		CHECK_OK(brs_store_note_create(a.s, NULL, texts[k], strlen(texts[k]), &ids[k]));
+	}
+	struct list_t l;
+	struct brs_note_filter_t f = {.sort = BRS_SORT_TITLE};
+	CHECK_EQ_INT(list_notes(a.s, &f, &l), n);
+	for (size_t k = 0; k < n; k++)
+		CHECK(brs_id_eq(&l.id[k], &ids[alpha[k]]));
+	// the newest first; pinned ones before the others if asked; paging keeps the order
+	CHECK_OK(edit_doc(a.s, &ids[0], 0, 0, "Червоне ")); // updated, not created
+	CHECK_OK(brs_store_note_pin(a.s, &ids[2], true));
+	f = (struct brs_note_filter_t){.sort = BRS_SORT_CREATED, .pinned_first = true, .limit = 3, .offset = 1};
+	CHECK_EQ_INT(list_notes(a.s, &f, &l), 3);
+	CHECK(brs_id_eq(&l.id[0], &ids[8]));
+	CHECK(brs_id_eq(&l.id[1], &ids[7]));
+	CHECK(brs_id_eq(&l.id[2], &ids[6]));
+	f = (struct brs_note_filter_t){.sort = BRS_SORT_UPDATED};
+	CHECK_EQ_INT(list_notes(a.s, &f, &l), n);
+	CHECK(brs_id_eq(&l.id[0], &ids[0]));
+	f.sort = (enum brs_note_sort_t)7;
+	CHECK_EQ_INT(brs_store_notes(a.s, &f, collect_note, &l), BRS_ERR_INVALID);
+	peer_close(&a);
+}
+
+static int note_text_with(brs_buf_t *b, const char *before, const brs_id_t *blob, const char *after) {
+	char hex[BRS_ID_HEX_LEN + 1];
+	brs_id_hex(blob, hex);
+	return brs_buf_printf(b, "%s(blob:%s)%s", before, hex, after);
+}
+
+TEST(first_image) {
+	struct peer_t peers[2];
+	CHECK_OK(peer_open(&peers[0], NULL));
+	CHECK_OK(peer_open(&peers[1], NULL));
+	brs_store_t *a = peers[0].s, *c = peers[1].s;
+	brs_id_t pdf, png;
+	CHECK_OK(brs_store_blob_add_mem(a, "%PDF-1.4", 8, "application/pdf", "doc.pdf", NULL, 0, 0, &pdf));
+	CHECK_OK(brs_store_blob_add_mem(a, "\x89PNG....", 8, "image/png", "pic.png", NULL, 4, 4, &png));
+	brs_buf_t t = BRS_BUF_INIT;
+	CHECK_OK(note_text_with(&t, "Звіт\n![doc]", &pdf, "\n"));
+	CHECK_OK(note_text_with(&t, "![pic]", &png, ""));
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(a, NULL, (const char *)t.data, t.len, &n));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a, &n, copy_info, &i));
+	CHECK_EQ_INT(i.n.n_blobs, 2);
+	CHECK(brs_id_eq(&i.image, &png));
+	// a note on another device links the image before its description arrives
+	brs_id_t m;
+	CHECK_OK(brs_store_note_create(c, NULL, (const char *)t.data, t.len, &m));
+	CHECK_OK(brs_store_note_get(c, &m, copy_info, &i));
+	CHECK(brs_id_is_zero(&i.image));
+	struct rec_t r = {0};
+	brs_store_set_listener(c, on_rec, &r);
+	struct net_t net = {.peers = peers, .n_peers = 2};
+	CHECK_OK(settle(&net));
+	CHECK_EQ_INT(rec_count(&r, BRS_OBJ_NOTE, &m), 1);
+	CHECK_OK(brs_store_note_get(c, &m, copy_info, &i));
+	CHECK(brs_id_eq(&i.image, &png));
+	net_free(&net);
+	brs_buf_free(&t);
+	peer_close(&peers[0]);
+	peer_close(&peers[1]);
+}
+
+static bool blob_cached(brs_store_t *s, const brs_id_t *id) {
+	struct brs_blob_info_t b = {0};
+	return brs_store_blob_get(s, id, copy_blob, &b) >= 0 && b.cached;
+}
+
+TEST(blob_cache_trim) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	static uint8_t data[3][3000];
+	brs_id_t id[3];
+	for (int k = 0; k < 3; k++) {
+		memset(data[k], 'a' + k, sizeof data[k]);
+		char name[16];
+		snprintf(name, sizeof name, "f%d.txt", k);
+		CHECK_OK(brs_store_blob_add_mem(a.s, data[k], 1000 * (size_t)(k + 1), "text/plain", name, NULL, 0, 0, &id[k]));
+		CHECK(!blob_cached(a.s, &id[k]));
+	}
+	brs_buf_t path = BRS_BUF_INIT;
+	for (int k = 0; k < 3; k++) {
+		a.now += 1000;
+		brs_buf_reset(&path);
+		CHECK_OK(brs_store_blob_open(a.s, &id[k], &path));
+		CHECK(blob_cached(a.s, &id[k]));
+	}
+	a.now += 1000;
+	brs_buf_reset(&path);
+	CHECK_OK(brs_store_blob_open(a.s, &id[0], &path)); // the first is the most recent now
+	// 6000 bytes; at most 5000: the least recently opened (the second, 2000) goes
+	CHECK_OK(brs_store_blob_cache_trim(a.s, 5000));
+	CHECK(blob_cached(a.s, &id[0]));
+	CHECK(!blob_cached(a.s, &id[1]));
+	CHECK(blob_cached(a.s, &id[2]));
+	CHECK_OK(brs_store_blob_cache_trim(a.s, 4000)); // fits already
+	CHECK(blob_cached(a.s, &id[2]));
+	brs_buf_reset(&path);
+	CHECK_OK(brs_store_blob_open(a.s, &id[1], &path)); // decrypted again
+	brs_buf_t back = BRS_BUF_INIT;
+	CHECK_OK(read_file((const char *)path.data, &back));
+	CHECK(back.len == 2000 && memcmp(back.data, data[1], 2000) == 0);
+	CHECK_OK(brs_store_blob_cache_clear(a.s));
+	for (int k = 0; k < 3; k++)
+		CHECK(!blob_cached(a.s, &id[k]));
+	brs_buf_free(&back);
+	brs_buf_free(&path);
+	peer_close(&a);
+}
+
+TEST(migrate_from_1) {
+	// a database of schema 1: updated counted every op, no changed, no title key
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, "lib.db"));
+	brs_id_t n1, n2;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "Бета", strlen("Бета"), &n1));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "Альфа", strlen("Альфа"), &n2));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
+	CHECK_EQ_INT(sqlite3_exec(brs_store_db(a.s),
+						 "UPDATE notes SET updated = changed; ALTER TABLE notes DROP COLUMN changed; "
+						 "ALTER TABLE notes DROP COLUMN title_key; PRAGMA user_version = 1",
+						 NULL, NULL, NULL),
+			SQLITE_OK);
+	char path[300];
+	snprintf(path, sizeof path, "%s/lib.db", a.dir);
+	char blobs[300];
+	snprintf(blobs, sizeof blobs, "%s/blobs", a.dir);
+	brs_store_close(a.s);
+	const struct brs_store_cfg_t cfg = {.path = path, .master_key = KEY, .blob_dir = blobs, .wall_ms = peer_clock, .clock_arg = &a};
+	CHECK_OK(brs_store_open(&cfg, &a.s));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK(brs_hlc_ms(i.n.updated) == T0);
+	CHECK(brs_hlc_ms(i.n.changed) == T0 + 120000);
+	struct list_t l;
+	CHECK_EQ_INT(list_notes(a.s, &(struct brs_note_filter_t){.sort = BRS_SORT_TITLE}, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n2));
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n2));
 	peer_close(&a);
 }
 
@@ -1435,5 +1790,13 @@ int main(void) {
 	RUN(snapshot_merge);
 	RUN(blobs);
 	RUN(purge_after_30_days);
+	RUN(listener_writes);
+	RUN(folder_count_events);
+	RUN(updated_is_content);
+	RUN(snapshot_version_1);
+	RUN(sort_orders);
+	RUN(first_image);
+	RUN(blob_cache_trim);
+	RUN(migrate_from_1);
 	return test_summary();
 }

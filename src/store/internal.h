@@ -11,9 +11,7 @@
  * what the files of src/store share (not for other modules)
  * ========================================================= */
 
-#define STORE_SCHEMA_VERSION 1
-// after this long in the trash a note is purged
-#define STORE_TRASH_DAYS 30
+#define STORE_SCHEMA_VERSION 2
 #define STORE_DAY_MS (24ull * 3600 * 1000)
 // a pause between edits that ends an undo group
 #define STORE_UNDO_PAUSE_MS 1000
@@ -148,6 +146,9 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 		const brs_id_t *thumb, uint32_t width, uint32_t height, brs_hlc_t hlc, uint64_t dev);
 
 
+// the sort key of a title (db.c); appended to out
+int store_title_key(const char *title, size_t len, brs_buf_t *out);
+
 /* ==== text.c: note texts and derived data ==== */
 
 // the CRDT of a note: its stored state and the text ops after it
@@ -169,6 +170,8 @@ int store_erase_note(brs_store_t *s, const brs_id_t *note);
 int store_note_state(brs_store_t *s, const brs_id_t *note, bool *exists, bool *purged);
 // recompute where a note shows (its folder after merges, the trash) from its fields
 int store_note_place(brs_store_t *s, const brs_id_t *note);
+// ids of a query's first column (*ids freed by the caller); the statement is reset
+int store_collect_ids(brs_store_t *s, sqlite3_stmt *st, brs_id_t **ids, size_t *n);
 // the same for every note (after folder deletions or merges)
 int store_notes_place_all(brs_store_t *s);
 // the folder a note in folder shows in: merges followed, zero if unknown; *deleted if it is
