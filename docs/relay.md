@@ -132,6 +132,12 @@ design.md §8):
 
 - URI `relays://<host>[:<port>]` → `https://<host>`, `relay://` → `http://` (лише для локальних
   тестів); секрет — зі змінної `BERESTA_RELAY_SECRET`.
+- Секрет іде в кожному запиті, тож відкритим `http://` клієнт ходить лише на loopback
+  (`localhost`, `127.0.0.0/8`, `[::1]`); інший хост через `relay://` — `BRS_ERR_INVALID`, хіба що
+  URI явно каже `?insecure=1` (довірена локальна мережа). Те саме для `webdav://`.
+- Відповідь не довірена: тіло `GET` понад `max_len` запиту, `LIST` понад 100000 записів, 1000
+  сторінок, 8 МіБ на сторінку чи `max_len` на всі сторінки — `BRS_ERR_RANGE`; запит, що триває
+  довше 10 хв (плюс секунда на кожні 64 КіБ тіла) чи стоїть 30 с без жодного байта, — `BRS_ERR_NET`.
 - `BRS_REQ_GET` → `GET /v1/o/<path>` з `If-None-Match`, якщо рушій дав ETag; `BRS_REQ_PUT` →
   `PUT` з `Content-Length` і `If-None-Match: *` для `create_only`; `BRS_REQ_DELETE` → `DELETE`;
   `BRS_REQ_LIST` → `GET /v1/l/<dir>` сторінка за сторінкою, поки є `Relay-Cursor`;
