@@ -293,7 +293,10 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, con
 // otherwise). BRS_ERR_STATE if one is running
 int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags);
 // the next request to perform: BRS_OK; BRS_ERR_BUSY while the engine waits for responses;
-// BRS_DONE when the round is over; a negative error ends the round
+// BRS_DONE when the round is over; a negative error ends the round. What *req points to stays
+// valid until the request is completed, also after its round ended (cancel, an error): a late
+// completion is taken and dropped. brs_lib_close() frees requests still out: complete or
+// abandon them before
 int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req);
 // the response to request id; resp and what it points to only need to live during the call
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp);
