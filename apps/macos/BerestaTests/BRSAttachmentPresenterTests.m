@@ -39,6 +39,14 @@ static void remote_edit(void *arg, size_t pos, size_t del, const char *ins, size
 }
 
 
+@interface BRSAttachmentPresenter (Testing)
+- (BOOL)insertFiles:(NSArray<NSURL *> *)urls
+		 generation:(NSUInteger)generation
+			 cursor:(const brs_cursor_t *)cursor
+		   position:(NSUInteger)position;
+@end
+
+
 @interface BRSAttachmentPresenterTests : XCTestCase
 @end
 
@@ -438,6 +446,73 @@ static void remote_edit(void *arg, size_t pos, size_t del, const char *ins, size
 						userInfo:@{BRSChangedAttachmentsKey : [NSSet setWithObjects:refs[0][@"id"], @"nope", nil]}];
 	[_lm ensureLayoutForTextContainer:_tc];
 	XCTAssertTrue(NSEqualRects([_presenter frameOfAttachmentAtIndex:[refs[0][@"range"] rangeValue].location], box));
+}
+
+- (NSUInteger)generation {
+	return [[_presenter valueForKey:@"_generation"] unsignedIntegerValue];
+}
+
+- (void)testFilesChosenForAnotherNoteAreDropped {
+	NSURL *txt = [NSURL fileURLWithPath:[self writeTextNamed:@"a.txt"]];
+	// the panel was open while the note was closed and another one got the same editor pointer
+	NSUInteger chosen = self.generation;
+	_presenter.editor = NULL;
+	_presenter.editor = _ed;
+	XCTAssertNotEqual(self.generation, chosen);
+	XCTAssertFalse([_presenter insertFiles:@[ txt ] generation:chosen cursor:NULL position:6]);
+	XCTAssertFalse(_presenter.isInserting);
+	XCTAssertEqualObjects(_storage.string, @"Hello\n");
+
+	// the same note, read-only (in the trash): nothing either
+	_tv.editable = NO;
+	XCTAssertFalse([_presenter insertFiles:@[ txt ] generation:self.generation cursor:NULL position:6]);
+	XCTAssertFalse([_presenter canInsertFromPasteboard:[self pasteboardWithFiles:@[ txt.path ]]]);
+	_tv.editable = YES;
+
+	XCTAssertTrue([_presenter insertFiles:@[ txt ] generation:self.generation cursor:NULL position:6]);
+	[self waitForInserting];
+	XCTAssertEqual([self refresh].count, 1u);
+}
+
+- (void)testQueueStopsWhenTheNoteGoesReadOnly {
+	NSString *a = [self writeTextNamed:@"a.txt"], *b = [self writeTextNamed:@"b.txt"];
+	NSPasteboard *pb = [self pasteboardWithFiles:@[ a, b ]];
+	XCTAssertTrue([_presenter insertFromPasteboard:pb atPosition:6]);
+	_tv.editable = NO; // trashed before the first turn
+	[self waitForInserting];
+	XCTAssertEqualObjects(_storage.string, @"Hello\n");
+	XCTAssertEqual(_changes, 0u);
+}
+
+- (void)testQueueWaitsForComposition {
+	[_tv setSelectedRange:NSMakeRange(5, 0)];
+	[_tv setMarkedText:@"ka" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+	XCTAssertTrue(_tv.hasMarkedText);
+	NSString *before = _storage.string;
+	NSString *txt	 = [self writeTextNamed:@"a.txt"];
+	XCTAssertTrue([_presenter insertFromPasteboard:[self pasteboardWithFiles:@[ txt ]] atPosition:0]);
+	[NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+	XCTAssertTrue(_presenter.isInserting);
+	XCTAssertEqualObjects(_storage.string, before); // nothing came in the middle of the composition
+
+	[_tv unmarkText];
+	[NSNotificationCenter.defaultCenter postNotificationName:BRSLibraryCompositionDidEndNotification object:_lib];
+	[self waitForInserting];
+	XCTAssertEqual([self refresh].count, 1u);
+	XCTAssertTrue([_storage.string hasPrefix:@"[a.txt](blob:"]);
+	XCTAssertEqualObjects(_storage.string, [self coreText]);
+}
+
+- (void)testRemoveTemporaryCopies {
+	NSString *dir = [[NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Open"] stringByAppendingPathComponent:@"x"];
+	XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL]);
+	XCTAssertTrue([@"secret" writeToFile:[dir stringByAppendingPathComponent:@"a.txt"]
+							  atomically:YES
+								encoding:NSUTF8StringEncoding
+								   error:NULL]);
+	[BRSAttachmentPresenter removeTemporaryCopies];
+	XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:dir.stringByDeletingLastPathComponent]);
+	XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:BRSPastedFilesDirectory()]);
 }
 
 - (void)testContainerWidthChanges {

@@ -44,6 +44,10 @@ NS_ASSUME_NONNULL_BEGIN
 // where the attachment at this character index is shown, in the text view; NSZeroRect if it is
 // not (no attachment there, or not laid out yet)
 - (NSRect)frameOfAttachmentAtIndex:(NSUInteger)index;
+
+// removes the decrypted copies made for other apps (Open, Copy) and leftover pasted images: at
+// launch and at quit (the app delegate calls it); a running app drops copies a day old itself
++ (void)removeTemporaryCopies;
 @end
 
 NS_ASSUME_NONNULL_END
