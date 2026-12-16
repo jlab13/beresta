@@ -335,9 +335,10 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULL
  *
  * The sync engine reads and writes encrypted objects on a storage (docs/design.md §8, §10). It
  * does no I/O itself: brs_lib_sync_next() hands out requests (include/beresta/sync.h) and the
- * platform performs them, with URLSession on Apple or with a brs_storage_t (libcurl) on the
- * desktop, then hands back the responses with brs_lib_sync_complete(), in any order. The
- * requests can run on other threads; the brs_lib_sync_* calls stay on the library's thread.
+ * platform performs them with URLSession on Apple, then hands back the responses with
+ * brs_lib_sync_complete(), in any order. The requests can run on other threads; the
+ * brs_lib_sync_* calls stay on the library's thread. The desktop has a brs_storage_t (libcurl)
+ * for each kind of storage and lets a worker thread perform the requests (brs_lib_sync_start).
  *
  * Schedule rounds at start-up, ~2 s after edits, every 30–60 s while the app is in front, and
  * when the relay pokes (a poke from the device's own tag can be ignored).
@@ -357,6 +358,7 @@ int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *
 // the outcome of the last round: BRS_OK, or its error (BRS_ERR_CRYPTO: the storage belongs to
 // another key; BRS_ERR_AUTH: the storage refused the credentials; BRS_ERR_NET)
 int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *BRS_NULLABLE stats);
+// cancel the running round (of either kind); what was applied stays
 void brs_lib_sync_cancel(brs_lib_t *lib);
 // this device's tag: the "from" of its own relay pokes
 void brs_lib_sync_tag(brs_lib_t *lib, char tag[BRS_NONNULL BRS_SYNC_TAG_LEN + 1]);
@@ -384,6 +386,19 @@ int brs_storage_exec(brs_storage_t *st, const struct brs_req_t *req, struct brs_
 // poll instead. on_poke runs on the listener's thread, not the library's
 int brs_storage_listen(brs_storage_t *st, int (*on_poke)(void *BRS_NULLABLE arg, const char *BRS_NULLABLE from), void *BRS_NULLABLE arg,
 		volatile int *stop);
+
+// a round whose requests a worker thread performs with st (GTK and the other desktops): the
+// library stays on its own thread and is not blocked. The worker calls wake(arg) from its thread
+// whenever responses are ready (e.g. wake does g_idle_add(): wake must be thread-safe); then
+// call brs_lib_sync_pump() on the library's thread. st belongs to the worker until the round is
+// over: use it for nothing else meanwhile, free it afterwards (or keep it for the next round).
+// Returns what brs_lib_sync_pump() returns; BRS_ERR_STATE if a round is running
+int brs_lib_sync_start(brs_lib_t *lib, brs_storage_t *st, unsigned flags, void (*wake)(void *BRS_NULLABLE arg), void *BRS_NULLABLE arg);
+// complete the responses that are ready (changes reach open editors from here) and hand out the
+// next requests: BRS_WAIT while the round runs (call again after the next wake), BRS_DONE when it
+// is over (then brs_lib_sync_result) or when no round of brs_lib_sync_start() runs.
+// brs_lib_sync_cancel() and brs_lib_close() stop the worker: they wait for the request in flight
+int brs_lib_sync_pump(brs_lib_t *lib);
 
 // one whole round on the calling thread against a URI (the CLI, scripts, tests): blocks for the
 // network

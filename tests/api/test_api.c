@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -857,6 +858,137 @@ TEST(attach) {
 
 
 /* =========================================================
+ * sync
+ * ========================================================= */
+
+// the UI's main loop as far as the worker sees it: wake() is all it may call there
+struct loop_t {
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	int wakes;
+};
+
+static void wake(void *arg) {
+	struct loop_t *l = arg;
+	pthread_mutex_lock(&l->mu);
+	l->wakes++;
+	pthread_cond_signal(&l->cv);
+	pthread_mutex_unlock(&l->mu);
+}
+
+// a round of the worker driven as a GTK main loop would: pump after each wake
+static int worker_round(brs_lib_t *lib, brs_storage_t *st, unsigned flags, int *pumps) {
+	struct loop_t l = {.wakes = 0};
+	pthread_mutex_init(&l.mu, NULL);
+	pthread_cond_init(&l.cv, NULL);
+	int rc = brs_lib_sync_start(lib, st, flags, wake, &l), seen = 0;
+	while (rc == BRS_WAIT) {
+		// next requests cannot be taken meanwhile: they are the worker's
+		struct brs_req_t req;
+		if (brs_lib_sync_next(lib, &req) != BRS_ERR_STATE) {
+			brs_lib_sync_cancel(lib);
+			rc = BRS_ERR_INVALID;
+			break;
+		}
+		pthread_mutex_lock(&l.mu);
+		while (l.wakes == seen)
+			pthread_cond_wait(&l.cv, &l.mu);
+		seen = l.wakes;
+		pthread_mutex_unlock(&l.mu);
+		rc = brs_lib_sync_pump(lib);
+		(*pumps)++;
+	}
+	pthread_cond_destroy(&l.cv);
+	pthread_mutex_destroy(&l.mu);
+	return rc;
+}
+
+TEST(sync_worker) {
+	brs_lib_t *a = open_lib("worker-a"), *b = open_lib("worker-b");
+	CHECK(a && b);
+	char uri[600];
+	snprintf(uri, sizeof uri, "dir:%s/worker-storage", tmp_dir);
+	brs_storage_t *sa, *sb;
+	CHECK_OK(brs_storage_open(uri, NULL, &sa));
+	CHECK_OK(brs_storage_open(uri, NULL, &sb));
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(a, NULL, "з робочого потоку", note));
+
+	int pumps		 = 0;
+	const unsigned f = BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS;
+	CHECK_EQ_INT(worker_round(a, sa, f, &pumps), BRS_DONE);
+	struct brs_sync_stats_t stats;
+	CHECK_OK(brs_lib_sync_result(a, &stats));
+	CHECK(stats.ops_sent > 0);
+	CHECK(pumps > 0);
+	CHECK_EQ_INT(worker_round(b, sb, f, &pumps), BRS_DONE);
+	CHECK_OK(brs_lib_sync_result(b, &stats));
+	struct brs_note_t n = {0};
+	CHECK_OK(brs_note_get(b, note, copy_note, &n));
+	CHECK_EQ_STR(n.title, "з робочого потоку");
+
+	// an editor open on b hears a's next edit from brs_lib_sync_pump()
+	brs_editor_t *eb, *ea;
+	CHECK_OK(brs_editor_open(b, note, BRS_UNIT_UTF16, &eb));
+	struct view_t v = {0};
+	view_set(&v, BRS_UNIT_UTF16, "з робочого потоку");
+	brs_editor_on_remote_edit(eb, on_view, &v);
+	CHECK_OK(brs_editor_open(a, note, BRS_UNIT_CODEPOINT, &ea));
+	CHECK_OK(brs_editor_replace(ea, 0, 0, "Текст ", strlen("Текст ")));
+	brs_editor_close(ea);
+	CHECK_EQ_INT(worker_round(a, sa, f, &pumps), BRS_DONE);
+	CHECK_EQ_INT(worker_round(b, sb, f, &pumps), BRS_DONE);
+	CHECK_EQ_INT(v.calls, 1);
+	CHECK(view_same(eb, &v));
+	brs_editor_close(eb);
+	free(v.u);
+
+	// one round at a time, of either kind
+	struct loop_t l = {.wakes = 0};
+	pthread_mutex_init(&l.mu, NULL);
+	pthread_cond_init(&l.cv, NULL);
+	int rc = brs_lib_sync_start(b, sb, f, wake, &l);
+	CHECK(rc == BRS_WAIT);
+	CHECK_EQ_INT(brs_lib_sync_begin(b, f), BRS_ERR_STATE);
+	CHECK_EQ_INT(brs_lib_sync_start(b, sb, f, wake, &l), BRS_ERR_STATE);
+	CHECK_EQ_INT(brs_lib_sync(b, uri, f, NULL), BRS_ERR_STATE);
+	// cancel waits for the worker; the next pump finds nothing running
+	brs_lib_sync_cancel(b);
+	CHECK_EQ_INT(brs_lib_sync_pump(b), BRS_DONE);
+	// and the library can close in the middle of a round
+	CHECK_EQ_INT(brs_lib_sync_start(b, sb, f, wake, &l), BRS_WAIT);
+	brs_lib_close(b);
+	pthread_cond_destroy(&l.cv);
+	pthread_mutex_destroy(&l.mu);
+
+	// Apple's loop: next says BRS_WAIT (a positive status) while a response is due
+	CHECK_OK(brs_lib_sync_begin(a, f));
+	struct brs_req_t req;
+	CHECK_OK(brs_lib_sync_next(a, &req));
+	struct brs_req_t again;
+	CHECK_EQ_INT(brs_lib_sync_next(a, &again), BRS_WAIT);
+	struct brs_resp_t resp;
+	CHECK_OK(brs_storage_exec(sa, &req, &resp));
+	CHECK_OK(brs_lib_sync_complete(a, req.id, &resp));
+	for (;;) {
+		rc = brs_lib_sync_next(a, &req);
+		if (rc != BRS_OK)
+			break;
+		CHECK_OK(brs_storage_exec(sa, &req, &resp));
+		CHECK(brs_lib_sync_complete(a, req.id, &resp) >= 0);
+	}
+	CHECK_EQ_INT(rc, BRS_DONE);
+	CHECK_OK(brs_lib_sync_result(a, NULL));
+
+	free((char *)n.title);
+	free((char *)n.snippet);
+	brs_storage_free(sa);
+	brs_storage_free(sb);
+	brs_lib_close(a);
+}
+
+
+/* =========================================================
  * main
  * ========================================================= */
 
@@ -879,6 +1011,7 @@ int main(void) {
 	RUN(editor_shared);
 	RUN(editor_undo_range);
 	RUN(attach);
+	RUN(sync_worker);
 	char cmd[512];
 	snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmp_dir);
 	if (system(cmd) != 0)
