@@ -87,7 +87,9 @@ static void lib_event(void *arg, const struct brs_store_event_t *ev) {
 		change = BRS_CHANGE_FOLDER;
 		break;
 	case BRS_OBJ_TAGS:
+		lib->delivering++;
 		lib->cb(lib->cb_arg, BRS_CHANGE_TAGS, NULL);
+		lib->delivering--;
 		return;
 	case BRS_OBJ_BLOB:
 		change = BRS_CHANGE_ATTACHMENT;
@@ -97,7 +99,11 @@ static void lib_event(void *arg, const struct brs_store_event_t *ev) {
 	}
 	char id[BRS_ID_LEN + 1];
 	api_id_out(&ev->id, id);
+	// an edit of an open note from here would reach its other editors before the edit that
+	// made this event (a brs_editor_replace() under way)
+	lib->delivering++;
 	lib->cb(lib->cb_arg, change, id);
+	lib->delivering--;
 }
 
 int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t **out) {
@@ -223,11 +229,22 @@ struct note_ctx {
 	const char *snippet; // replaces the note's own (search hits)
 };
 
+_Static_assert(BRS_TRASH_DAYS == BRS_STORE_TRASH_DAYS, "the trash days of the API and the store");
+
 static int note_thunk(void *arg, const struct brs_note_info_t *n) {
 	const struct note_ctx *c = arg;
-	char id[BRS_ID_LEN + 1], folder[BRS_ID_LEN + 1];
+	char id[BRS_ID_LEN + 1], folder[BRS_ID_LEN + 1], image[BRS_ID_LEN + 1];
 	api_id_out(&n->id, id);
 	api_id_out(&n->folder, folder);
+	if (n->first_image)
+		api_id_out(n->first_image, image);
+	// the store gives the tags one after another, each with its NUL
+	const char *few[16], **tags = few;
+	if (n->n_tags > sizeof few / sizeof *few && !(tags = malloc(n->n_tags * sizeof *tags)))
+		return BRS_ERR_NOMEM;
+	const char *t = n->tags;
+	for (size_t i = 0; i < n->n_tags; i++, t += strlen(t) + 1)
+		tags[i] = t;
 	const struct brs_note_t pub = {
 			.id			 = id,
 			.folder		 = folder,
@@ -235,31 +252,66 @@ static int note_thunk(void *arg, const struct brs_note_info_t *n) {
 			.snippet	 = c->snippet ? c->snippet : n->snippet,
 			.created	 = (int64_t)brs_hlc_ms(n->created),
 			.updated	 = (int64_t)brs_hlc_ms(n->updated),
+			.changed	 = (int64_t)brs_hlc_ms(n->changed),
 			.pinned		 = n->pinned,
 			.trashed	 = n->trashed,
 			.trashed_at	 = (int64_t)n->trashed_ms,
 			.tasks_total = n->tasks_total,
 			.tasks_done	 = n->tasks_done,
 			.attachments = (uint32_t)n->n_blobs,
+			.tags		 = n->n_tags ? tags : NULL,
+			.n_tags		 = (uint32_t)n->n_tags,
+			.first_image = n->first_image ? image : NULL,
 	};
-	return c->cb(c->arg, &pub);
+	const int rc = c->cb(c->arg, &pub);
+	if (tags != few)
+		free(tags);
+	return rc;
+}
+
+static int filter_in(const struct brs_note_query_t *query, struct brs_note_filter_t *f) {
+	*f = (struct brs_note_filter_t){.pinned_first = true};
+	if (!query)
+		return BRS_OK;
+	if (query->folder) {
+		f->by_folder = true;
+		BRS_TRY(api_id_in(query->folder, &f->folder));
+	}
+	f->tag	  = query->tag;
+	f->trash  = query->trash;
+	f->limit  = query->limit;
+	f->offset = query->offset;
+	// the trash is one list by the time things went there
+	f->pinned_first = !query->trash;
+	switch (query->order) {
+	case BRS_ORDER_UPDATED:
+		f->sort = BRS_SORT_UPDATED;
+		return BRS_OK;
+	case BRS_ORDER_CREATED:
+		f->sort = BRS_SORT_CREATED;
+		return BRS_OK;
+	case BRS_ORDER_TITLE:
+		f->sort = BRS_SORT_TITLE;
+		return BRS_OK;
+	}
+	return BRS_ERR_INVALID;
 }
 
 int brs_notes(brs_lib_t *lib, const struct brs_note_query_t *query, brs_note_cb cb, void *arg) {
-	struct brs_note_filter_t f = {.pinned_first = true};
-	if (query) {
-		if (query->folder) {
-			f.by_folder = true;
-			BRS_TRY(api_id_in(query->folder, &f.folder));
-		}
-		f.tag	= query->tag;
-		f.trash = query->trash;
-		f.limit = query->limit;
-		// the trash is one list by the time things went there
-		f.pinned_first = !query->trash;
-	}
+	struct brs_note_filter_t f;
+	BRS_TRY(filter_in(query, &f));
 	struct note_ctx c = {cb, arg, NULL};
 	return brs_store_notes(lib->store, &f, note_thunk, &c);
+}
+
+int brs_note_count(brs_lib_t *lib, const struct brs_note_query_t *query, uint32_t *count) {
+	struct brs_note_filter_t f;
+	BRS_TRY(filter_in(query, &f));
+	f.limit = f.offset = 0;
+	size_t n;
+	BRS_TRY(brs_store_note_count(lib->store, &f, &n));
+	*count = n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+	return BRS_OK;
 }
 
 int brs_note_get(brs_lib_t *lib, const char *id, brs_note_cb cb, void *arg) {
@@ -384,9 +436,10 @@ static int blob_thunk(void *arg, const struct brs_blob_info_t *b) {
 	char id[BRS_ID_LEN + 1];
 	api_id_out(&b->id, id);
 	brs_buf_t path = BRS_BUF_INIT, thumb = BRS_BUF_INIT;
-	// not downloaded yet (BRS_ERR_MISSING) is a NULL path; other errors too, the UI shows a
-	// placeholder either way
-	const bool have = brs_store_blob_open(c->lib->store, &b->id, &path) >= 0 && brs_buf_cstr(&path) >= 0;
+	// the file only if it is decrypted already (then this returns at once); the thumbnail is
+	// small. Not downloaded yet (BRS_ERR_MISSING) is a NULL path; other errors too, the UI
+	// shows a placeholder either way
+	const bool have = b->cached && brs_store_blob_open(c->lib->store, &b->id, &path) >= 0 && brs_buf_cstr(&path) >= 0;
 	const bool have_thumb =
 			!brs_id_is_zero(&b->thumb) && brs_store_blob_open(c->lib->store, &b->thumb, &thumb) >= 0 && brs_buf_cstr(&thumb) >= 0;
 	const struct brs_attachment_t pub = {
@@ -398,6 +451,8 @@ static int blob_thunk(void *arg, const struct brs_blob_info_t *b) {
 			.height = b->height,
 			.thumb	= have_thumb ? (const char *)thumb.data : NULL,
 			.path	= have ? (const char *)path.data : NULL,
+			.local	= b->local,
+			.cached = have,
 	};
 	c->cb(c->arg, &pub);
 	brs_buf_free(&path);
@@ -411,3 +466,19 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, con
 	struct blob_ctx c = {lib, cb, arg};
 	return brs_store_blob_get(lib->store, &bid, blob_thunk, &c);
 }
+
+static int known(void *arg, const struct brs_blob_info_t *b) { return 0; }
+
+int brs_attachment_open(brs_lib_t *lib, const char *id, void (*cb)(void *arg, const char *path), void *arg) {
+	brs_id_t bid;
+	BRS_TRY(api_note_id_in(id, &bid));
+	BRS_TRY(brs_store_blob_get(lib->store, &bid, known, NULL));
+	brs_buf_t path = BRS_BUF_INIT;
+	const int rc   = brs_store_blob_open(lib->store, &bid, &path);
+	if (rc >= 0)
+		cb(arg, (const char *)path.data);
+	brs_buf_free(&path);
+	return rc < 0 ? rc : BRS_OK;
+}
+
+int brs_lib_cache_trim(brs_lib_t *lib, uint64_t max_bytes) { return brs_store_blob_cache_trim(lib->store, max_bytes); }
