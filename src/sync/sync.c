@@ -36,6 +36,8 @@
 #define MAX_CONFLICTS 4
 // own object numbers in a listing beyond the next own number by this much were not written here
 #define NUM_WINDOW ((uint64_t)1 << 24)
+// requests in one round: far more than any real round, so a bug ends it rather than spins
+#define MAX_ROUND_REQUESTS ((uint32_t)1 << 20)
 // rounds in a row that must find the own manifest missing before it is written again
 #define OWN_MISSING_ROUNDS 3
 // 2: the highest manifest generation of every device. A state of another version is a lost one
@@ -227,7 +229,7 @@ struct brs_sync_t {
 	unsigned blob_busy;
 	int blob_err;
 	bool seg_put;
-	bool reread;		 // after a 412: the own manifest and s/ to read again
+	int reread;			 // after a 412, to read again: 1 the own manifest (then 2), 2 s/
 	unsigned reread_out; // of those requests
 	// compact
 	struct merge_t *merges;
@@ -1625,10 +1627,11 @@ static int issue_push(brs_sync_t *s, struct slot_t *sl) {
 		if (s->reread) {
 			// the manifest says what the storage has; s/ which numbers are taken, all at once
 			// rather than one 412 at a time
-			if (!s->reread_out) {
+			if (s->reread == 1) {
 				BRS_TRY(dev_path(&sl->path, s->tag, 'm', 0));
 				sl->type	 = RQ_OWN_GET;
 				sl->req.kind = BRS_REQ_GET;
+				s->reread	 = 2;
 			} else {
 				sl->kind = 's';
 				brs_buf_reset(&sl->path);
@@ -1636,7 +1639,7 @@ static int issue_push(brs_sync_t *s, struct slot_t *sl) {
 				BRS_TRY(brs_buf_cstr(&sl->path));
 				sl->type	 = RQ_OWN_LIST;
 				sl->req.kind = BRS_REQ_LIST;
-				s->reread	 = false;
+				s->reread	 = 0;
 			}
 			s->reread_out++;
 			return ST_ISSUED;
@@ -1702,7 +1705,7 @@ static int done_segment_put(brs_sync_t *s, struct slot_t *sl, const struct brs_r
 		s->orphans = true;
 		if (++s->conflicts > MAX_CONFLICTS)
 			return BRS_ERR_CONFLICT;
-		s->reread = true;
+		s->reread = 1;
 		return BRS_OK;
 	}
 	if (!is_2xx(resp->status))
@@ -2107,7 +2110,7 @@ static int enter(brs_sync_t *s) {
 		s->n_blobs = s->blob_next = 0;
 		s->blob_busy			  = 0;
 		s->seg_put				  = false;
-		s->reread				  = false;
+		s->reread				  = 0;
 		s->reread_out			  = 0;
 		s->step					  = PS_SEGS;
 		if (s->active && s->host.blobs_to_upload && s->host.blob_path && s->host.blob_uploaded) {
@@ -2386,6 +2389,10 @@ int brs_sync_next(brs_sync_t *s, struct brs_req_t *req) {
 			return finish(s);
 		if (s->inflight >= s->max_inflight)
 			return BRS_ERR_BUSY;
+		if (s->stats.requests >= MAX_ROUND_REQUESTS) {
+			s->err = BRS_ERR_STATE;
+			continue;
+		}
 		struct slot_t *sl = NULL;
 		for (unsigned i = 0; !sl && i < s->max_inflight; i++) {
 			if (!s->slots[i] && !(s->slots[i] = calloc(1, sizeof **s->slots))) {
