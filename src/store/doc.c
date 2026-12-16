@@ -51,6 +51,7 @@ struct brs_doc_t {
 	int64_t upto;	  // the greatest ops.n of the note's text ops in t
 	unsigned unsaved; // own ops since the state was written
 	bool purged;
+	bool reload_due; // the next sync loads the text instead of merging (store_doc_reload_due)
 
 	brs_buf_t text; // UTF-8 of t, NUL-terminated, if text_ok
 	bool text_ok;
@@ -509,7 +510,18 @@ static void collect_change(void *arg, const struct brs_text_change_t *c) {
 		d->changes_lost = true;
 }
 
+void store_doc_reload_due(brs_doc_t *d, bool due) { d->reload_due = due; }
+
 int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
+	if (d->reload_due) {
+		// ids of its own ops changed: a merge would put the text in twice
+		d->reload_due = false;
+		d->unsaved	  = 0;
+		d->derive_due = false;
+		doc_reload(d, brs_text_length(d->t));
+		d->unsaved = 0; // the database has it
+		return BRS_OK;
+	}
 	// t holds everything d has (the own ops are in the database) and the new ops on top. The
 	// listener hears the changes once the text has them all, as for undo
 	const size_t before = brs_text_length(d->t);

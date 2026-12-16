@@ -338,6 +338,8 @@ static int save_vv_clock(brs_store_t *s) {
 	}
 	if (s->clock.last != s->clock_saved)
 		BRS_TRY(store_meta_set_int(s, "clock", (int64_t)s->clock.last));
+	if (s->own_sent != s->own_sent_saved)
+		BRS_TRY(store_meta_set_int(s, "own_sent", (int64_t)s->own_sent));
 	return BRS_OK;
 }
 
@@ -424,6 +426,7 @@ static void after_commit(brs_store_t *s) {
 static void rollback(brs_store_t *s) {
 	sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL);
 	brs_vv_copy(&s->vv, &s->vv_begin); // cannot fail: same size or smaller than vv was
+	s->own_sent = s->own_sent_saved;
 	texts_free(s);
 	s->n_events = 0;
 }
@@ -441,8 +444,9 @@ int store_txn_end(brs_store_t *s, int rc) {
 		if (frc >= 0)
 			frc = store_exec(s, "COMMIT");
 		if (frc >= 0) {
-			s->depth	   = 0;
-			s->clock_saved = s->clock.last;
+			s->depth		  = 0;
+			s->clock_saved	  = s->clock.last;
+			s->own_sent_saved = s->own_sent;
 			after_commit(s);
 			return rc;
 		}
@@ -542,7 +546,23 @@ static int load_identity(brs_store_t *s) {
 		if ((rc = brs_vv_set(&s->vv, store_col_u64(st, 0), store_col_u64(st, 1))) < 0)
 			break;
 	sqlite3_reset(st);
-	return rc < 0 ? rc : (rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB);
+	if (rc < 0 || rc != SQLITE_DONE)
+		return rc < 0 ? rc : BRS_ERR_DB;
+	// a database from before own_sent was kept: everything it has counts as handed out
+	rc = store_meta_get_int(s, "own_sent", &v);
+	if (rc == BRS_ERR_NOTFOUND) {
+		v  = (int64_t)brs_vv_get(&s->vv, s->device);
+		rc = store_meta_set_int(s, "own_sent", v);
+	}
+	BRS_TRY(rc);
+	s->own_sent = s->own_sent_saved = (uint64_t)v;
+	rc								= store_meta_get_int(s, "diverged", &v);
+	if (rc == BRS_ERR_NOTFOUND)
+		v = 0;
+	else
+		BRS_TRY(rc);
+	s->diverged = (uint64_t)v;
+	return BRS_OK;
 }
 
 static int mkdir_p(const char *path) {

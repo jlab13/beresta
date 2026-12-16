@@ -386,8 +386,77 @@ TEST(restored_from_backup) {
 	storage_free(&st);
 }
 
+TEST(fork_through_engine) {
+	// a's database comes back from a backup and writes before it syncs: the round ends with
+	// BRS_ERR_CONFLICT before anything goes up; a moves to a new id, its engine is made again,
+	// and every device ends with both histories
+	struct storage_t st = {0};
+	struct dev_t a, b;
+	CHECK_OK(dev_open(&a));
+	CHECK_OK(dev_open(&b));
+	char db[300], bak[300];
+	snprintf(db, sizeof db, "%s/lib.db", a.dir);
+	snprintf(bak, sizeof bak, "%s/backup.db", a.dir);
+	brs_id_t n1, n2, n3;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "спільна", strlen("спільна"), &n1));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	dev_stop(&a);
+	CHECK_OK(copy_file(db, bak));
+	CHECK_OK(dev_start(&a, db));
+	a.now += 60000;
+	brs_doc_t *d;
+	CHECK_OK(brs_doc_open(a.s, &n1, &d));
+	CHECK_OK(brs_doc_edit(d, 0, 0, "з a: ", strlen("з a: ")));
+	brs_doc_close(d);
+	CHECK_OK(brs_store_note_create(a.s, NULL, "з копії, що згоріла", strlen("з копії, що згоріла"), &n2));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	CHECK_OK(round_trip(&b, &st, BRS_SYNC_ALL));
+
+	dev_stop(&a);
+	CHECK_OK(dev_start(&a, bak));
+	a.now += 60000;
+	CHECK_OK(brs_doc_open(a.s, &n1, &d));
+	CHECK_OK(brs_doc_edit(d, brs_doc_length(d), 0, " і тут", strlen(" і тут")));
+	brs_doc_close(d);
+	CHECK_OK(brs_store_note_create(a.s, NULL, "після відновлення", strlen("після відновлення"), &n3));
+	const uint64_t old = brs_store_device(a.s);
+	CHECK_EQ_INT(round_trip(&a, &st, BRS_SYNC_ALL), BRS_ERR_CONFLICT);
+	bool forked = false;
+	CHECK_OK(brs_store_diverged(a.s, &forked));
+	CHECK(forked);
+	CHECK_EQ_INT(round_trip(&a, &st, BRS_SYNC_ALL), BRS_ERR_CONFLICT); // until it moves
+	uint64_t dev;
+	CHECK_OK(brs_store_rehome(a.s, &dev));
+	CHECK(dev > old);
+	brs_sync_free(a.sync);
+	brs_store_host(a.s, &a.host);
+	const struct brs_sync_cfg_t scfg = {.master_key = KEY, .device = dev, .host = &a.host};
+	CHECK_OK(brs_sync_new(&a.sync, &scfg));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	CHECK_OK(round_trip(&b, &st, BRS_SYNC_ALL));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	char ta[256], tb[256];
+	CHECK_OK(text_of(a.s, &n1, ta, sizeof ta));
+	CHECK_OK(text_of(b.s, &n1, tb, sizeof tb));
+	CHECK_EQ_STR(ta, "з a: спільна і тут");
+	CHECK_EQ_STR(tb, ta);
+	CHECK_OK(text_of(a.s, &n2, ta, sizeof ta));
+	CHECK_EQ_STR(ta, "з копії, що згоріла");
+	CHECK_OK(text_of(b.s, &n3, tb, sizeof tb));
+	CHECK_EQ_STR(tb, "після відновлення");
+	size_t na = 0, nb = 0;
+	CHECK_OK(brs_store_notes(a.s, NULL, count_notes, &na));
+	CHECK_OK(brs_store_notes(b.s, NULL, count_notes, &nb));
+	CHECK_EQ_INT(na, 3);
+	CHECK_EQ_INT(nb, 3);
+	dev_close(&a);
+	dev_close(&b);
+	storage_free(&st);
+}
+
 int main(void) {
 	RUN(sync_through_engine);
 	RUN(restored_from_backup);
+	RUN(fork_through_engine);
 	return test_summary();
 }

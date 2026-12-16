@@ -421,6 +421,45 @@ int store_op_local(brs_store_t *s, struct brs_opdata_t *op, uint64_t seq, uint64
 	return brs_vv_set(&s->vv, s->device, seq + span - 1);
 }
 
+int store_diverge(brs_store_t *s, uint64_t seq) {
+	if (seq && (!s->diverge_at || seq < s->diverge_at))
+		s->diverge_at = seq;
+	return BRS_ERR_CONFLICT;
+}
+
+int store_diverged_save(brs_store_t *s, int rc) {
+	if (!s->diverge_at)
+		return rc;
+	const uint64_t at = s->diverged && s->diverged < s->diverge_at ? s->diverged : s->diverge_at;
+	s->diverge_at	  = 0;
+	int w			  = store_txn_begin(s);
+	if (w >= 0)
+		w = store_txn_end(s, store_meta_set_int(s, "diverged", (int64_t)at));
+	if (w < 0)
+		return w;
+	s->diverged = at;
+	return rc;
+}
+
+int store_own_ops_in(brs_store_t *s, uint64_t from, uint64_t to, bool *any) {
+	*any = false;
+	if (to <= from)
+		return BRS_OK;
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT 1 FROM ops WHERE device = ?1 AND seq > ?2 AND seq <= ?3 LIMIT 1", &st));
+	store_bind_u64(st, 1, s->device);
+	store_bind_u64(st, 2, from);
+	store_bind_u64(st, 3, to);
+	const int rc = sqlite3_step(st);
+	*any		 = rc == SQLITE_ROW;
+	sqlite3_reset(st);
+	return rc == SQLITE_ROW || rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
+}
+
+// where the stream forked when the storage's op at seq differs: the own ops after own_sent were
+// not compared one by one, so the first of them is the earliest it can be
+static uint64_t fork_point(const brs_store_t *s, uint64_t seq) { return seq <= s->own_sent ? seq : s->own_sent + 1; }
+
 // an own op that came back from the storage and that this device has: it must be the same one.
 // Another one means this database was restored from a backup (or lost a commit) after the op
 // was uploaded and then gave its seq to a new op: the device's stream forked
@@ -442,6 +481,11 @@ static int own_check(brs_store_t *s, const struct brs_op_t *o) {
 	} else
 		rc = rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
 	sqlite3_reset(st);
+	if (rc == BRS_ERR_CONFLICT)
+		return store_diverge(s, fork_point(s, o->seq));
+	// the same op: the storage has it, the ones before were compared too
+	if (rc == BRS_OK && o->seq == s->own_sent + 1)
+		s->own_sent = o->seq + o->span - 1;
 	return rc;
 }
 
@@ -451,11 +495,21 @@ static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
 	const uint64_t applied = brs_vv_get(&s->vv, o->device);
 	if (o->seq <= applied)
 		return o->device == s->device ? own_check(s, o) : BRS_OK;
-	// own ops after the applied ones are ops this database lost (a restored backup, a commit
-	// lost to a power cut) that the storage has: taken like any other device's, so that new
-	// ops get seqs after them
 	if (o->seq != applied + 1)
 		return BRS_ERR_MISSING;
+	// own ops after the applied ones are ops this database lost (a restored backup, a commit
+	// lost to a power cut) that the storage has: taken like any other device's, so that new
+	// ops get seqs after them. Unless this database has own ops that were neither handed out
+	// nor compared: the storage's may go on from other ops under those seqs
+	if (o->device == s->device) {
+		if (s->own_sent < applied)
+			return store_diverge(s, s->own_sent + 1);
+		s->own_sent = o->seq + o->span - 1;
+	}
+	return store_op_put(s, o);
+}
+
+int store_op_put(brs_store_t *s, const struct brs_op_t *o) {
 	struct brs_opdata_t op;
 	BRS_TRY(brs_op_decode(&op, o->data, o->len));
 	if (op.kind == BRS_OP_NOTE_TEXT) {
@@ -479,19 +533,45 @@ static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
 int brs_store_apply(brs_store_t *s, const struct brs_op_t *ops, size_t n) {
 	if (!ops && n)
 		return BRS_ERR_INVALID;
+	if (s->diverged)
+		return BRS_ERR_CONFLICT;
 	BRS_TRY(store_txn_begin(s));
 	s->remote = true;
 	int rc	  = BRS_OK;
 	for (size_t i = 0; rc >= 0 && i < n; i++)
 		rc = apply_one(s, &ops[i]);
-	return store_txn_end(s, rc);
+	return store_diverged_save(s, store_txn_end(s, rc));
+}
+
+int brs_store_diverged(brs_store_t *s, bool *diverged) {
+	if (!diverged)
+		return BRS_ERR_INVALID;
+	*diverged = s->diverged != 0;
+	return BRS_OK;
 }
 
 int brs_store_own_ops(brs_store_t *s, uint64_t after, brs_op_emit_cb emit, void *arg) {
 	// ops leave only once they are on disk: with synchronous = NORMAL a commit in WAL mode can
 	// be lost to a power cut, and this device would then give an uploaded op's seq to another.
 	// A checkpoint syncs the WAL first: once per sync round, not per keystroke
+	if (s->diverged)
+		return BRS_ERR_CONFLICT;
+	// the engine takes ops after `after` as on the storage already. Own ops up to there that
+	// this database never handed out nor compared are not: the storage holds other ops under
+	// their seqs (it came back from a backup and wrote before it synced)
+	bool unsent;
+	BRS_TRY(store_own_ops_in(s, s->own_sent, after, &unsent));
+	if (unsent) {
+		store_diverge(s, s->own_sent + 1);
+		return store_diverged_save(s, BRS_ERR_CONFLICT);
+	}
+	// what leaves now counts as handed out, saved before it leaves
 	const uint64_t mine = brs_vv_get(&s->vv, s->device);
+	if (mine > s->own_sent) {
+		BRS_TRY(store_txn_begin(s));
+		s->own_sent = mine;
+		BRS_TRY(store_txn_end(s, BRS_OK));
+	}
 	if (mine > s->durable) {
 		const int rc = sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
 		if (rc != SQLITE_OK)

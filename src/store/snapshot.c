@@ -116,6 +116,8 @@ static int blob_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 }
 
 int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) {
+	if (s->diverged)
+		return BRS_ERR_CONFLICT; // it would carry the forked ops under the old ids
 	const size_t start = out->len;
 	int rc			   = brs_buf_put_u8(out, SNAPSHOT_VERSION);
 	if (rc >= 0)
@@ -339,11 +341,25 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 int brs_store_snapshot_import(brs_store_t *s, const uint8_t *data, size_t len, const brs_vv_t *covers) {
 	if (!data && len)
 		return BRS_ERR_INVALID;
+	if (s->diverged)
+		return BRS_ERR_CONFLICT;
+	// a snapshot that covers own ops this database neither handed out nor compared: the
+	// storage has other ops under those seqs
+	const uint64_t own = covers ? brs_vv_get(covers, s->device) : 0;
+	bool unsent;
+	BRS_TRY(store_own_ops_in(s, s->own_sent, own, &unsent));
+	if (unsent) {
+		store_diverge(s, s->own_sent + 1);
+		return store_diverged_save(s, BRS_ERR_CONFLICT);
+	}
 	struct import_t im = {.s = s};
 	brs_reader_init(&im.r, data, len);
 	BRS_TRY(store_txn_begin(s));
 	s->remote = true;
-	return store_txn_end(s, import_all(&im, covers));
+	int rc	  = import_all(&im, covers);
+	if (rc >= 0 && own > s->own_sent)
+		s->own_sent = own; // on the storage
+	return store_txn_end(s, rc);
 }
 
 
@@ -356,6 +372,13 @@ static int host_own_ops(void *ctx, uint64_t after, brs_op_emit_cb emit, void *ar
 static int host_apply(void *ctx, const struct brs_op_t *ops, size_t n) { return brs_store_apply(ctx, ops, n); }
 
 static int host_applied(void *ctx, brs_vv_t *out) { return brs_store_applied(ctx, out); }
+
+// own ops up to it are those on the storage: the engine sends the own ones after it back, to
+// be compared (a database restored from a backup brings its own_sent back with it)
+static int host_own_sent(void *ctx, uint64_t *seq) {
+	*seq = ((brs_store_t *)ctx)->own_sent;
+	return BRS_OK;
+}
 
 static int host_export(void *ctx, brs_buf_t *out, brs_vv_t *covers) { return brs_store_snapshot_export(ctx, out, covers); }
 
@@ -413,6 +436,7 @@ void brs_store_host(brs_store_t *s, struct brs_sync_host_t *out) {
 			.own_ops		 = host_own_ops,
 			.apply			 = host_apply,
 			.applied		 = host_applied,
+			.own_sent		 = host_own_sent,
 			.snapshot_export = host_export,
 			.snapshot_import = host_import,
 			.blobs_to_upload = host_to_upload,

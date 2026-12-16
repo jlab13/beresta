@@ -49,9 +49,14 @@ struct brs_store_t {
 	uint64_t device;
 	struct brs_clock_t clock;
 	brs_hlc_t clock_saved;
-	brs_vv_t vv;	   // applied ops
-	uint64_t durable;  // own ops up to this seq are on disk (brs_store_own_ops)
-	brs_vv_t vv_begin; // at the start of the transaction, restored on rollback
+	brs_vv_t vv;	  // applied ops
+	uint64_t durable; // own ops up to this seq are on disk (brs_store_own_ops)
+	// own ops up to own_sent went to the sync engine or matched the storage's (meta own_sent):
+	// the storage can have no other op under those seqs. own_sent_saved: as in meta
+	uint64_t own_sent, own_sent_saved;
+	uint64_t diverged;	 // the first own seq the storage has another op for (meta diverged), or 0
+	uint64_t diverge_at; // found by a transaction, which is rolled back: saved after it
+	brs_vv_t vv_begin;	 // at the start of the transaction, restored on rollback
 	uint64_t (*wall_ms)(void *arg);
 	void *clock_arg;
 	char *blob_dir; // NULL without one
@@ -114,6 +119,17 @@ int store_event(brs_store_t *s, enum brs_store_obj_t obj, const brs_id_t *id);
 int store_meta_get_int(brs_store_t *s, const char *key, int64_t *v);
 int store_meta_set_int(brs_store_t *s, const char *key, int64_t v);
 
+// the own stream forked at seq (the storage has other ops from there on): BRS_ERR_CONFLICT,
+// and the point is saved once the transaction is rolled back (store_diverged_save)
+int store_diverge(brs_store_t *s, uint64_t seq);
+// save a point store_diverge() found; returns rc (BRS_ERR_CONFLICT) or a write error
+int store_diverged_save(brs_store_t *s, int rc);
+// do the own ops in (from, to] include any (that this database wrote)?
+int store_own_ops_in(brs_store_t *s, uint64_t from, uint64_t to, bool *any);
+// append an op (checked by the caller: it follows its device's last one) and apply its effects
+// like another device's: the text op on the note's text (apply.c)
+int store_op_put(brs_store_t *s, const struct brs_op_t *o);
+
 
 /* ==== apply.c: ops and their effects ==== */
 
@@ -161,6 +177,8 @@ int store_title_key(const char *title, size_t len, brs_buf_t *out);
 int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int64_t *upto);
 // merge a snapshot's state of a note into its base (text.c)
 int store_text_base_add(brs_store_t *s, const brs_id_t *note, const brs_text_t *t);
+// the text built from the base and all the note's text ops, not from the saved state (text.c)
+int store_text_rebuild(brs_store_t *s, const brs_id_t *note, brs_text_t **out);
 int store_text_save(brs_store_t *s, const brs_id_t *note, const brs_text_t *t, int64_t upto);
 // the text of a note in this transaction (loaded once)
 int store_txn_text(brs_store_t *s, const brs_id_t *note, struct store_text_t **out);
@@ -210,6 +228,9 @@ brs_doc_t *store_doc_find(brs_store_t *s, const brs_id_t *note);
 int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto);
 // the note was purged
 void store_doc_purged(brs_doc_t *d);
+// the next store_doc_sync() loads the text from the database instead of merging (its ids
+// changed: brs_store_rehome); set false to cancel
+void store_doc_reload_due(brs_doc_t *d, bool due);
 int store_doc_flush_all(brs_store_t *s);
 
 #endif // BRS_STORE_INTERNAL_H
