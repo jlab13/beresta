@@ -8,6 +8,7 @@
 
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sodium.h>
 #include <strings.h>
 
@@ -221,6 +222,8 @@ static inline void *mock_accept(void *arg) {
 }
 
 static inline int mock_start(struct mock_t *m, mock_handler fn, void *arg) {
+	// a client that gives up on a trickling answer must not kill the test with SIGPIPE
+	signal(SIGPIPE, SIG_IGN);
 	memset(m, 0, sizeof *m);
 	m->fn  = fn;
 	m->arg = arg;

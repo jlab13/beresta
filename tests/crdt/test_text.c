@@ -107,6 +107,18 @@ static void mirror_reset(struct mirror_t *m, const brs_text_t *t) {
 }
 
 
+static const char *const ALPHABET[] = {"a", "b", "c", "d", "e", " ", "і", "ї", "Ж", "ґ", "😀", "🏽", "\n"};
+
+static uint64_t seed_mix(uint64_t x) {
+	x += 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return (x ^ (x >> 31)) | 1;
+}
+
+static uint64_t master_seed;
+
+
 /* =========================================================
  * local edits
  * ========================================================= */
@@ -608,6 +620,399 @@ TEST(no_interleaving_three) {
 
 
 /* =========================================================
+ * undo of deletes: each deleted range goes back right after its own last id
+ * ========================================================= */
+
+// put a deleted text back the way an undo does: each range of runs (from brs_text_ids before
+// the delete, in text order) right after its own last id, with the matching slice of text.
+// m (if not NULL) follows through the reported positions, each op goes to sink, seqs (if not
+// NULL) gets the first new seq of each range
+static int restore(brs_text_t *t, uint64_t dev, uint64_t *seq, const struct brs_text_range_t *runs, size_t n, const char *text, size_t len,
+		struct mirror_t *m, int (*sink)(void *arg, const brs_buf_t *op), void *arg, uint64_t *seqs) {
+	brs_buf_t op = BRS_BUF_INIT;
+	int rc		 = BRS_OK;
+	for (size_t i = 0, off = 0; rc >= 0 && i < n; i++) {
+		const size_t nb					 = brs_utf8_offset(text + off, len - off, runs[i].len);
+		const struct brs_text_id_t after = {runs[i].device, runs[i].seq + runs[i].len - 1};
+		uint64_t used					 = 0;
+		size_t pos						 = 0;
+		brs_buf_reset(&op);
+		if (seqs)
+			seqs[i] = *seq;
+		rc = brs_text_insert_after(t, dev, *seq, &after, text + off, nb, &op, &used, &pos);
+		*seq += used;
+		if (rc >= 0 && used != runs[i].len)
+			rc = BRS_ERR_INVALID;
+		if (rc >= 0 && m)
+			rc = splice(&m->b, pos, 0, text + off, nb);
+		if (rc >= 0 && sink)
+			rc = sink(arg, &op);
+		off += nb;
+	}
+	brs_buf_free(&op);
+	return rc;
+}
+
+static int sink_buf(void *arg, const brs_buf_t *op) { return brs_buf_put_bytes(arg, op->data, op->len); }
+
+// an undo history kept the way the store keeps it: an insert remembers its ids, a delete the
+// ids and text it took; putting a delete back maps the old ids to the new ones in the inserts
+struct ustep_t {
+	bool ins;
+	bool undone;
+	struct brs_text_range_t *runs;
+	size_t n;
+	char *text;
+	size_t len;
+	char *before; // the text before the step
+};
+
+struct undo_t {
+	brs_text_t *t;
+	uint64_t dev;
+	uint64_t seq;
+	struct ustep_t v[64];
+	size_t n;
+	brs_buf_t log; // every op, for a second replica
+};
+
+static int u_add_run(struct ustep_t *st, struct brs_text_range_t r) {
+	struct brs_text_range_t *v = realloc(st->runs, (st->n + 1) * sizeof *v);
+	if (!v)
+		return BRS_ERR_NOMEM;
+	st->runs		  = v;
+	st->runs[st->n++] = r;
+	return BRS_OK;
+}
+
+static int u_insert(struct undo_t *u, size_t pos, const char *text) {
+	struct ustep_t *st = &u->v[u->n++];
+	brs_buf_t op	   = BRS_BUF_INIT;
+	uint64_t used	   = 0;
+	*st				   = (struct ustep_t){.ins = true, .before = text_of(u->t)};
+	const uint64_t seq = u->seq;
+	int rc			   = brs_text_insert(u->t, u->dev, seq, pos, text, strlen(text), &op, &used);
+	u->seq += used + 1; // a gap, as other ops take seqs too
+	if (rc >= 0)
+		rc = u_add_run(st, (struct brs_text_range_t){u->dev, seq, used});
+	if (rc >= 0)
+		rc = sink_buf(&u->log, &op);
+	brs_buf_free(&op);
+	return rc;
+}
+
+static int u_delete(struct undo_t *u, size_t pos, size_t count) {
+	struct ustep_t *st = &u->v[u->n++];
+	brs_buf_t op = BRS_BUF_INIT, d = BRS_BUF_INIT;
+	*st	   = (struct ustep_t){.before = text_of(u->t)};
+	int rc = brs_text_ids(u->t, pos, count, &st->runs, &st->n);
+	if (rc >= 0)
+		rc = brs_text_delete(u->t, pos, count, &op, &d);
+	if (rc >= 0)
+		rc = sink_buf(&u->log, &op);
+	if (rc >= 0 && !(st->text = malloc(d.len + 1)))
+		rc = BRS_ERR_NOMEM;
+	if (rc >= 0) {
+		memcpy(st->text, d.data, d.len);
+		st->len = d.len;
+	}
+	brs_buf_free(&op);
+	brs_buf_free(&d);
+	return rc;
+}
+
+static int u_undo(struct undo_t *u, size_t i) {
+	struct ustep_t *st = &u->v[i];
+	st->undone		   = true;
+	if (st->ins) {
+		brs_buf_t op = BRS_BUF_INIT;
+		int rc		 = brs_text_delete_ids(u->t, st->runs, st->n, NULL, NULL, &op);
+		if (rc == BRS_OK)
+			rc = sink_buf(&u->log, &op);
+		brs_buf_free(&op);
+		return rc;
+	}
+	uint64_t *seqs = malloc((st->n + 1) * sizeof *seqs);
+	if (!seqs)
+		return BRS_ERR_NOMEM;
+	int rc = restore(u->t, u->dev, &u->seq, st->runs, st->n, st->text, st->len, NULL, sink_buf, &u->log, seqs);
+	// the inserts that typed the put back code points own their copies now
+	for (size_t j = 0; rc >= 0 && j < st->n; j++)
+		for (size_t k = 0; rc >= 0 && k < u->n; k++) {
+			struct ustep_t *x = &u->v[k];
+			for (size_t r = 0, n = x->n; rc >= 0 && x->ins && r < n; r++) {
+				const struct brs_text_range_t o = st->runs[j], y = x->runs[r];
+				const uint64_t lo = MAX(o.seq, y.seq), hi = MIN(o.seq + o.len, y.seq + y.len);
+				if (o.device == y.device && lo < hi)
+					rc = u_add_run(x, (struct brs_text_range_t){u->dev, seqs[j] + (lo - o.seq), hi - lo});
+			}
+		}
+	free(seqs);
+	return rc;
+}
+
+static void u_free(struct undo_t *u) {
+	for (size_t i = 0; i < u->n; i++) {
+		free(u->v[i].runs);
+		free(u->v[i].text);
+		free(u->v[i].before);
+	}
+	brs_buf_free(&u->log);
+	brs_text_free(u->t);
+}
+
+// the ops of u on a fresh replica give the same state
+static bool u_replica_agrees(const struct undo_t *u) {
+	brs_text_t *b = brs_text_new();
+	const bool ok = b && replay(b, &u->log) == BRS_OK && same_state(b, u->t);
+	brs_text_free(b);
+	return ok;
+}
+
+TEST(insert_after) {
+	brs_text_t *t = brs_text_new(), *b = brs_text_new();
+	brs_buf_t op = BRS_BUF_INIT;
+	uint64_t seq = 1, used = 0;
+	size_t pos = 99;
+	CHECK_OK(ins(t, 1, &seq, 0, "abc", &op));
+	CHECK_OK(brs_text_apply(b, op.data, op.len, NULL, NULL));
+	const struct brs_text_id_t a_id = {1, 1}, b_id = {1, 2}, c_id = {1, 3}, zero = {0, 0}, unknown = {1, 99};
+#define AFTER(id, s)                                                                                                                       \
+	(brs_buf_reset(&op), brs_text_insert_after(t, 2, seq, id, s, strlen(s), &op, &used, &pos) >= 0 &&                                      \
+								 (seq += used, brs_text_apply(b, op.data, op.len, NULL, NULL) == BRS_OK))
+	CHECK(AFTER(&a_id, "X"));
+	CHECK_EQ_INT(pos, 1);
+	CHECK(AFTER(NULL, "S"));
+	CHECK_EQ_INT(pos, 0);
+	CHECK(AFTER(&zero, "Ї"));
+	CHECK_EQ_INT(pos, 0);
+	CHECK(AFTER(&c_id, "E"));
+	CHECK_EQ_INT(pos, 6);
+	CHECK(text_is(t, "ЇSaXbcE"));
+	CHECK_OK(del(t, 4, 2, &op)); // "bc"
+	CHECK_OK(brs_text_apply(b, op.data, op.len, NULL, NULL));
+	CHECK(AFTER(&b_id, "B")); // right after the tombstone, before c's
+	CHECK_EQ_INT(pos, 4);
+	CHECK(AFTER(&c_id, "C"));
+	CHECK_EQ_INT(pos, 5);
+	CHECK(AFTER(&b_id, "😀")); // the newest right behind the tombstone
+	CHECK_EQ_INT(pos, 4);
+	CHECK(text_is(t, "ЇSaX😀BCE"));
+	CHECK(same_state(t, b));
+#undef AFTER
+	CHECK_EQ_INT(brs_text_insert_after(t, 2, seq, &unknown, "x", 1, &op, NULL, NULL), BRS_ERR_NOTFOUND);
+	CHECK_EQ_INT(brs_text_insert_after(t, 2, seq, &a_id, "\xff", 1, &op, NULL, NULL), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_text_insert_after(t, 1, 3, &a_id, "x", 1, &op, NULL, NULL), BRS_ERR_INVALID); // ids taken
+	CHECK(text_is(t, "ЇSaX😀BCE"));
+	brs_buf_free(&op);
+	brs_text_free(t);
+	brs_text_free(b);
+}
+
+// a range of brs_text_ids never spans a tombstone, even when the seqs go on
+TEST(ids_stop_at_tombstones) {
+	brs_text_t *t = brs_text_new();
+	uint64_t seq = 1, other = 50;
+	CHECK_OK(ins(t, 1, &seq, 0, "ab", NULL));
+	CHECK_OK(ins(t, 2, &other, 1, "Y", NULL)); // aYb
+	CHECK_OK(ins(t, 1, &seq, 3, "c", NULL));   // aYbc: b, c have seqs 2, 3
+	CHECK_OK(del(t, 1, 1, NULL));			   // ab c
+	CHECK(text_is(t, "abc"));
+	struct brs_text_range_t *ids = NULL;
+	size_t n					 = 0;
+	CHECK_OK(brs_text_ids(t, 0, 3, &ids, &n));
+	CHECK_EQ_INT(n, 2); // a | b c
+	CHECK_EQ_U64(ids[0].len, 1);
+	CHECK_EQ_U64(ids[1].seq, 2);
+	CHECK_EQ_U64(ids[1].len, 2);
+	free(ids);
+	brs_text_free(t);
+}
+
+static bool next_perm(size_t *p, size_t n) {
+	size_t i = n - 1;
+	while (i > 0 && p[i - 1] >= p[i])
+		i--;
+	if (i == 0)
+		return false;
+	size_t j = n - 1;
+	while (p[j] <= p[i - 1])
+		j--;
+	size_t x = p[i - 1];
+	p[i - 1] = p[j];
+	p[j]	 = x;
+	for (size_t a = i, b = n - 1; a < b; a++, b--) {
+		x	 = p[a];
+		p[a] = p[b];
+		p[b] = x;
+	}
+	return true;
+}
+
+// deletes done one after another, put back in every order
+static bool undo_every_order(const char *text, const size_t (*dels)[2], size_t n) {
+	size_t perm[8];
+	for (size_t i = 0; i < n; i++)
+		perm[i] = i;
+	bool ok = true;
+	do {
+		struct undo_t u = {.t = brs_text_new(), .dev = 7, .seq = 1};
+		ok				= ok && u.t && u_insert(&u, 0, text) == BRS_OK;
+		for (size_t i = 0; ok && i < n; i++)
+			ok = u_delete(&u, dels[i][0], dels[i][1]) == BRS_OK;
+		for (size_t i = 0; ok && i < n; i++)
+			ok = u_undo(&u, 1 + perm[i]) == BRS_OK;
+		ok = ok && text_is(u.t, text) && u_replica_agrees(&u);
+		u_free(&u);
+	} while (ok && next_perm(perm, n));
+	return ok;
+}
+
+TEST(undo_deletes_in_any_order) {
+	const size_t backspaces[][2] = {
+			{10, 1},
+			{9,	 1},
+			   {8,	1},
+			  {7,  1},
+			 {6,  1}
+	   };
+	CHECK(undo_every_order("hello world", backspaces, 5));
+	const size_t word_space[][2] = {
+			{6, 5},
+			   {5, 1}
+	 };
+	CHECK(undo_every_order("hello world", word_space, 2));
+	// a word, then the spaces on both sides, then across all of it
+	const size_t around[][2] = {
+			{4, 3},
+			   {3, 2},
+			  {1, 3},
+			 {0, 4}
+	   };
+	CHECK(undo_every_order("one two three", around, 4));
+	// forward deletes at one place, and overlapping spans
+	const size_t forward[][2] = {
+			{2, 1},
+			   {2, 1},
+			  {2, 2},
+			 {1, 3},
+			{0, 2}
+	  };
+	CHECK(undo_every_order("Привіт, 😀 світе", forward, 5));
+}
+
+// random deletes over a text typed in pieces, put back in a random order or last first
+TEST(undo_random_deletes) {
+	uint64_t rng = seed_mix(master_seed ^ 0xde1e7e);
+	for (int iter = 0; iter < 400; iter++) {
+		struct undo_t u = {.t = brs_text_new(), .dev = 3 + (uint64_t)iter, .seq = 1};
+		CHECK(u.t);
+		const size_t pieces = 3 + test_rand(&rng) % 12;
+		for (size_t i = 0; i < pieces; i++) {
+			char text[32] = "";
+			for (size_t k = 1 + test_rand(&rng) % 5; k > 0; k--)
+				strcat(text, ALPHABET[test_rand(&rng) % BRS_ARRAY_SIZE(ALPHABET)]);
+			CHECK_OK(u_insert(&u, test_rand(&rng) % (brs_text_length(u.t) + 1), text));
+		}
+		char *original	   = text_of(u.t);
+		const size_t first = u.n;
+		const size_t ndel  = 1 + test_rand(&rng) % 8;
+		for (size_t i = 0; i < ndel && brs_text_length(u.t) > 0; i++) {
+			const size_t len = brs_text_length(u.t), pos = test_rand(&rng) % len;
+			CHECK_OK(u_delete(&u, pos, 1 + test_rand(&rng) % MIN(6, len - pos)));
+		}
+		size_t order[16];
+		const size_t m = u.n - first;
+		for (size_t i = 0; i < m; i++)
+			order[i] = first + (iter % 3 == 0 ? m - 1 - i : i);
+		for (size_t i = m; iter % 3 != 0 && i > 1; i--) {
+			const size_t j = test_rand(&rng) % i, x = order[i - 1];
+			order[i - 1] = order[j];
+			order[j]	 = x;
+		}
+		for (size_t i = 0; i < m; i++)
+			CHECK_OK(u_undo(&u, order[i]));
+		const bool ok = text_is(u.t, original) && u_replica_agrees(&u);
+		if (!ok)
+			fprintf(stderr, "    BRS_TEST_SEED=%#" PRIx64 ", iteration %d\n", master_seed, iter);
+		free(original);
+		u_free(&u);
+		CHECK(ok);
+	}
+}
+
+// random typing and deleting, undone last first: after each undo the text is the one before
+// that step
+TEST(undo_random_edits) {
+	uint64_t rng = seed_mix(master_seed ^ 0x0dd);
+	for (int iter = 0; iter < 400; iter++) {
+		struct undo_t u = {.t = brs_text_new(), .dev = 0x8000000000000000ULL + (uint64_t)iter, .seq = 1};
+		CHECK(u.t);
+		const size_t steps = 2 + test_rand(&rng) % 30;
+		for (size_t i = 0; i < steps; i++) {
+			const size_t len = brs_text_length(u.t);
+			if (len == 0 || test_rand(&rng) % 2) {
+				char text[32] = "";
+				for (size_t k = 1 + test_rand(&rng) % 4; k > 0; k--)
+					strcat(text, ALPHABET[test_rand(&rng) % BRS_ARRAY_SIZE(ALPHABET)]);
+				CHECK_OK(u_insert(&u, test_rand(&rng) % (len + 1), text));
+			} else {
+				const size_t pos = test_rand(&rng) % len;
+				CHECK_OK(u_delete(&u, pos, 1 + test_rand(&rng) % MIN(5, len - pos)));
+			}
+		}
+		bool ok = true;
+		for (size_t i = u.n; ok && i-- > 0;) {
+			ok = u_undo(&u, i) == BRS_OK && text_is(u.t, u.v[i].before);
+			if (!ok)
+				fprintf(stderr, "    BRS_TEST_SEED=%#" PRIx64 ", iteration %d, undo of step %zu (%s)\n", master_seed, iter, i,
+						u.v[i].ins ? "insert" : "delete");
+		}
+		ok = ok && u_replica_agrees(&u);
+		u_free(&u);
+		CHECK(ok);
+	}
+}
+
+// a put back text and inserts of another replica at the same place
+TEST(undo_concurrent) {
+	brs_text_t *a = brs_text_new(), *b = brs_text_new();
+	brs_buf_t op = BRS_BUF_INIT, la = BRS_BUF_INIT, lb = BRS_BUF_INIT;
+	uint64_t sa = 1, sb = 1, used = 0;
+	size_t pos;
+	CHECK_OK(ins(a, 1, &sa, 0, "abc", &op));
+	CHECK_OK(brs_text_apply(b, op.data, op.len, NULL, NULL));
+	struct brs_text_range_t *ids = NULL;
+	size_t n					 = 0;
+	CHECK_OK(brs_text_ids(a, 1, 1, &ids, &n));
+	CHECK_OK(del(a, 1, 1, &op));
+	CHECK_OK(brs_text_apply(b, op.data, op.len, NULL, NULL));
+	// a puts "b" back while b types at the same place, once plainly, once after the tombstone
+	CHECK_OK(restore(a, 1, &sa, ids, n, "b", 1, NULL, sink_buf, &la, NULL));
+	CHECK_OK(ins(b, 2, &sb, 1, "X", &op));
+	CHECK_OK(sink_buf(&lb, &op));
+	brs_buf_reset(&op);
+	const struct brs_text_id_t after = {ids[0].device, ids[0].seq};
+	CHECK_OK(brs_text_insert_after(b, 2, sb, &after, "Y", 1, &op, &used, &pos));
+	CHECK_EQ_INT(pos, 1);
+	CHECK_OK(sink_buf(&lb, &op));
+	CHECK_OK(replay(a, &lb));
+	CHECK_OK(replay(b, &la));
+	CHECK(same_state(a, b));
+	char *s = text_of(a);
+	CHECK(s && strlen(s) == 5 && s[0] == 'a' && s[4] == 'c' && strchr(s, 'b') && strchr(s, 'X') && strchr(s, 'Y'));
+	CHECK(s && strstr(s, "YX")); // Y went before X at b, and stays there
+	free(s);
+	free(ids);
+	brs_buf_free(&op);
+	brs_buf_free(&la);
+	brs_buf_free(&lb);
+	brs_text_free(a);
+	brs_text_free(b);
+}
+
+
+/* =========================================================
  * randomized convergence
  *
  * Replicas edit at random; every op reaches every other replica in a random interleaving
@@ -625,6 +1030,14 @@ struct oplog_t {
 	size_t cap;
 };
 
+// a delete as an undo keeps it
+struct drec_t {
+	struct brs_text_range_t *runs;
+	size_t n;
+	char *text;
+	size_t len;
+};
+
 struct rep_t {
 	brs_text_t *t;
 	uint64_t device; // 0: an observer, it makes no ops
@@ -632,6 +1045,8 @@ struct rep_t {
 	size_t cursor;
 	struct mirror_t m;
 	size_t next[SIM_MAX];
+	struct drec_t dels[16]; // the last deletes, to put back
+	size_t ndels;
 };
 
 struct sim_t {
@@ -670,14 +1085,28 @@ static int log_add(struct oplog_t *l, const brs_buf_t *op) {
 	return BRS_OK;
 }
 
-static const char *const ALPHABET[] = {"a", "b", "c", "d", "e", " ", "і", "ї", "Ж", "ґ", "😀", "🏽", "\n"};
+static int sink_log(void *arg, const brs_buf_t *op) { return log_add(arg, op); }
 
 static bool sim_local(struct sim_t *s, struct rep_t *r, struct oplog_t *log) {
 	brs_buf_t op = BRS_BUF_INIT, d = BRS_BUF_INIT;
 	const size_t len	= brs_text_length(r->t);
 	const uint64_t kind = rnd(s, 100);
 	bool ok				= true;
-	if (len == 0 || kind < 60) {
+	if (kind >= 92 && r->ndels) {
+		// an undo of one of the recent deletes (not necessarily the last)
+		const size_t i	  = rnd(s, r->ndels);
+		struct drec_t *d0 = &r->dels[i];
+		ok				  = restore(r->t, r->device, &r->seq, d0->runs, d0->n, d0->text, d0->len, &r->m, sink_log, log, NULL) == BRS_OK;
+		free(d0->runs);
+		free(d0->text);
+		r->dels[i] = r->dels[--r->ndels];
+		ok		   = ok && mirror_ok(&r->m, r->t);
+		brs_buf_free(&op);
+		brs_buf_free(&d);
+		SIM_CHECK(s, ok);
+		return true;
+	}
+	if (len == 0 || kind < 55) {
 		char text[32]  = "";
 		const size_t n = 1 + rnd(s, 3);
 		for (size_t i = 0; i < n; i++)
@@ -689,11 +1118,19 @@ static bool sim_local(struct sim_t *s, struct rep_t *r, struct oplog_t *log) {
 		r->seq += used;
 		r->cursor = pos + n;
 		ok		  = ok && splice(&r->m.b, pos, 0, text, strlen(text)) == BRS_OK;
-	} else if (kind < 90) {
+	} else if (kind < 85) {
 		const size_t pos = rnd(s, len), count = 1 + rnd(s, MIN(4, len - pos));
-		const size_t a = brs_utf8_offset((const char *)r->m.b.data, r->m.b.len, pos);
-		const size_t b = brs_utf8_offset((const char *)r->m.b.data, r->m.b.len, pos + count);
-		ok		  = brs_text_delete(r->t, pos, count, &op, &d) == BRS_OK && d.len == b - a && memcmp(d.data, r->m.b.data + a, d.len) == 0;
+		const size_t a	  = brs_utf8_offset((const char *)r->m.b.data, r->m.b.len, pos);
+		const size_t b	  = brs_utf8_offset((const char *)r->m.b.data, r->m.b.len, pos + count);
+		struct drec_t rec = {0};
+		ok				  = brs_text_ids(r->t, pos, count, &rec.runs, &rec.n) == BRS_OK;
+		ok = ok && brs_text_delete(r->t, pos, count, &op, &d) == BRS_OK && d.len == b - a && memcmp(d.data, r->m.b.data + a, d.len) == 0;
+		if (ok && r->ndels < BRS_ARRAY_SIZE(r->dels) && (rec.text = malloc(d.len + 1))) {
+			memcpy(rec.text, d.data, d.len);
+			rec.len				= d.len;
+			r->dels[r->ndels++] = rec;
+		} else
+			free(rec.runs);
 		ok		  = ok && splice(&r->m.b, pos, count, NULL, 0) == BRS_OK;
 		r->cursor = pos;
 	} else {
@@ -880,6 +1317,10 @@ static void sim_free(struct sim_t *s) {
 	for (size_t i = 0; i < s->nrep; i++) {
 		brs_text_free(s->rep[i].t);
 		brs_buf_free(&s->rep[i].m.b);
+		for (size_t j = 0; j < s->rep[i].ndels; j++) {
+			free(s->rep[i].dels[j].runs);
+			free(s->rep[i].dels[j].text);
+		}
 	}
 	for (size_t i = 0; i < SIM_MAX; i++) {
 		for (size_t j = 0; j < s->log[i].n; j++)
@@ -890,14 +1331,6 @@ static void sim_free(struct sim_t *s) {
 		brs_buf_free(&s->snaps[i]);
 }
 
-static uint64_t seed_mix(uint64_t x) {
-	x += 0x9e3779b97f4a7c15ULL;
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-	return (x ^ (x >> 31)) | 1;
-}
-
-static uint64_t master_seed;
 
 TEST(convergence) {
 	const int scenarios = 3000;
@@ -1055,6 +1488,12 @@ int main(void) {
 	RUN(unicode_positions);
 	RUN(anchors);
 	RUN(ids_and_undo);
+	RUN(insert_after);
+	RUN(ids_stop_at_tombstones);
+	RUN(undo_deletes_in_any_order);
+	RUN(undo_random_deletes);
+	RUN(undo_random_edits);
+	RUN(undo_concurrent);
 	RUN(remote_ops);
 	RUN(encode_decode);
 	RUN(merge_states);

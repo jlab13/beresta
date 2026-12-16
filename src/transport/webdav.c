@@ -43,6 +43,7 @@ static int dav_get(struct brs_dav_t *d, const struct brs_req_t *req, struct brs_
 			.url	   = (const char *)d->url.data,
 			.out	   = &d->net.base.body,
 			.save_path = req->save_path,
+			.max_len   = req->max_len,
 			.retry	   = true,
 	};
 	int rc = BRS_OK;
@@ -217,6 +218,7 @@ static int dav_list(struct brs_dav_t *d, const struct brs_req_t *req, struct brs
 			.body	  = (const uint8_t *)propfind_body,
 			.body_len = sizeof propfind_body - 1,
 			.out	  = &d->scratch,
+			.max_len  = brs_list_cap(BRS_DAV_LIST_MAX, req->max_len, 0),
 			.retry	  = true,
 	};
 	int rc = brs_http_header(&c.headers, "Depth: 1");
@@ -281,7 +283,7 @@ int brs_transport_webdav(brs_transport_t **t, const struct brs_webdav_cfg_t *cfg
 	if (!t || !cfg)
 		return BRS_ERR_INVALID;
 	*t = NULL;
-	if (!brs_http_url_ok(cfg->url) || strchr(cfg->url, '?') || strchr(cfg->url, '#'))
+	if (!brs_http_url_ok(cfg->url) || strchr(cfg->url, '?') || strchr(cfg->url, '#') || !brs_http_url_safe(cfg->url, cfg->insecure))
 		return BRS_ERR_INVALID;
 	struct brs_dav_t *d = calloc(1, sizeof *d);
 	if (!d)
