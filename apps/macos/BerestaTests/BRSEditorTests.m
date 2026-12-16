@@ -1,0 +1,379 @@
+#import <XCTest/XCTest.h>
+
+#import "App/BRSActions.h"
+#import "Core/BRSLibrary.h"
+#import "Editor/BRSEditorLayoutManager.h"
+#import "Editor/BRSEditorViewController.h"
+
+// the editor view controller off screen, kept in step with the core: the view's text is always
+// the core's (docs/api.md §8)
+@interface BRSEditorTests : XCTestCase
+@end
+
+@implementation BRSEditorTests {
+	NSString *_dir;
+	BRSLibrary *_lib;
+	NSMutableArray<NSWindow *> *_windows;
+}
+
+- (void)setUp {
+	_dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+	uint8_t key[BRS_KEY_LEN];
+	brs_key_generate(key);
+	NSError *error = nil;
+	_lib		   = [BRSLibrary openAtPath:[_dir stringByAppendingPathComponent:@"lib.db"]
+										key:[NSData dataWithBytes:key length:sizeof key]
+								 deviceName:@"test"
+									  error:&error];
+	XCTAssertNotNil(_lib, @"%@", error);
+	_windows = [NSMutableArray array];
+}
+
+- (void)tearDown {
+	for (NSWindow *w in _windows) {
+		((BRSEditorViewController *)w.contentViewController).noteID = nil;
+		w.contentViewController										= nil;
+		[w close];
+	}
+	[_windows removeAllObjects];
+	[self spin];
+	[_lib close];
+	[NSFileManager.defaultManager removeItemAtPath:_dir error:NULL];
+}
+
+// a few turns of the run loop: batches end on the next one
+- (void)spin {
+	[[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+- (NSString *)noteWithText:(NSString *)text {
+	NSError *error = nil;
+	NSString *note = [_lib createNoteInFolder:nil text:text error:&error];
+	XCTAssertNotNil(note, @"%@", error);
+	return note;
+}
+
+// an editor in a window that is never shown, its text view the first responder
+- (BRSEditorViewController *)editorOn:(NSString *)note {
+	BRSEditorViewController *vc = [[BRSEditorViewController alloc] initWithLibrary:_lib];
+	NSWindow *w					= [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 500)
+															  styleMask:NSWindowStyleMaskTitled
+																backing:NSBackingStoreBuffered
+																  defer:YES];
+	w.releasedWhenClosed		= NO;
+	w.contentViewController		= vc;
+	vc.noteID					= note;
+	[w makeFirstResponder:vc.textView];
+	[_windows addObject:w];
+	return vc;
+}
+
+- (NSString *)coreText:(NSString *)note {
+	return [_lib textOfNote:note error:NULL];
+}
+
+// the core's text of an open note is saved on every edit: compare it with the view
+- (void)assertInStep:(BRSEditorViewController *)vc note:(NSString *)note {
+	XCTAssertEqualObjects(vc.textView.string, [self coreText:note]);
+}
+
+- (void)type:(NSString *)s in:(BRSEditorViewController *)vc {
+	[vc.textView insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
+}
+
+- (void)testTypingKeepsTheCoreInStep {
+	NSString *note				= [self noteWithText:@""];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	XCTAssertTrue(tv.isEditable);
+	[self type:@"Привіт" in:vc];
+	[self type:@" 👋🏽 " in:vc];
+	[self type:@"світ 🇺🇦!" in:vc];
+	[self assertInStep:vc note:note];
+	XCTAssertEqualObjects(tv.string, @"Привіт 👋🏽 світ 🇺🇦!");
+
+	// replace a word, delete the emoji with its skin tone, edit through the storage
+	NSRange r = [tv.string rangeOfString:@"світ"];
+	[tv insertText:@"друже" replacementRange:r];
+	[self assertInStep:vc note:note];
+	r = [tv.string rangeOfString:@"👋🏽"];
+	[tv setSelectedRange:r];
+	[tv deleteBackward:nil];
+	[self assertInStep:vc note:note];
+	XCTAssertEqualObjects(tv.string, @"Привіт  друже 🇺🇦!");
+	[tv.textStorage replaceCharactersInRange:NSMakeRange(0, 0) withString:@"# "];
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[tv deleteBackward:nil];
+	[self assertInStep:vc note:note];
+	XCTAssertEqualObjects(tv.string, @"# Привіт  друже 🇺🇦");
+	// several edits in one batch of the storage: one replacement in the core
+	[tv.textStorage beginEditing];
+	[tv.textStorage replaceCharactersInRange:NSMakeRange(0, 2) withString:@""];
+	[tv.textStorage replaceCharactersInRange:NSMakeRange(tv.textStorage.length, 0) withString:@"\nдругий рядок"];
+	[tv.textStorage endEditing];
+	[self spin];
+	[self assertInStep:vc note:note];
+}
+
+- (void)testSecondEditorGetsRemoteEdits {
+	NSString *note			   = [self noteWithText:@"abc"];
+	BRSEditorViewController *a = [self editorOn:note];
+	BRSEditorViewController *b = [self editorOn:note];
+	// b's caret at its end: text a inserts right there goes after it, text before moves it
+	[b.textView setSelectedRange:NSMakeRange(3, 0)];
+	[a.textView setSelectedRange:NSMakeRange(3, 0)];
+	[self type:@"💡d" in:a];
+	XCTAssertEqualObjects(b.textView.string, @"abc💡d");
+	[a.textView setSelectedRange:NSMakeRange(0, 0)];
+	[self type:@"Ї" in:a];
+	XCTAssertEqualObjects(b.textView.string, @"Їabc💡d");
+	[self spin];
+	XCTAssertEqual(b.textView.selectedRange.location, 4u);
+	XCTAssertEqual(b.textView.selectedRange.length, 0u);
+	[self assertInStep:b note:note];
+
+	// and back
+	[b.textView setSelectedRange:NSMakeRange(b.textView.string.length, 0)];
+	[self type:@" кінець" in:b];
+	XCTAssertEqualObjects(a.textView.string, @"Їabc💡d кінець");
+	[self spin];
+	[self assertInStep:a note:note];
+}
+
+- (void)testUndoRedo {
+	NSString *note				= [self noteWithText:@"один"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	XCTAssertFalse(tv.allowsUndo);
+	[tv setSelectedRange:NSMakeRange(4, 0)];
+	[self type:@" два" in:vc];
+	NSMenuItem *undo = [[NSMenuItem alloc] initWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@""];
+	NSMenuItem *redo = [[NSMenuItem alloc] initWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@""];
+	XCTAssertTrue([(id)vc validateMenuItem:undo]);
+	XCTAssertFalse([(id)vc validateMenuItem:redo]);
+	[(id<BRSActions>)vc undo:nil];
+	XCTAssertEqualObjects(tv.string, @"один");
+	XCTAssertEqual(tv.selectedRange.location, 4u);
+	[self assertInStep:vc note:note];
+	XCTAssertTrue([(id)vc validateMenuItem:redo]);
+	[(id<BRSActions>)vc redo:nil];
+	XCTAssertEqualObjects(tv.string, @"один два");
+	XCTAssertEqualObjects([tv.string substringWithRange:tv.selectedRange], @" два");
+	[self assertInStep:vc note:note];
+	// the text view hands undo: to the core as well (the Edit menu goes to the first responder)
+	[tv doCommandBySelector:@selector(undo:)];
+	XCTAssertEqualObjects(tv.string, @"один");
+}
+
+- (void)testReturnContinuesAList {
+	NSString *note				= [self noteWithText:@"- [ ] хліб"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[tv doCommandBySelector:@selector(insertNewline:)];
+	XCTAssertEqualObjects(tv.string, @"- [ ] хліб\n- [ ] ");
+	XCTAssertEqual(tv.selectedRange.location, tv.string.length);
+	[self type:@"молоко" in:vc];
+	[self assertInStep:vc note:note];
+	// a plain line: the view breaks it itself
+	NSString *plain				= [self noteWithText:@"текст"];
+	BRSEditorViewController *pv = [self editorOn:plain];
+	[pv.textView setSelectedRange:NSMakeRange(2, 3)];
+	[pv.textView doCommandBySelector:@selector(insertNewline:)];
+	XCTAssertEqualObjects(pv.textView.string, @"те\n");
+	[self assertInStep:pv note:plain];
+}
+
+- (void)testTabIndentsAListItem {
+	NSString *list				= @"- один\n- два";
+	NSString *note				= [self noteWithText:list];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange([list rangeOfString:@"два"].location, 0)];
+	[tv doCommandBySelector:@selector(insertTab:)];
+	XCTAssertNotEqualObjects(tv.string, list);
+	XCTAssertTrue([tv.string hasSuffix:@"- два"]);
+	XCTAssertFalse([tv.string containsString:@"\t"]);
+	XCTAssertEqualObjects([tv.string substringFromIndex:tv.selectedRange.location], @"два");
+	[self assertInStep:vc note:note];
+	[tv doCommandBySelector:@selector(insertBacktab:)];
+	XCTAssertEqualObjects(tv.string, list);
+	// outside a list Tab is a tab, typed by the view
+	[tv setSelectedRange:NSMakeRange(0, 0)];
+	[(id<BRSActions>)vc formatBulletList:nil]; // "- " off
+	[tv setSelectedRange:NSMakeRange(0, 0)];
+	[tv doCommandBySelector:@selector(insertTab:)];
+	XCTAssertTrue([tv.string hasPrefix:@"\tодин"]);
+	[self assertInStep:vc note:note];
+}
+
+- (void)testFormatWrapsAndStylesBold {
+	NSString *note				= [self noteWithText:@"дуже важливо"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:[tv.string rangeOfString:@"важливо"]];
+	[(id<BRSActions>)vc formatBold:nil];
+	XCTAssertEqualObjects(tv.string, @"дуже **важливо**");
+	XCTAssertEqualObjects([tv.string substringWithRange:tv.selectedRange], @"важливо");
+	[self assertInStep:vc note:note];
+	NSFont *bold = [tv.textStorage attribute:NSFontAttributeName atIndex:[tv.string rangeOfString:@"важливо"].location effectiveRange:NULL];
+	NSFont *plain = [tv.textStorage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+	XCTAssertTrue(bold.fontDescriptor.symbolicTraits & NSFontDescriptorTraitBold);
+	XCTAssertFalse(plain.fontDescriptor.symbolicTraits & NSFontDescriptorTraitBold);
+	// the markers are dimmed, not hidden
+	NSColor *marker = [tv.textStorage attribute:NSForegroundColorAttributeName
+										atIndex:[tv.string rangeOfString:@"**"].location
+								 effectiveRange:NULL];
+	XCTAssertEqualObjects(marker, NSColor.tertiaryLabelColor);
+
+	// typed Markdown is styled on the next turn
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[self type:@"\n# Заголовок" in:vc];
+	[self spin];
+	NSFont *heading = [tv.textStorage attribute:NSFontAttributeName atIndex:tv.string.length - 1 effectiveRange:NULL];
+	XCTAssertGreaterThan(heading.pointSize, plain.pointSize);
+	// the size follows Format > Font
+	NSString *key = @"BRSEditorFontSize";
+	id saved	  = [NSUserDefaults.standardUserDefaults objectForKey:key];
+	[(id<BRSActions>)vc makeTextBigger:nil];
+	NSFont *bigger = [tv.textStorage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+	XCTAssertGreaterThan(bigger.pointSize, plain.pointSize);
+	[(id<BRSActions>)vc makeTextStandardSize:nil];
+	if (saved)
+		[NSUserDefaults.standardUserDefaults setObject:saved forKey:key];
+	else
+		[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+}
+
+- (void)testToggleTask {
+	NSString *note				= [self noteWithText:@"- [ ] купити хліб"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[(id<BRSActions>)vc toggleTaskAtCaret:nil];
+	XCTAssertEqualObjects(tv.string, @"- [x] купити хліб");
+	XCTAssertEqual(tv.selectedRange.location, tv.string.length);
+	[self assertInStep:vc note:note];
+	NSNumber *done = [tv.textStorage attribute:@"BRSTask" atIndex:3 effectiveRange:NULL];
+	XCTAssertEqualObjects(done, @YES);
+	NSNumber *strike = [tv.textStorage attribute:NSStrikethroughStyleAttributeName atIndex:tv.string.length - 1 effectiveRange:NULL];
+	XCTAssertEqual(strike.integerValue, NSUnderlineStyleSingle);
+	[(id<BRSActions>)vc undo:nil];
+	XCTAssertEqualObjects(tv.string, @"- [ ] купити хліб");
+	// a checklist from plain lines
+	NSString *plain				= [self noteWithText:@"чай"];
+	BRSEditorViewController *pv = [self editorOn:plain];
+	[(id<BRSActions>)pv formatChecklist:nil];
+	XCTAssertEqualObjects(pv.textView.string, @"- [ ] чай");
+}
+
+- (void)testClickOnCheckboxTogglesIt {
+	NSString *note				= [self noteWithText:@"Список\n- [ ] чай"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
+	const NSRange box = [tv.string rangeOfString:@"[ ]"];
+	NSRect r		  = [(BRSEditorLayoutManager *)tv.layoutManager checkboxRectForCharacterRange:box origin:tv.textContainerOrigin];
+	XCTAssertFalse(NSIsEmptyRect(r));
+	const NSPoint p = [tv convertPoint:NSMakePoint(NSMidX(r), NSMidY(r)) toView:nil];
+	// a mouse up queued first: if the click fell through, the text view's tracking ends on it
+	[NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+										location:p
+								   modifierFlags:0
+									   timestamp:0
+									windowNumber:tv.window.windowNumber
+										 context:nil
+									 eventNumber:0
+									  clickCount:1
+										pressure:0]
+			 atStart:NO];
+	[tv mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+									 location:p
+								modifierFlags:0
+									timestamp:0
+								 windowNumber:tv.window.windowNumber
+									  context:nil
+								  eventNumber:0
+								   clickCount:1
+									 pressure:1]];
+	XCTAssertEqualObjects(tv.string, @"Список\n- [x] чай");
+	[self assertInStep:vc note:note];
+	[self spin];
+}
+
+- (void)testMarkedTextHoldsComposition {
+	NSString *note				= [self noteWithText:@"a"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(1, 0)];
+	XCTAssertFalse(_lib.composing);
+	[tv setMarkedText:@"´" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+	XCTAssertTrue(tv.hasMarkedText);
+	XCTAssertTrue(_lib.composing);
+	// the marked text is in the storage, so in the core too
+	[self assertInStep:vc note:note];
+	// no commands meanwhile
+	NSMenuItem *bold = [[NSMenuItem alloc] initWithTitle:@"Bold" action:@selector(formatBold:) keyEquivalent:@""];
+	XCTAssertFalse([(id)vc validateMenuItem:bold]);
+	[tv insertText:@"é" replacementRange:NSMakeRange(NSNotFound, 0)];
+	XCTAssertFalse(tv.hasMarkedText);
+	XCTAssertFalse(_lib.composing);
+	XCTAssertEqualObjects(tv.string, @"aé");
+	[self assertInStep:vc note:note];
+
+	// closing the note in the middle of a composition ends it
+	[tv setMarkedText:@"に" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+	XCTAssertTrue(_lib.composing);
+	vc.noteID = nil;
+	XCTAssertFalse(_lib.composing);
+}
+
+- (void)testFailedReplacePutsTheViewBack {
+	NSString *note				= [self noteWithText:@"🙂 ok"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	// between the halves of a surrogate pair: the core refuses and sends the view back
+	[tv.textStorage replaceCharactersInRange:NSMakeRange(1, 0) withString:@"x"];
+	[self spin];
+	XCTAssertEqualObjects(tv.string, @"🙂 ok");
+	[self assertInStep:vc note:note];
+	// half a pair deleted
+	[tv.textStorage replaceCharactersInRange:NSMakeRange(1, 1) withString:@""];
+	[self spin];
+	XCTAssertEqualObjects(tv.string, @"🙂 ok");
+	// typing goes on as usual afterwards
+	[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+	[self type:@"!" in:vc];
+	XCTAssertEqualObjects([self coreText:note], @"🙂 ok!");
+}
+
+- (void)testTrashedNoteIsReadOnlyAndPurgedNoteEmpties {
+	NSString *note				= [self noteWithText:@"нотатка"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	XCTAssertTrue(vc.textView.isEditable);
+	[(id<BRSActions>)vc trashNote:nil];
+	XCTAssertFalse(vc.textView.isEditable);
+	XCTAssertEqualObjects(vc.textView.string, @"нотатка");
+	XCTAssertTrue([_lib purgeNote:note error:NULL]);
+	[self spin];
+	XCTAssertNil(vc.noteID);
+	XCTAssertEqualObjects(vc.textView.string, @"");
+	XCTAssertTrue(vc.textView.enclosingScrollView.isHidden);
+}
+
+- (void)testOpeningAnotherNoteClosesTheFirst {
+	NSString *one				= [self noteWithText:@"перша"];
+	NSString *two				= [self noteWithText:@"друга"];
+	BRSEditorViewController *vc = [self editorOn:one];
+	vc.noteID					= two;
+	XCTAssertEqualObjects(vc.textView.string, @"друга");
+	[vc.textView setSelectedRange:NSMakeRange(0, 0)];
+	[self type:@"Ще " in:vc];
+	XCTAssertEqualObjects([self coreText:two], @"Ще друга");
+	XCTAssertEqualObjects([self coreText:one], @"перша");
+	vc.noteID = nil;
+	XCTAssertTrue(vc.textView.enclosingScrollView.isHidden);
+	XCTAssertFalse(vc.textView.isEditable);
+}
+
+@end
