@@ -98,7 +98,7 @@ int brs_lib_flush(brs_lib_t *lib);
 enum BRS_CLOSED_ENUM brs_change_t {
 	BRS_CHANGE_NOTE = 1,   // a note was created, changed, moved, pinned, trashed or restored
 	BRS_CHANGE_NOTE_GONE,  // a note was purged
-	BRS_CHANGE_FOLDER,	   // a folder was created, renamed, reordered, merged or deleted, or its count changed
+	BRS_CHANGE_FOLDER,	   // a folder was created, renamed, reordered, merged or deleted
 	BRS_CHANGE_TAGS,	   // the set of tags or their counts changed
 	BRS_CHANGE_ATTACHMENT, // an attachment arrived (downloaded) and can be shown
 };
