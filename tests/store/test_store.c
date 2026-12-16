@@ -2128,6 +2128,34 @@ TEST(restored_backup) {
 	peer_close(&b);
 }
 
+static int count_hit(void *arg, const struct brs_search_hit_t *h) {
+	++*(int *)arg;
+	return 0;
+}
+
+TEST(search_index_rebuilt) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, "lib.db"));
+	char db[300];
+	snprintf(db, sizeof db, "%s/lib.db", a.dir);
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "мʼята і кіт", strlen("мʼята і кіт"), &n));
+	brs_store_close(a.s);
+	// the index made anew and the app stopped before it was filled (as an older version could)
+	sqlite3 *raw;
+	CHECK_EQ_INT(sqlite3_open(db, &raw), SQLITE_OK);
+	CHECK_EQ_INT(sqlite3_exec(raw, "DROP TABLE search_fts; DROP TABLE search_note; DELETE FROM meta WHERE key = 'search_indexed'", NULL,
+						 NULL, NULL),
+			SQLITE_OK);
+	CHECK_EQ_INT(brs_search_init(raw), BRS_DONE);
+	sqlite3_close(raw);
+	CHECK_OK(reopen_at(&a, db));
+	int h = 0;
+	CHECK_OK(brs_store_search(a.s, "кіт", strlen("кіт"), 0, false, count_hit, &h));
+	CHECK_EQ_INT(h, 1);
+	peer_close(&a);
+}
+
 int main(void) {
 	RUN(open_reopen);
 	RUN(folders_crud);
@@ -2158,5 +2186,6 @@ int main(void) {
 	RUN(merge_into_deleted_folder);
 	RUN(doc_undo_deletes);
 	RUN(restored_backup);
+	RUN(search_index_rebuilt);
 	return test_summary();
 }

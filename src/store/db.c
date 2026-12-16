@@ -595,15 +595,21 @@ static int open_db(brs_store_t *s, const struct brs_store_cfg_t *cfg) {
 		return BRS_ERR_DB;
 	BRS_TRY(migrate(s));
 	BRS_TRY(load_identity(s));
-	const int created = brs_search_init(s->db);
-	BRS_TRY(created);
-	if (created == BRS_DONE) {
-		// a new (or rebuilt) index: every note goes in again
-		BRS_TRY(store_txn_begin(s));
-		BRS_TRY(store_txn_end(s, store_reindex_all(s)));
-		s->n_events = 0;
+	// the index tables and their content in one transaction: a new (or rebuilt) index gets every
+	// note, and if the app is stopped before that commits, the next open starts over
+	// (meta search_indexed says that a complete reindex committed: a database whose tables were
+	// made without one, by an older version, gets it now)
+	BRS_TRY(store_txn_begin(s));
+	int64_t indexed = 0;
+	rc				= brs_search_init(s->db);
+	if (rc >= 0 && store_meta_get_int(s, "search_indexed", &indexed) == BRS_ERR_NOTFOUND)
+		indexed = 0;
+	if (rc == BRS_DONE || (rc >= 0 && !indexed)) {
+		rc = store_reindex_all(s);
+		if (rc >= 0)
+			rc = store_meta_set_int(s, "search_indexed", 1);
 	}
-	return BRS_OK;
+	return store_txn_end(s, rc);
 }
 
 int brs_store_open(const struct brs_store_cfg_t *cfg, brs_store_t **out) {

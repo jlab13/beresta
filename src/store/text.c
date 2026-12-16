@@ -287,15 +287,18 @@ int store_reindex_all(brs_store_t *s) {
 		store_col_id(st, 0, &id);
 		brs_text_t *t;
 		int64_t upto;
-		if ((rc = store_text_load(s, &id, &t, &upto)) < 0)
-			break;
-		brs_buf_reset(&text);
-		rc = brs_text_read(t, &text);
-		brs_text_free(t);
-		if (rc >= 0)
-			rc = brs_buf_cstr(&text);
-		if (rc >= 0)
-			rc = store_derive(s, &id, (const char *)text.data, text.len, s->md, false);
+		if ((rc = store_text_load(s, &id, &t, &upto)) >= 0) {
+			brs_buf_reset(&text);
+			rc = brs_text_read(t, &text);
+			brs_text_free(t);
+			if (rc >= 0)
+				rc = brs_buf_cstr(&text);
+			if (rc >= 0)
+				rc = store_derive(s, &id, (const char *)text.data, text.len, s->md, false);
+		}
+		// a note whose text cannot be read stays out; the others go in all the same
+		if (rc == BRS_ERR_CORRUPT || rc == BRS_ERR_VERSION || rc == BRS_ERR_MISSING || rc == BRS_ERR_INVALID)
+			rc = BRS_OK;
 		if (rc < 0)
 			break;
 	}
