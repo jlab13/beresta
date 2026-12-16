@@ -34,6 +34,8 @@ static int engine(brs_lib_t *lib) {
 	return rc < 0 ? rc : BRS_OK;
 }
 
+void api_worker_stop(brs_lib_t *lib) { (void)lib; }
+
 void api_sync_free(brs_lib_t *lib) {
 	brs_sync_free(lib->sync);
 	lib->sync = NULL;
@@ -51,7 +53,11 @@ int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags) {
 int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req) { return lib->sync ? brs_sync_next(lib->sync, req) : BRS_ERR_STATE; }
 
 int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp) {
-	return lib->sync ? brs_sync_complete(lib->sync, id, resp) : BRS_ERR_STATE;
+	if (!lib->sync)
+		return BRS_ERR_STATE;
+	const int rc = brs_sync_complete(lib->sync, id, resp);
+	api_docs_settle(lib);
+	return rc;
 }
 
 int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *stats) {
@@ -168,6 +174,7 @@ int brs_lib_sync(brs_lib_t *lib, const char *uri, unsigned flags, struct brs_syn
 			return rc;
 	}
 	const int rc = brs_transport_sync(lib->storage->t, lib->sync, flags);
+	api_docs_settle(lib);
 	brs_lib_sync_result(lib, stats);
 	return rc;
 }

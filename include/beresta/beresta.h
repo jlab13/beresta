@@ -13,11 +13,12 @@
  *   negative enum brs_err_t (errors.h) on failure; brs_strerror() describes it.
  * - Strings are UTF-8, NUL-terminated unless a length is given. Ids of notes, folders and
  *   attachments are 32 lowercase hex characters (char[BRS_ID_LEN + 1]).
- * - Strings and arrays handed to a callback are valid during the callback only; those returned
- *   through out-parameters are valid until the next call on the same handle unless said otherwise.
- * - A brs_lib_t and the editors and syncs made from it must be used from one thread at a time
- *   (on Apple: one actor or serial queue). Callbacks are called on that thread, from within the
- *   call that caused them.
+ * - Strings and arrays handed to a callback are valid during the callback only. Those returned
+ *   through out-parameters (brs_editor_text, brs_editor_spans) are valid until the next call on
+ *   the library or any of its handles: a sync step, for one, changes the text of open editors.
+ * - A brs_lib_t and the editors made from it must be used from one thread at a time (on Apple:
+ *   one actor or serial queue). Callbacks are called on that thread, from within the call that
+ *   caused them. A callback must not close the library or an editor.
  * - Times are milliseconds since the Unix epoch.
  * ========================================================= */
 
@@ -46,10 +47,12 @@ extern "C" {
  * ========================================================= */
 
 void brs_key_generate(uint8_t key[BRS_KEY_LEN]);
-// the recovery key text: 55 characters in groups of 5 ("XXXXX-XXXXX-..."), into out (at least
-// 72 bytes with the NUL)
+// the recovery key text: 55 characters of Crockford base32 in groups of 5 joined by dashes
+// ("XXXXX-XXXXX-...", BRS_RECOVERY_LEN characters), into out (cap at least BRS_RECOVERY_LEN + 1)
+#define BRS_RECOVERY_LEN 65
 int brs_key_to_recovery(const uint8_t key[BRS_KEY_LEN], char *out, size_t cap);
-// BRS_ERR_INVALID for a typo (the text has a checksum)
+// BRS_ERR_INVALID for a typo (the text has a checksum); spaces, line breaks and dashes are
+// ignored, O reads as 0 and I, L as 1
 int brs_key_from_recovery(const char *text, uint8_t key[BRS_KEY_LEN]);
 
 
@@ -102,6 +105,8 @@ typedef int (*brs_folder_cb)(void *arg, const struct brs_folder_t *folder);
 
 // the folders in their order, the default one first; a callback returning non-zero stops
 int brs_folders(brs_lib_t *lib, brs_folder_cb cb, void *arg);
+// BRS_ERR_CONFLICT if a folder of that name exists (compared case-insensitively),
+// BRS_ERR_INVALID for an empty name
 int brs_folder_create(brs_lib_t *lib, const char *name, char id[BRS_ID_LEN + 1]);
 int brs_folder_rename(brs_lib_t *lib, const char *id, const char *name);
 // put the folder before the folder `before` (NULL: at the end)
@@ -175,6 +180,24 @@ int brs_search(brs_lib_t *lib, const char *query, uint32_t limit, brs_note_cb cb
  *
  * Positions are in the unit chosen at open: UTF-16 code units for UIKit/AppKit (NSString),
  * code points (characters) for GTK.
+ *
+ * The UI applies the user's edits to its text view itself and then tells the core with
+ * brs_editor_replace(). Every change it did not type (another device's edit, undo, redo,
+ * toggle_task, attach, another window's edit of the same note) comes through the remote-edit
+ * callback, already made in the note: the UI applies it to its view as it is, without calling
+ * brs_editor_replace(). So the view and the core always have the same text.
+ *
+ * A note may be open in several editors (two windows): they share it, an edit made through one
+ * reaches the others through their remote-edit callbacks, each in its own unit, and undo is the
+ * note's.
+ *
+ * Inside the remote-edit callback the UI only applies the change to its view (brs_editor_text
+ * and brs_editor_length may be read there); the other editor calls return BRS_ERR_STATE there.
+ * Ask for the spans after the call that brought the changes returned (brs_lib_sync_complete,
+ * brs_editor_undo, ...).
+ *
+ * After brs_lib_close() an editor still open is detached: its calls return BRS_ERR_STATE
+ * (brs_editor_length 0) and brs_editor_close() frees it.
  * ========================================================= */
 
 typedef struct brs_editor_t brs_editor_t;
@@ -216,35 +239,52 @@ struct brs_span_t {
 	unsigned level;
 };
 
-// a change the UI did not type itself (another device's edit, undo, redo, toggle_task, attach),
-// already made in the note: replace del units at pos with ins (UTF-8, ins_len bytes). The UI
-// applies it to its text view as it is, in order, without calling brs_editor_replace
+// a change the UI did not type itself, already made in the note: replace del units at pos with
+// ins (UTF-8, ins_len bytes). The UI applies it to its text view as it is, in order, without
+// calling brs_editor_replace()
 typedef void (*brs_remote_edit_cb)(void *arg, size_t pos, size_t del, const char *ins, size_t ins_len);
 
+// BRS_ERR_NOTFOUND if the note is unknown or purged
 int brs_editor_open(brs_lib_t *lib, const char *note, enum brs_unit_t unit, brs_editor_t **ed);
-// saves and closes
+// saves and closes (the note stays open while another editor has it)
 void brs_editor_close(brs_editor_t *ed);
 void brs_editor_on_remote_edit(brs_editor_t *ed, brs_remote_edit_cb cb, void *arg);
-// the whole text; valid until the next call on the editor
+// the whole text; valid until the next call on the library or any of its handles
 int brs_editor_text(brs_editor_t *ed, const char **text, size_t *len);
 // the length in the editor's unit
 size_t brs_editor_length(brs_editor_t *ed);
-// replace del units at pos with ins (ins_len bytes of UTF-8, may be 0): every edit of the user
+// the user replaced del units at pos with ins (ins_len bytes of UTF-8, may be 0) in the view:
+// every edit of the user, after the view has it.
+// On failure the core's text stays as it was, and unless the arguments were invalid
+// (BRS_ERR_INVALID: ins NULL with ins_len, not UTF-8; BRS_ERR_RANGE: pos + del past the end) the
+// remote-edit callback has put the view back to the core's text with one change over the whole
+// view. BRS_ERR_RANGE also when pos or pos + del falls between the two halves of a surrogate pair
+// (the view was put back); BRS_ERR_STATE if the note was purged
 int brs_editor_replace(brs_editor_t *ed, size_t pos, size_t del, const char *ins, size_t ins_len);
 // the styles of the whole text, sorted by start, outer before inner; valid until the next call
+// on the library or any of its handles
 int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *n);
+
 // undo and redo own edits (never another device's); the UI's own undo manager stays off.
-// BRS_DONE when there is nothing to undo / redo. *pos gets where the cursor goes
-int brs_editor_undo(brs_editor_t *ed, size_t *pos);
-int brs_editor_redo(brs_editor_t *ed, size_t *pos);
+// BRS_DONE when there is nothing to undo / redo. [*start, *end) is the text that came back (empty
+// where text went away): the UI selects it, or puts the caret at *end
+int brs_editor_undo(brs_editor_t *ed, size_t *start, size_t *end);
+int brs_editor_redo(brs_editor_t *ed, size_t *start, size_t *end);
 bool brs_editor_can_undo(brs_editor_t *ed);
 bool brs_editor_can_redo(brs_editor_t *ed);
+// cb is called whenever can_undo or can_redo of the note changes (the Edit menu), by any of its
+// editors, by sync (a purge clears the history) or by a failed edit
+void brs_editor_on_undo_state(brs_editor_t *ed, void (*cb)(void *arg, bool can_undo, bool can_redo), void *arg);
 // end the current undo group (the core also groups by pauses in typing)
 void brs_editor_break_undo(brs_editor_t *ed);
-// tick or untick the task whose checkbox is at pos (any position inside "[ ]")
+
+// tick or untick the task whose checkbox is at pos (any position inside "[ ]"); BRS_ERR_NOTFOUND
+// if there is none
 int brs_editor_toggle_task(brs_editor_t *ed, size_t pos);
 // insert an attachment at pos as ![name](blob:<id>) (an image) or [name](blob:<id>), and add the
-// file to the library (encrypted copy); the thumbnail is optional (JPEG/PNG bytes made by the UI)
+// file to the library (an encrypted copy: the file may go away afterwards). The thumbnail is
+// optional (JPEG or PNG bytes made by the UI, kept as "<name>.thumb.jpg" or ".png"). Encrypting a
+// large file takes a while on the library's thread
 int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *thumb,
 		size_t thumb_len, uint32_t width, uint32_t height);
 

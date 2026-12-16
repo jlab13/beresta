@@ -1,3 +1,4 @@
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,7 +93,7 @@ TEST(keys) {
 	brs_key_generate(k);
 	char text[80];
 	CHECK_OK(brs_key_to_recovery(k, text, sizeof text));
-	CHECK_EQ_INT((int)strlen(text), 65);
+	CHECK_EQ_INT((int)strlen(text), BRS_RECOVERY_LEN);
 	CHECK_OK(brs_key_from_recovery(text, back));
 	CHECK(!memcmp(back, k, sizeof k));
 	char small[64];
@@ -270,8 +271,6 @@ TEST(editor_units) {
 
 	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_CODEPOINT, &ed));
 	CHECK_EQ_INT((int)brs_editor_length(ed), 2);
-	brs_editor_t *again;
-	CHECK_EQ_INT(brs_editor_open(lib, note, BRS_UNIT_CODEPOINT, &again), BRS_ERR_BUSY);
 	brs_editor_close(ed);
 	brs_lib_close(lib);
 }
@@ -316,18 +315,22 @@ TEST(editor_undo_and_spans) {
 	CHECK_OK(brs_editor_text(ed, &text, NULL));
 	CHECK(strstr(text, "- [x] 🍎") != NULL);
 
-	// undo takes back the tick, then the typing
-	size_t pos;
-	CHECK_OK(brs_editor_undo(ed, &pos));
+	// undo takes back the tick (the 'x' at 10 becomes ' ' again: selected), then the typing
+	size_t start, end;
+	CHECK_OK(brs_editor_undo(ed, &start, &end));
 	check_ui(ed, &r);
 	CHECK(strstr(text = r.ui.data ? (const char *)r.ui.data : "", "- [ ] 🍎") != NULL);
+	CHECK_EQ_INT((int)start, 10);
+	CHECK_EQ_INT((int)end, 11);
 	while (brs_editor_can_undo(ed))
-		CHECK_OK(brs_editor_undo(ed, &pos));
+		CHECK_OK(brs_editor_undo(ed, &start, &end));
 	check_ui(ed, &r);
 	CHECK_EQ_INT((int)r.ui.len, 0);
-	CHECK_EQ_INT(brs_editor_undo(ed, &pos), BRS_DONE);
+	CHECK_EQ_INT((int)start, 0);
+	CHECK_EQ_INT((int)end, 0);
+	CHECK_EQ_INT(brs_editor_undo(ed, &start, &end), BRS_DONE);
 	CHECK(brs_editor_can_redo(ed));
-	CHECK_OK(brs_editor_redo(ed, &pos));
+	CHECK_OK(brs_editor_redo(ed, NULL, NULL));
 	check_ui(ed, &r);
 
 	brs_editor_close(ed);
@@ -386,6 +389,403 @@ TEST(editor_remote) {
 	brs_lib_close(a);
 	brs_lib_close(b);
 }
+
+/* =========================================================
+ * the editor's failures, as a text view sees them
+ * ========================================================= */
+
+// a text view as an array of units: UTF-16 code units as NSString keeps it (half a surrogate pair
+// included), or code points as GTK counts them
+struct view_t {
+	enum brs_unit_t unit;
+	uint32_t *u;
+	size_t n, cap;
+	int calls;
+};
+
+static size_t to_units(enum brs_unit_t unit, const char *s, size_t len, uint32_t *out) {
+	size_t n = 0;
+	for (size_t i = 0; i < len;) {
+		uint32_t c;
+		const size_t k = brs_utf8_decode((const uint8_t *)s + i, len - i, &c);
+		i += k ? k : 1;
+		if (c >= 0x10000 && unit == BRS_UNIT_UTF16) {
+			if (out) {
+				out[n]	   = 0xd800 | ((c - 0x10000) >> 10);
+				out[n + 1] = 0xdc00 | ((c - 0x10000) & 0x3ff);
+			}
+			n += 2;
+		} else {
+			if (out)
+				out[n] = c;
+			n++;
+		}
+	}
+	return n;
+}
+
+static void view_replace(struct view_t *v, size_t pos, size_t del, const char *ins, size_t len) {
+	const size_t k = to_units(v->unit, ins, len, NULL);
+	if (pos > v->n || del > v->n - pos) {
+		fprintf(stderr, "  view_replace(%zu, %zu) past the end %zu\n", pos, del, v->n);
+		CHECK(false);
+		return;
+	}
+	if (v->n - del + k > v->cap) {
+		v->cap = (v->n - del + k) * 2 + 16;
+		v->u   = realloc(v->u, v->cap * sizeof *v->u);
+	}
+	memmove(v->u + pos + k, v->u + pos + del, (v->n - pos - del) * sizeof *v->u);
+	to_units(v->unit, ins, len, v->u + pos);
+	v->n = v->n - del + k;
+}
+
+static void view_set(struct view_t *v, enum brs_unit_t unit, const char *s) {
+	v->unit = unit;
+	v->n	= 0;
+	view_replace(v, 0, 0, s, strlen(s));
+}
+
+static void on_view(void *arg, size_t pos, size_t del, const char *ins, size_t len) {
+	struct view_t *v = arg;
+	v->calls++;
+	view_replace(v, pos, del, ins, len);
+}
+
+// the view and the core have the same text
+static bool view_same(brs_editor_t *ed, const struct view_t *v) {
+	const char *text;
+	size_t len;
+	if (brs_editor_text(ed, &text, &len) < 0)
+		return false;
+	uint32_t *u		= malloc((len + 1) * sizeof *u);
+	const size_t n	= to_units(v->unit, text, len, u);
+	const bool same = n == v->n && brs_editor_length(ed) == n && !memcmp(u, v->u, n * sizeof *u);
+	free(u);
+	return same;
+}
+
+// NSString can delete or insert between the halves of a surrogate pair: the core refuses and
+// puts the view back
+TEST(editor_surrogates) {
+	brs_lib_t *lib = open_lib("surrogates");
+	CHECK(lib);
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "a😀b", note));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	struct view_t v = {0};
+	view_set(&v, BRS_UNIT_UTF16, "a😀b");
+	brs_editor_on_remote_edit(ed, on_view, &v);
+
+	view_replace(&v, 2, 1, "", 0); // the low half
+	CHECK_EQ_INT(brs_editor_replace(ed, 2, 1, NULL, 0), BRS_ERR_RANGE);
+	CHECK_EQ_INT(v.calls, 1);
+	CHECK(view_same(ed, &v));
+	view_replace(&v, 2, 0, "x", 1);
+	CHECK_EQ_INT(brs_editor_replace(ed, 2, 0, "x", 1), BRS_ERR_RANGE);
+	CHECK_EQ_INT(v.calls, 2);
+	CHECK(view_same(ed, &v));
+	view_replace(&v, 1, 1, "y", 1); // the high half
+	CHECK_EQ_INT(brs_editor_replace(ed, 1, 1, "y", 1), BRS_ERR_RANGE);
+	CHECK(view_same(ed, &v));
+	brs_cursor_t cur;
+	CHECK_EQ_INT(brs_editor_cursor_save(ed, 2, &cur), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_editor_toggle_task(ed, 2), BRS_ERR_RANGE);
+	// past the end: the arguments do not describe the view, nothing comes back
+	const int calls = v.calls;
+	CHECK_EQ_INT(brs_editor_replace(ed, 5, 0, "x", 1), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_editor_replace(ed, 0, 0, "\xff", 1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(v.calls, calls);
+	// the whole pair is fine
+	view_replace(&v, 1, 2, "", 0);
+	CHECK_OK(brs_editor_replace(ed, 1, 2, NULL, 0));
+	CHECK(view_same(ed, &v));
+	brs_editor_close(ed);
+	free(v.u);
+	brs_lib_close(lib);
+}
+
+static void undo_seen(void *arg, bool can_undo, bool can_redo) {
+	int *st = arg;
+	st[0]	= can_undo;
+	st[1]	= can_redo;
+	st[2]++;
+}
+
+// the UI typed into its view, then the core could not store the edit: the view gets the core's
+// text back in one change, and the two stay in step
+static void failed_edit(brs_lib_t *lib, enum brs_unit_t unit, const char *what, void (*arm)(brs_lib_t *), void (*disarm)(brs_lib_t *)) {
+	fprintf(stderr, "  %s, %s\n", what, unit == BRS_UNIT_UTF16 ? "UTF-16" : "code points");
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "😀 start", note));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(lib, note, unit, &ed));
+	struct view_t v = {0};
+	view_set(&v, unit, "😀 start");
+	brs_editor_on_remote_edit(ed, on_view, &v);
+	int undo[3] = {0};
+	brs_editor_on_undo_state(ed, undo_seen, undo);
+	// something to undo first: the failure inside a transaction clears the history
+	const size_t at = brs_editor_length(ed);
+	view_replace(&v, at, 0, "!", 1);
+	CHECK_OK(brs_editor_replace(ed, at, 0, "!", 1));
+	CHECK_EQ_INT(undo[0], 1);
+	CHECK(view_same(ed, &v));
+
+	static char big[20000];
+	memset(big, 'q', sizeof big - 1);
+	const char *pastes[] = {"😀😀", big};
+	for (size_t i = 0; i < BRS_ARRAY_SIZE(pastes); i++) {
+		const size_t end = v.n;
+		view_replace(&v, v.n, 0, pastes[i], strlen(pastes[i]));
+		arm(lib);
+		const int calls = v.calls;
+		const int rc	= brs_editor_replace(ed, end, 0, pastes[i], strlen(pastes[i]));
+		disarm(lib);
+		CHECK(rc < 0);
+		CHECK_EQ_INT(v.calls, calls + 1);
+		CHECK(view_same(ed, &v));
+		const char *text;
+		CHECK_OK(brs_editor_text(ed, &text, NULL));
+		CHECK_EQ_STR(text, "😀 start!");
+	}
+	// typing goes on as before
+	const size_t end = brs_editor_length(ed);
+	view_replace(&v, end, 0, "x", 1);
+	CHECK_OK(brs_editor_replace(ed, end, 0, "x", 1));
+	view_replace(&v, 2, 0, "y", 1);
+	CHECK_OK(brs_editor_replace(ed, 2, 0, "y", 1));
+	CHECK(view_same(ed, &v));
+	const struct brs_span_t *spans;
+	size_t n;
+	CHECK_OK(brs_editor_spans(ed, &spans, &n));
+	CHECK(undo[2] >= 1);
+	CHECK_EQ_INT(undo[0], (int)brs_editor_can_undo(ed));
+	brs_editor_close(ed);
+	free(v.u);
+}
+
+// BEGIN fails (the database is read-only): the store reports nothing
+static void read_only(brs_lib_t *lib) { sqlite3_exec(brs_store_db(lib->store), "PRAGMA query_only = 1", NULL, NULL, NULL); }
+static void writable(brs_lib_t *lib) { sqlite3_exec(brs_store_db(lib->store), "PRAGMA query_only = 0", NULL, NULL, NULL); }
+
+// a write inside the transaction fails: the store reloads the text and reports it
+static void ops_fail(brs_lib_t *lib) {
+	CHECK_EQ_INT(sqlite3_exec(brs_store_db(lib->store),
+						 "CREATE TEMP TRIGGER fail BEFORE INSERT ON main.ops BEGIN SELECT RAISE(ABORT, 'test'); END", NULL, NULL, NULL),
+			SQLITE_OK);
+}
+static void ops_work(brs_lib_t *lib) { sqlite3_exec(brs_store_db(lib->store), "DROP TRIGGER temp.fail", NULL, NULL, NULL); }
+
+TEST(editor_failed_edit) {
+	brs_lib_t *lib = open_lib("failed");
+	CHECK(lib);
+	for (int unit = BRS_UNIT_UTF16; unit <= BRS_UNIT_CODEPOINT; unit++) {
+		failed_edit(lib, unit, "read-only database", read_only, writable);
+		failed_edit(lib, unit, "write fails in the transaction", ops_fail, ops_work);
+	}
+
+	// purged under the editor: BRS_ERR_STATE, the view is put back too
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "gone", note));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	struct view_t v = {0};
+	view_set(&v, BRS_UNIT_UTF16, "gone");
+	brs_editor_on_remote_edit(ed, on_view, &v);
+	CHECK_OK(brs_note_trash(lib, note));
+	CHECK_OK(brs_note_purge(lib, note));
+	view_replace(&v, 4, 0, "?", 1);
+	CHECK_EQ_INT(brs_editor_replace(ed, 4, 0, "?", 1), BRS_ERR_STATE);
+	CHECK(view_same(ed, &v));
+	brs_editor_close(ed);
+	free(v.u);
+	brs_lib_close(lib);
+}
+
+// Swift frees objects in no set order: the library may go before its editors
+TEST(editor_outlives_library) {
+	brs_lib_t *lib = open_lib("order");
+	CHECK(lib);
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "x", note));
+	brs_editor_t *ed, *ed2;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_CODEPOINT, &ed2));
+	CHECK_OK(brs_editor_replace(ed, 1, 0, "y", 1));
+	brs_lib_close(lib);
+	const char *text;
+	CHECK_EQ_INT(brs_editor_text(ed, &text, NULL), BRS_ERR_STATE);
+	CHECK_EQ_INT(brs_editor_replace(ed, 0, 0, "z", 1), BRS_ERR_STATE);
+	size_t start, end;
+	CHECK_EQ_INT(brs_editor_undo(ed, &start, &end), BRS_ERR_STATE);
+	CHECK(!brs_editor_can_undo(ed));
+	CHECK_EQ_INT((int)brs_editor_length(ed), 0);
+	brs_editor_break_undo(ed);
+	brs_editor_close(ed);
+	brs_editor_close(ed2);
+
+	// the edit was saved when the library closed
+	lib = open_lib("order");
+	CHECK(lib);
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	CHECK_OK(brs_editor_text(ed, &text, NULL));
+	CHECK_EQ_STR(text, "xy");
+	brs_editor_close(ed);
+	brs_lib_close(lib);
+}
+
+
+/* =========================================================
+ * two editors of one note, undo for the menu
+ * ========================================================= */
+
+// a second window on the same note: each sees the other's typing as remote edits in its own unit
+TEST(editor_shared) {
+	brs_lib_t *lib = open_lib("shared");
+	CHECK(lib);
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "😀 спільна", note));
+	brs_editor_t *a, *b;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &a));
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_CODEPOINT, &b));
+	struct view_t va = {0};
+	view_set(&va, BRS_UNIT_UTF16, "😀 спільна");
+	brs_editor_on_remote_edit(a, on_view, &va);
+	struct remote_t rb = {.ui = BRS_BUF_INIT, .unit = BRS_UNIT_CODEPOINT};
+	brs_buf_append(&rb.ui, "😀 спільна", strlen("😀 спільна"));
+	brs_buf_cstr(&rb.ui);
+	brs_editor_on_remote_edit(b, on_remote, &rb);
+	int ua[3] = {0}, ub[3] = {0};
+	brs_editor_on_undo_state(a, undo_seen, ua);
+	brs_editor_on_undo_state(b, undo_seen, ub);
+
+	// a types after the emoji (UTF-16 offset 2): b hears it at code point 1
+	view_replace(&va, 2, 0, "👋", strlen("👋"));
+	CHECK_OK(brs_editor_replace(a, 2, 0, "👋", strlen("👋")));
+	CHECK_EQ_INT(va.calls, 0);
+	CHECK_EQ_INT(rb.calls, 1);
+	CHECK(view_same(a, &va));
+	check_ui(b, &rb);
+	CHECK(ua[0] && ub[0] && ua[2] == 1 && ub[2] == 1);
+
+	// b types at its end, a hears it
+	const size_t end = brs_editor_length(b);
+	apply_units(&rb.ui, BRS_UNIT_CODEPOINT, end, 0, " нотатка", strlen(" нотатка"));
+	CHECK_OK(brs_editor_replace(b, end, 0, " нотатка", strlen(" нотатка")));
+	CHECK_EQ_INT(va.calls, 1);
+	CHECK(view_same(a, &va));
+	check_ui(b, &rb);
+
+	// undo is the note's: undone from a, both see it
+	brs_editor_break_undo(a);
+	size_t start, stop;
+	CHECK_OK(brs_editor_undo(a, &start, &stop));
+	CHECK(view_same(a, &va));
+	check_ui(b, &rb);
+	const char *text;
+	CHECK_OK(brs_editor_text(b, &text, NULL));
+	CHECK_EQ_STR(text, "😀 спільна");
+	CHECK(!ua[0] && ua[1] && !ub[0] && ub[1]);
+	CHECK_OK(brs_editor_redo(b, &start, &stop));
+	CHECK(view_same(a, &va));
+	check_ui(b, &rb);
+	CHECK_EQ_INT((int)start, 1);
+	CHECK_EQ_INT((int)stop, (int)brs_editor_length(b));
+
+	// spans and cursors of each are in its own unit
+	const struct brs_span_t *sa, *sb;
+	size_t na, nb;
+	CHECK_OK(brs_editor_spans(a, &sa, &na));
+	CHECK_OK(brs_editor_spans(b, &sb, &nb));
+	CHECK_EQ_INT((int)na, (int)nb);
+
+	// an attachment through b: both get the link
+	char file[512];
+	snprintf(file, sizeof file, "%s/shared.txt", tmp_dir);
+	FILE *f = fopen(file, "w");
+	fputs("hello", f);
+	fclose(f);
+	CHECK_OK(brs_editor_attach(b, 0, file, "a.txt", "text/plain", NULL, 0, 0, 0));
+	CHECK(view_same(a, &va));
+	check_ui(b, &rb);
+
+	// a closes: b goes on alone; a fresh editor joins with the current text
+	brs_editor_close(a);
+	CHECK_OK(brs_editor_replace(b, 0, 0, "#", 1));
+	apply_units(&rb.ui, BRS_UNIT_CODEPOINT, 0, 0, "#", 1);
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &a));
+	const char *ta;
+	CHECK_OK(brs_editor_text(a, &ta, NULL));
+	CHECK_OK(brs_editor_text(b, &text, NULL));
+	CHECK_EQ_STR(ta, (const char *)rb.ui.data);
+	brs_editor_close(a);
+	brs_editor_close(b);
+	free(va.u);
+	brs_buf_free(&rb.ui);
+	brs_lib_close(lib);
+}
+
+// a callback that asks for the spans mid-batch is refused; text and length are fine there
+struct midbatch_t {
+	brs_editor_t *ed;
+	struct view_t v;
+	int refused, same;
+};
+
+static void on_midbatch(void *arg, size_t pos, size_t del, const char *ins, size_t len) {
+	struct midbatch_t *m = arg;
+	m->v.calls++;
+	view_replace(&m->v, pos, del, ins, len);
+	const struct brs_span_t *spans;
+	size_t n;
+	m->refused += brs_editor_spans(m->ed, &spans, &n) == BRS_ERR_STATE;
+	m->same += view_same(m->ed, &m->v);
+}
+
+// the selection after undo: what came back is selected, what went away leaves the caret there
+TEST(editor_undo_range) {
+	brs_lib_t *lib = open_lib("undorange");
+	CHECK(lib);
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "", note));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	struct midbatch_t m = {.ed = ed, .v = {.unit = BRS_UNIT_UTF16}};
+	brs_editor_on_remote_edit(ed, on_midbatch, &m);
+	const char *typed = "😀 one two three";
+	view_replace(&m.v, 0, 0, typed, strlen(typed));
+	CHECK_OK(brs_editor_replace(ed, 0, 0, typed, strlen(typed)));
+	brs_editor_break_undo(ed);
+	// delete "two " (UTF-16 7..11)
+	view_replace(&m.v, 7, 4, "", 0);
+	CHECK_OK(brs_editor_replace(ed, 7, 4, NULL, 0));
+	brs_editor_break_undo(ed);
+	// type "X" at the end
+	view_replace(&m.v, m.v.n, 0, "X", 1);
+	CHECK_OK(brs_editor_replace(ed, m.v.n - 1, 0, "X", 1));
+	brs_editor_break_undo(ed);
+
+	size_t start, end;
+	CHECK_OK(brs_editor_undo(ed, &start, &end)); // "X" goes: the caret where it was
+	CHECK_EQ_INT((int)start, 12);
+	CHECK_EQ_INT((int)end, 12);
+	CHECK_OK(brs_editor_undo(ed, &start, &end)); // "two " comes back: selected
+	CHECK_EQ_INT((int)start, 7);
+	CHECK_EQ_INT((int)end, 11);
+	CHECK(view_same(ed, &m.v));
+	CHECK_OK(brs_editor_redo(ed, &start, &end)); // and goes again
+	CHECK_EQ_INT((int)start, 7);
+	CHECK_EQ_INT((int)end, 7);
+	CHECK(m.refused >= 3);
+	CHECK_EQ_INT(m.same, m.v.calls);
+	CHECK(view_same(ed, &m.v));
+	brs_editor_close(ed);
+	free(m.v.u);
+	brs_lib_close(lib);
+}
+
 
 struct attachment_t {
 	char name[64], mime[64], path[512];
@@ -473,6 +873,11 @@ int main(void) {
 	RUN(editor_units);
 	RUN(editor_undo_and_spans);
 	RUN(editor_remote);
+	RUN(editor_surrogates);
+	RUN(editor_failed_edit);
+	RUN(editor_outlives_library);
+	RUN(editor_shared);
+	RUN(editor_undo_range);
 	RUN(attach);
 	char cmd[512];
 	snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmp_dir);
