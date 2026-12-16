@@ -152,12 +152,37 @@ int brs_store_note_restore(brs_store_t *s, const brs_id_t *id) {
 	return store_txn_end(s, restore_in(s, id));
 }
 
+// a purge op: it holds the note's placement stamp as this device sees it (apply.c)
+static int purge(brs_store_t *s, const brs_id_t *id) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT trashed_hlc, folder_hlc FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, id);
+	const int rc = sqlite3_step(st);
+	brs_hlc_t at = 0;
+	if (rc == SQLITE_ROW) {
+		const brs_hlc_t a = store_col_u64(st, 0), b = store_col_u64(st, 1);
+		at = a > b ? a : b;
+	}
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW)
+		return BRS_ERR_DB;
+	return note_set(s, id, BRS_NOTE_PURGED, at > 1 ? at : 2, NULL); // 0 and 1 mean other things
+}
+
 int brs_store_note_purge(brs_store_t *s, const brs_id_t *id) {
 	BRS_TRY(store_txn_begin(s));
 	int rc = note_live(s, id);
 	if (rc >= 0)
-		rc = note_set(s, id, BRS_NOTE_PURGED, 1, NULL);
+		rc = purge(s, id);
 	return store_txn_end(s, rc);
+}
+
+// ids of a query with ?1 bound to a cutoff
+static int ids_before(brs_store_t *s, const char *sql, uint64_t cutoff, brs_id_t **ids, size_t *n) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, sql, &st));
+	store_bind_u64(st, 1, cutoff);
+	return store_collect_ids(s, st, ids, n);
 }
 
 int brs_store_maintain(brs_store_t *s, size_t *purged) {
@@ -165,37 +190,34 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
 		*purged = 0;
 	BRS_TRY(store_doc_flush_all(s));
 	const uint64_t now = store_now_ms(s);
-	if (now < STORE_TRASH_DAYS * STORE_DAY_MS)
+	if (now < BRS_STORE_TRASH_DAYS * STORE_DAY_MS)
 		return BRS_OK;
 	BRS_TRY(store_txn_begin(s));
-	sqlite3_stmt *st;
-	int rc		  = store_sql(s, "SELECT id FROM notes WHERE purged = 0 AND in_trash = 1 AND trash_ms > 0 AND trash_ms <= ?", &st);
+	// in the trash for the period by the ops' stamps and on this device: a device whose clock
+	// is far behind or ahead (or that was away) does not purge at once what it sees trashed
 	brs_id_t *ids = NULL;
-	size_t n = 0, cap = 0;
-	if (rc >= 0) {
-		store_bind_u64(st, 1, now - STORE_TRASH_DAYS * STORE_DAY_MS);
-		while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-			if (n == cap) {
-				cap			= cap ? cap * 2 : 16;
-				brs_id_t *p = realloc(ids, cap * sizeof *p);
-				if (!p) {
-					rc = BRS_ERR_NOMEM;
-					break;
-				}
-				ids = p;
-			}
-			store_col_id(st, 0, &ids[n++]);
-		}
-		sqlite3_reset(st);
-		rc = rc == SQLITE_DONE ? BRS_OK : rc < 0 ? rc : BRS_ERR_DB;
-	}
+	size_t n	  = 0;
+	int rc		  = ids_before(s,
+			"SELECT id FROM notes WHERE purged = 0 AND in_trash = 1 AND trash_ms > 0 AND trash_ms <= ?1 AND trash_seen_ms <= ?1",
+			now - BRS_STORE_TRASH_DAYS * STORE_DAY_MS, &ids, &n);
 	for (size_t i = 0; rc >= 0 && i < n; i++)
-		rc = note_set(s, &ids[i], BRS_NOTE_PURGED, 1, NULL);
+		rc = purge(s, &ids[i]);
 	free(ids);
-	rc = store_txn_end(s, rc);
 	if (rc >= 0 && purged)
 		*purged = n;
-	return rc;
+	// the text of a purged note stays (hidden): a restore made before the purge was seen may
+	// still come and win, and only a text kept here can come back with it. Erasing it safely
+	// needs to know that every device has seen the purge (docs/design.md §12). Text ops of
+	// other devices that come for an erased note (purged by version 1) are not needed
+	if (rc >= 0) {
+		sqlite3_stmt *st;
+		rc = store_sql(s, "DELETE FROM ops WHERE kind = 2 AND device != ? AND obj IN (SELECT id FROM notes WHERE erased = 1)", &st);
+		if (rc >= 0) {
+			store_bind_u64(st, 1, s->device);
+			rc = store_exec_step(s, st);
+		}
+	}
+	return store_txn_end(s, rc);
 }
 
 
@@ -204,15 +226,17 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
  * ========================================================= */
 
 #define NOTE_COLS                                                                                                                          \
-	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total"
+	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total, "       \
+	"n.changed"
 
 // tags and blob links of one note into bufs, then the callback
 static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf_t *blobs, brs_store_note_cb cb, void *arg) {
 	struct brs_note_info_t n = {
 			.created	 = store_col_u64(row, 2),
 			.updated	 = store_col_u64(row, 3),
+			.changed	 = store_col_u64(row, 11),
 			.pinned		 = sqlite3_column_int(row, 4) != 0,
-			.trashed	 = sqlite3_column_int(row, 5) != 0,
+			.trashed	 = sqlite3_column_int(row, 5) == 1,
 			.trashed_ms	 = store_col_u64(row, 6),
 			.title		 = (const char *)sqlite3_column_text(row, 7),
 			.snippet	 = (const char *)sqlite3_column_text(row, 8),
@@ -236,13 +260,19 @@ static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf
 	sqlite3_reset(st);
 	if (rc < 0 || rc != SQLITE_DONE)
 		return rc < 0 ? rc : BRS_ERR_DB;
-	BRS_TRY(store_sql(s, "SELECT blob FROM note_blobs WHERE note = ? ORDER BY pos", &st));
+	BRS_TRY(store_sql(s,
+			"SELECT nb.blob, coalesce(b.mime LIKE 'image/%', 0) FROM note_blobs nb LEFT JOIN blobs b ON b.id = nb.blob "
+			"WHERE nb.note = ? ORDER BY nb.pos",
+			&st));
 	store_bind_id(st, 1, &n.id);
+	size_t image = SIZE_MAX;
 	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
 		brs_id_t b;
 		store_col_id(st, 0, &b);
 		if ((rc = brs_buf_append(blobs, &b, sizeof b)) < 0)
 			break;
+		if (image == SIZE_MAX && sqlite3_column_int(st, 1))
+			image = n.n_blobs;
 		n.n_blobs++;
 	}
 	sqlite3_reset(st);
@@ -250,6 +280,8 @@ static int emit_note(brs_store_t *s, sqlite3_stmt *row, brs_buf_t *tags, brs_buf
 		return rc < 0 ? rc : BRS_ERR_DB;
 	n.tags	= n.n_tags ? (const char *)tags->data : "";
 	n.blobs = n.n_blobs ? (const brs_id_t *)(const void *)blobs->data : NULL;
+	if (image != SIZE_MAX)
+		n.first_image = &n.blobs[image];
 	return cb(arg, &n);
 }
 
@@ -262,14 +294,22 @@ static int filter_tag(const char *tag, brs_buf_t *fold) {
 }
 
 static int notes_query(brs_store_t *s, const struct brs_note_filter_t *f, bool count, sqlite3_stmt **out, brs_buf_t *fold) {
-	static const char *const where = "FROM notes n WHERE n.purged = 0 AND n.in_trash = ?1 AND (?2 IS NULL OR n.view_folder = ?2) "
-									 "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note = n.id AND t.fold = ?3)) ";
-	brs_buf_t sql				   = BRS_BUF_INIT;
-	int rc = count ? brs_buf_printf(&sql, "SELECT count(*) %s", where)
-				   : brs_buf_printf(&sql,
-							 "SELECT " NOTE_COLS " %s ORDER BY CASE WHEN ?4 THEN n.pinned ELSE 0 END DESC, n.updated DESC, n.id "
-							 "LIMIT ?5 OFFSET ?6",
-							 where);
+	static const char *const where	 = "FROM notes n WHERE n.purged = 0 AND n.in_trash = ?1 AND (?2 IS NULL OR n.view_folder = ?2) "
+									   "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note = n.id AND t.fold = ?3)) ";
+	static const char *const order[] = {
+			[BRS_SORT_UPDATED] = "n.updated DESC",
+			[BRS_SORT_CREATED] = "n.created DESC",
+			[BRS_SORT_TITLE]   = "n.title_key",
+	};
+	const unsigned sort = f ? (unsigned)f->sort : BRS_SORT_UPDATED;
+	if (sort >= BRS_ARRAY_SIZE(order))
+		return BRS_ERR_INVALID;
+	brs_buf_t sql = BRS_BUF_INIT;
+	int rc		  = count ? brs_buf_printf(&sql, "SELECT count(*) %s", where)
+						  : brs_buf_printf(&sql,
+									"SELECT " NOTE_COLS " %s ORDER BY CASE WHEN ?4 THEN n.pinned ELSE 0 END DESC, %s, n.id "
+									"LIMIT ?5 OFFSET ?6",
+									where, order[sort]);
 	if (rc >= 0)
 		rc = brs_buf_cstr(&sql);
 	if (rc >= 0 && sqlite3_prepare_v2(s->db, (const char *)sql.data, -1, out, NULL) != SQLITE_OK)

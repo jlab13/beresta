@@ -277,6 +277,20 @@ static int edit_insert(struct edit_t *e, size_t pos, const char *text, size_t le
 	return BRS_OK;
 }
 
+// insert right after the code point `after` (a tombstone, for an undo); *pos = where it went
+static int edit_insert_after(struct edit_t *e, const struct brs_text_id_t *after, const char *text, size_t len, uint64_t *seq,
+		size_t *pos) {
+	brs_buf_t *b;
+	BRS_TRY(edit_buf(e, &b));
+	uint64_t used;
+	*seq = e->seq + e->used;
+	doc_changed(e->d);
+	BRS_TRY(brs_text_insert_after(e->d->t, e->d->s->device, *seq, after, text, len, b, &used, pos));
+	e->used += used;
+	e->op.n_text++;
+	return BRS_OK;
+}
+
 static int edit_delete(struct edit_t *e, size_t pos, size_t count, brs_buf_t *deleted) {
 	brs_buf_t *b;
 	BRS_TRY(edit_buf(e, &b));
@@ -335,15 +349,24 @@ static int change_add(brs_doc_t *d, size_t pos, size_t del, const char *ins, siz
 
 // hand the collected changes to the listener (or drop them)
 static void changes_end(brs_doc_t *d, bool deliver) {
-	for (size_t i = 0; i < d->n_changes; i++) {
-		const struct change_t *c = &d->changes[i];
+	// taken out first: the listener may call undo or toggle_task, which collect anew
+	struct change_t *changes = d->changes;
+	const size_t n = d->n_changes, cap = d->cap_changes;
+	d->changes	 = NULL;
+	d->n_changes = d->cap_changes = 0;
+	for (size_t i = 0; i < n; i++) {
+		const struct change_t *c = &changes[i];
 		if (deliver && d->cb) {
 			const struct brs_text_change_t tc = {c->pos, c->del, c->ins ? c->ins : "", c->ins_len};
 			d->cb(d->cb_arg, &tc);
 		}
 		free(c->ins);
 	}
-	d->n_changes = 0;
+	if (!d->changes) {
+		d->changes	   = changes;
+		d->cap_changes = cap;
+	} else
+		free(changes);
 }
 
 // derived data and the CRDT state, in the caller's transaction
@@ -493,7 +516,15 @@ int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
 	d->changes_lost		= false;
 	int rc				= brs_text_merge(d->t, t, collect_change, d);
 	doc_changed(d);
-	if (rc >= 0 && d->changes_lost) {
+	if (upto > d->upto)
+		d->upto = upto;
+	// the transaction wrote the state and the derived data
+	d->unsaved	  = 0;
+	d->derive_due = false;
+	if (rc < 0) {
+		changes_end(d, false);
+		doc_reload(d, brs_text_length(d->t));
+	} else if (d->changes_lost) {
 		// out of memory for the deltas: the whole text is one
 		changes_end(d, false);
 		if (doc_text(d) >= 0 && d->cb) {
@@ -501,14 +532,7 @@ int store_doc_sync(brs_doc_t *d, const brs_text_t *t, int64_t upto) {
 			d->cb(d->cb_arg, &all);
 		}
 	} else
-		changes_end(d, rc >= 0);
-	if (upto > d->upto)
-		d->upto = upto;
-	// the transaction wrote the state and the derived data
-	d->unsaved	  = 0;
-	d->derive_due = false;
-	if (rc < 0)
-		doc_reload(d, brs_text_length(d->t));
+		changes_end(d, true);
 	return rc;
 }
 
@@ -736,25 +760,30 @@ static int invert_step(brs_doc_t *d, struct edit_t *e, struct undo_group_t *curr
 	}
 	if (!st->n_runs || !st->text_len)
 		return BRS_OK;
-	// put the text back where its first code point was
-	const struct brs_text_anchor_t a = {
-			{st->runs[0].device, st->runs[0].seq},
-			  1
-	   };
-	size_t pos;
-	BRS_TRY(brs_text_anchor_pos(d->t, &a, &pos));
-	uint64_t seq;
-	const uint64_t before = e->used;
-	BRS_TRY(edit_insert(e, pos, st->text, st->text_len, &seq));
-	const uint64_t used = e->used - before;
-	BRS_TRY(change_add(d, pos, 0, st->text, st->text_len));
-	BRS_TRY(remap(d, current, st->runs, st->n_runs, seq));
+	// each run of the deleted text goes back right after its own last tombstone: tombstones
+	// never move, so the pieces come back in their order whatever was deleted or put back
+	// around them (the position before the text would not do when that neighbour was deleted
+	// and put back too: "hello world" would come back as "hello dlrow")
 	struct undo_step_t *ins = group_add(inv);
 	if (!ins)
 		return BRS_ERR_NOMEM;
-	ins->ins = true;
-	BRS_TRY(step_add_run(ins, (struct brs_text_range_t){d->s->device, seq, used}));
-	*cursor = pos + (size_t)used;
+	ins->ins   = true;
+	size_t off = 0;
+	for (size_t i = 0; i < st->n_runs && off < st->text_len; i++) {
+		const struct brs_text_range_t r	 = st->runs[i];
+		const size_t nb					 = brs_utf8_offset(st->text + off, st->text_len - off, r.len);
+		const struct brs_text_id_t after = {r.device, r.seq + r.len - 1};
+		uint64_t seq;
+		size_t pos;
+		BRS_TRY(edit_insert_after(e, &after, st->text + off, nb, &seq, &pos));
+		BRS_TRY(change_add(d, pos, 0, st->text + off, nb));
+		BRS_TRY(remap(d, current, &r, 1, seq));
+		// the same group's steps may have moved: find the new step again
+		ins = &inv->steps[inv->n - 1];
+		BRS_TRY(step_add_run(ins, (struct brs_text_range_t){d->s->device, seq, r.len}));
+		*cursor = pos + (size_t)r.len;
+		off += nb;
+	}
 	return BRS_OK;
 }
 
@@ -800,10 +829,10 @@ static int undo_redo(brs_doc_t *d, struct undo_stack_t *from, struct undo_stack_
 		}
 		group_free(&g);
 		const bool changed = d->n_changes > 0;
-		changes_end(d, true);
 		if (inv.n)
 			stack_push(to, &inv); // a failure loses the way back, not text
 		group_free(&inv);
+		changes_end(d, true); // last: the listener may undo again
 		if (changed) {
 			if (cursor)
 				*cursor = where;

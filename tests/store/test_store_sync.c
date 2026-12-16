@@ -317,7 +317,77 @@ TEST(sync_through_engine) {
 	storage_free(&st);
 }
 
+static int copy_file(const char *from, const char *to) {
+	brs_buf_t b = BRS_BUF_INIT;
+	int rc		= read_file(from, &b);
+	if (rc >= 0)
+		rc = write_file(to, b.data, b.len);
+	brs_buf_free(&b);
+	return rc;
+}
+
+// the store and the engine stop, as the app does
+static void dev_stop(struct dev_t *d) {
+	brs_sync_free(d->sync);
+	brs_store_close(d->s);
+	d->sync = NULL;
+	d->s	= NULL;
+}
+
+// and start again on the database at db (the engine's state is in it too)
+static int dev_start(struct dev_t *d, const char *db) {
+	const struct brs_store_cfg_t cfg = {.path = db, .master_key = KEY, .wall_ms = dev_clock, .clock_arg = d};
+	BRS_TRY(brs_store_open(&cfg, &d->s));
+	brs_store_host(d->s, &d->host);
+	const struct brs_sync_cfg_t scfg = {.master_key = KEY, .device = brs_store_device(d->s), .host = &d->host};
+	return brs_sync_new(&d->sync, &scfg);
+}
+
+TEST(restored_from_backup) {
+	// a's database comes back from a backup made before its last upload: the engine brings the
+	// lost own ops back, and new ones take the seqs after them
+	struct storage_t st = {0};
+	struct dev_t a, b;
+	CHECK_OK(dev_open(&a));
+	CHECK_OK(dev_open(&b));
+	char db[300], bak[300];
+	snprintf(db, sizeof db, "%s/lib.db", a.dir);
+	snprintf(bak, sizeof bak, "%s/backup.db", a.dir);
+	brs_id_t n1, n2, n3;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "один", strlen("один"), &n1));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	dev_stop(&a);
+	CHECK_OK(copy_file(db, bak));
+	CHECK_OK(dev_start(&a, db));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "два", strlen("два"), &n2));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	CHECK_OK(round_trip(&b, &st, BRS_SYNC_ALL));
+	// restored: "два" is gone from the database, the storage has it
+	dev_stop(&a);
+	CHECK_OK(dev_start(&a, bak));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	char t[64];
+	CHECK_OK(text_of(a.s, &n2, t, sizeof t));
+	CHECK_EQ_STR(t, "два");
+	a.now += 60000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "три", strlen("три"), &n3));
+	CHECK_OK(round_trip(&a, &st, BRS_SYNC_ALL));
+	CHECK_OK(round_trip(&b, &st, BRS_SYNC_ALL));
+	CHECK_OK(text_of(b.s, &n3, t, sizeof t));
+	CHECK_EQ_STR(t, "три");
+	size_t na = 0, nb = 0;
+	CHECK_OK(brs_store_notes(a.s, NULL, count_notes, &na));
+	CHECK_OK(brs_store_notes(b.s, NULL, count_notes, &nb));
+	CHECK_EQ_INT(na, 3);
+	CHECK_EQ_INT(nb, 3);
+	dev_close(&a);
+	dev_close(&b);
+	storage_free(&st);
+}
+
 int main(void) {
 	RUN(sync_through_engine);
+	RUN(restored_from_backup);
 	return test_summary();
 }

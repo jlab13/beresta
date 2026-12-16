@@ -4,7 +4,8 @@
 #include "store/internal.h"
 #include "util/utf8.h"
 
-#define SNAPSHOT_VERSION 1
+// 2: a note has changed after updated (version 1 is still read: changed = updated)
+#define SNAPSHOT_VERSION 2
 
 
 /* =========================================================
@@ -77,14 +78,18 @@ static int note_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 	BRS_TRY(put_id(out, &id));
 	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 1)));
 	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 2)));
+	BRS_TRY(brs_buf_put_u64le(out, store_col_u64(st, 15)));
 	BRS_TRY(put_col_id(out, st, 3));
 	BRS_TRY(put_stamp(out, st, 4));
 	for (int col = 6; col <= 12; col += 3) {
 		BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, col)));
 		BRS_TRY(put_stamp(out, st, col + 1));
 	}
-	const bool purged = sqlite3_column_int(st, 12) != 0;
-	if (purged)
+	// an erased note (purged by version 1) has no text any more; a purged one keeps it (a restore
+	// may still win)
+	const bool erased = sqlite3_column_int(st, 16) != 0;
+	BRS_TRY(brs_buf_put_varint(out, erased));
+	if (erased)
 		return brs_buf_put_varint(out, 0);
 	// the text: the stored state and the ops after it
 	brs_text_t *t;
@@ -121,7 +126,7 @@ int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) 
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM notes",
 				"SELECT id, created, updated, folder, folder_hlc, folder_dev, pinned, pinned_hlc, pinned_dev, trashed, trashed_hlc, "
-				"trashed_dev, purged, purged_hlc, purged_dev FROM notes ORDER BY id",
+				"trashed_dev, purge_base, purged_hlc, purged_dev, changed, erased FROM notes ORDER BY id",
 				note_row);
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM blobs WHERE hlc != 0",
@@ -146,6 +151,7 @@ struct stamp_t {
 struct import_t {
 	brs_store_t *s;
 	brs_reader_t r;
+	uint8_t version;
 	brs_hlc_t max_hlc; // the clock observes it
 };
 
@@ -213,6 +219,7 @@ static int import_note(struct import_t *im) {
 	get_id(r, &id);
 	const brs_hlc_t created = brs_get_u64le(r);
 	const brs_hlc_t updated = brs_get_u64le(r);
+	const brs_hlc_t changed = im->version >= 2 ? brs_get_u64le(r) : updated;
 	get_id(r, &folder);
 	const struct stamp_t folder_at = get_stamp(im);
 	uint64_t num[3];
@@ -221,32 +228,31 @@ static int import_note(struct import_t *im) {
 		num[i] = brs_get_varint(r);
 		at[i]  = get_stamp(im);
 	}
+	// version 1 erased a purged note at once
+	const uint64_t gone = im->version >= 2 ? brs_get_varint(r) : num[2];
 	size_t text_len;
 	const uint8_t *text = brs_get_bytes(r, &text_len);
-	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || num[2] > 1)
+	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || gone > 1 || (im->version < 2 && num[2] > 1) || (gone && text_len))
 		return BRS_ERR_CORRUPT;
+	if (changed > im->max_hlc)
+		im->max_hlc = changed;
 	if (updated > im->max_hlc)
 		im->max_hlc = updated;
 
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &id, &purged));
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &id, &erased));
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s,
-			"UPDATE notes SET created = CASE WHEN created = 0 THEN ?1 ELSE created END, updated = max(updated, ?2) WHERE id = ?3", &st));
+			"UPDATE notes SET created = CASE WHEN created = 0 THEN ?1 ELSE created END, updated = max(updated, ?2), "
+			"changed = max(changed, ?4) WHERE id = ?3",
+			&st));
 	store_bind_u64(st, 1, created);
 	store_bind_u64(st, 2, updated);
 	store_bind_id(st, 3, &id);
+	store_bind_u64(st, 4, changed);
 	BRS_TRY(store_exec_step(s, st));
-	if (purged)
+	if (erased)
 		return BRS_OK;
-	if (num[2]) {
-		const struct store_value_t one = {.num = 1};
-		BRS_TRY(store_note_reg(s, BRS_NOTE_PURGED, &id, &one, at[2].hlc, at[2].dev, &won));
-		BRS_TRY(store_sql(s, "UPDATE notes SET purged = 1 WHERE id = ?", &st));
-		store_bind_id(st, 1, &id);
-		BRS_TRY(store_exec_step(s, st));
-		return store_erase_note(s, &id);
-	}
 	const struct store_value_t vf = {.id = &folder}, vp = {.num = (int64_t)num[0]}, vt = {.num = (int64_t)num[1]};
 	bool any = false;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_FOLDER, &id, &vf, folder_at.hlc, folder_at.dev, &won));
@@ -255,8 +261,22 @@ static int import_note(struct import_t *im) {
 	any |= won;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_TRASHED, &id, &vt, at[1].hlc, at[1].dev, &won));
 	any |= won;
+	// the purge max-register (version 1 had a flag: it purged what came before it)
+	if (num[2])
+		BRS_TRY(store_note_purge_set(s, &id, im->version < 2 ? at[2].hlc : num[2], at[2].hlc, at[2].dev, &won));
+	if (gone) {
+		// erased where the snapshot comes from: here too, so that both drop the same late ops
+		BRS_TRY(store_sql(s, "UPDATE notes SET erased = 1 WHERE id = ?", &st));
+		store_bind_id(st, 1, &id);
+		BRS_TRY(store_exec_step(s, st));
+		BRS_TRY(store_note_purge_eval(s, &id));
+		return store_note_erase(s, &id);
+	}
+	BRS_TRY(store_note_purge_eval(s, &id));
 	BRS_TRY(store_note_place(s, &id));
-	if (any)
+	bool exists, purged;
+	BRS_TRY(store_note_state(s, &id, &exists, &purged));
+	if (any && !purged)
 		BRS_TRY(store_event(s, BRS_OBJ_NOTE, &id));
 	if (!text_len)
 		return BRS_OK;
@@ -268,10 +288,13 @@ static int import_note(struct import_t *im) {
 	rc = store_txn_text(s, &id, &x);
 	if (rc >= 0)
 		rc = brs_text_merge(x->t, remote, NULL, NULL);
+	// the ops it covers will not come: it stays as the base a rebuild starts from
+	if (rc >= 0)
+		rc = store_text_base_add(s, &id, remote);
 	brs_text_free(remote);
 	BRS_TRY(rc);
 	x->changed = true;
-	return store_event(s, BRS_OBJ_NOTE, &id);
+	return purged ? BRS_OK : store_event(s, BRS_OBJ_NOTE, &id);
 }
 
 static int import_blob(struct import_t *im) {
@@ -295,8 +318,9 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 	const uint8_t version = brs_get_u8(&im->r);
 	if (!brs_reader_ok(&im->r))
 		return BRS_ERR_CORRUPT;
-	if (version != SNAPSHOT_VERSION)
+	if (version < 1 || version > SNAPSHOT_VERSION)
 		return BRS_ERR_VERSION;
+	im->version								= version;
 	int (*const parts[])(struct import_t *) = {import_folder, import_note, import_blob};
 	for (size_t p = 0; p < BRS_ARRAY_SIZE(parts); p++) {
 		const uint64_t n = brs_get_varint(&im->r);
@@ -308,7 +332,7 @@ static int import_all(struct import_t *im, const brs_vv_t *covers) {
 	BRS_TRY(brs_reader_finish(&im->r));
 	// the folders may hold duplicates now, and notes moved to folders they did not know
 	s->folders_changed = true;
-	brs_hlc_observe(&s->clock, im->max_hlc);
+	brs_hlc_observe(&s->clock, im->max_hlc, store_now_ms(s));
 	return covers ? brs_vv_merge(&s->vv, covers) : BRS_OK;
 }
 

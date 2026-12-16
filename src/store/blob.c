@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "blob/blob.h"
@@ -15,7 +16,8 @@
  * files
  *
  * <blob_dir>/<hex>          the encrypted blob (what the storage has under v1/b/)
- * <blob_dir>/cache/<hex>.e  the decrypted file, with the extension of its name
+ * <blob_dir>/cache/<hex>.e  the decrypted file, with the extension of its name; its mtime is
+ *                           when it was last opened (brs_store_blob_cache_trim())
  * <blob_dir>/tmp/           downloads and adds in progress, emptied at open
  * ========================================================= */
 
@@ -194,6 +196,8 @@ int brs_store_blob_add_mem(brs_store_t *s, const void *data, size_t len, const c
  * reading
  * ========================================================= */
 
+static int cache_path(brs_store_t *s, const brs_id_t *id, brs_buf_t *out);
+
 int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_store_blob_cb cb, void *arg) {
 	sqlite3_stmt *st;
 	if (sqlite3_prepare_v2(s->db, "SELECT size, mime, name, thumb, width, height, local, uploaded FROM blobs WHERE id = ? AND hlc != 0", -1,
@@ -213,7 +217,13 @@ int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_store_blob_cb cb,
 				.uploaded = sqlite3_column_int(st, 7) != 0,
 		};
 		store_col_id(st, 3, &b.thumb);
-		rc = cb(arg, &b);
+		if (s->blob_dir) {
+			brs_buf_t plain = BRS_BUF_INIT;
+			rc				= cache_path(s, id, &plain);
+			b.cached		= rc >= 0 && file_exists((const char *)plain.data);
+			brs_buf_free(&plain);
+		}
+		rc = rc < 0 ? rc : cb(arg, &b);
 	} else
 		rc = rc == SQLITE_DONE ? BRS_ERR_NOTFOUND : BRS_ERR_DB;
 	sqlite3_finalize(st);
@@ -239,6 +249,16 @@ static int cache_path(brs_store_t *s, const brs_id_t *id, brs_buf_t *out) {
 	return brs_buf_cstr(out);
 }
 
+// the copy was opened now (by the store's clock, which tests move)
+static void touch(brs_store_t *s, const char *path) {
+	const uint64_t ms		   = store_now_ms(s);
+	const struct timeval tv[2] = {
+			{.tv_sec = (time_t)(ms / 1000), .tv_usec = (suseconds_t)(ms % 1000 * 1000)},
+			{.tv_sec = (time_t)(ms / 1000), .tv_usec = (suseconds_t)(ms % 1000 * 1000)},
+	};
+	utimes(path, tv); // the order of trimming only
+}
+
 int brs_store_blob_open(brs_store_t *s, const brs_id_t *id, brs_buf_t *path) {
 	BRS_TRY(dir_needed(s));
 	brs_buf_t enc = BRS_BUF_INIT, plain = BRS_BUF_INIT;
@@ -249,6 +269,8 @@ int brs_store_blob_open(brs_store_t *s, const brs_id_t *id, brs_buf_t *path) {
 		rc = cache_path(s, id, &plain);
 	if (rc >= 0 && !file_exists((char *)plain.data))
 		rc = brs_blob_decrypt_file(s->key, id, (char *)enc.data, (char *)plain.data);
+	if (rc >= 0)
+		touch(s, (const char *)plain.data);
 	if (rc >= 0)
 		rc = brs_buf_append(path, plain.data, plain.len);
 	if (rc >= 0)
@@ -286,27 +308,96 @@ int brs_store_blobs_to_upload(brs_store_t *s, brs_store_id_fn fn, void *arg) {
 	return each_id(s, "SELECT id FROM blobs WHERE local = 1 AND uploaded = 0 ORDER BY id", fn, arg);
 }
 
-int brs_store_blob_cache_clear(brs_store_t *s) {
-	BRS_TRY(dir_needed(s));
+struct cached_t {
+	char *name;
+	uint64_t size;
+	int64_t mtime_ns;
+};
+
+static int cached_cmp(const void *a, const void *b) {
+	const struct cached_t *x = a, *y = b;
+	if (x->mtime_ns != y->mtime_ns)
+		return x->mtime_ns < y->mtime_ns ? -1 : 1;
+	return strcmp(x->name, y->name);
+}
+
+static int64_t mtime_ns(const struct stat *st) {
+#ifdef __APPLE__
+	return (int64_t)st->st_mtimespec.tv_sec * 1000000000 + st->st_mtimespec.tv_nsec;
+#else
+	return (int64_t)st->st_mtim.tv_sec * 1000000000 + st->st_mtim.tv_nsec;
+#endif
+}
+
+// the copies in the cache (not the ones being written: *.tmp.*)
+static int cache_list(brs_store_t *s, brs_buf_t *path, struct cached_t **out, size_t *n) {
+	*out	 = NULL;
+	*n		 = 0;
 	DIR *dir = opendir(s->cache_dir);
 	if (!dir)
 		return BRS_ERR_IO;
+	size_t cap = 0;
+	int rc	   = BRS_OK;
 	struct dirent *e;
-	brs_buf_t path = BRS_BUF_INIT;
-	int rc		   = BRS_OK;
 	while ((e = readdir(dir)) != NULL) {
-		if (e->d_name[0] == '.')
+		if (e->d_name[0] == '.' || strstr(e->d_name, ".tmp."))
 			continue;
-		brs_buf_reset(&path);
-		if ((rc = brs_buf_printf(&path, "%s/%s", s->cache_dir, e->d_name)) < 0 || (rc = brs_buf_cstr(&path)) < 0)
+		brs_buf_reset(path);
+		struct stat st;
+		if ((rc = brs_buf_printf(path, "%s/%s", s->cache_dir, e->d_name)) < 0 || (rc = brs_buf_cstr(path)) < 0)
 			break;
-		if (unlink((char *)path.data) != 0 && errno != ENOENT)
-			rc = BRS_ERR_IO;
+		if (stat((const char *)path->data, &st) != 0 || !S_ISREG(st.st_mode))
+			continue;
+		if (*n == cap) {
+			cap				   = cap ? cap * 2 : 16;
+			struct cached_t *p = realloc(*out, cap * sizeof *p);
+			if (!p) {
+				rc = BRS_ERR_NOMEM;
+				break;
+			}
+			*out = p;
+		}
+		char *name = strdup(e->d_name);
+		if (!name) {
+			rc = BRS_ERR_NOMEM;
+			break;
+		}
+		(*out)[(*n)++] = (struct cached_t){name, (uint64_t)st.st_size, mtime_ns(&st)};
 	}
-	brs_buf_free(&path);
 	closedir(dir);
 	return rc;
 }
+
+int brs_store_blob_cache_trim(brs_store_t *s, uint64_t max_bytes) {
+	BRS_TRY(dir_needed(s));
+	brs_buf_t path		   = BRS_BUF_INIT;
+	struct cached_t *files = NULL;
+	size_t n			   = 0;
+	int rc				   = cache_list(s, &path, &files, &n);
+	uint64_t total		   = 0;
+	for (size_t i = 0; i < n; i++)
+		total += files[i].size;
+	// 0: all, empty files too
+	if (rc >= 0 && (total > max_bytes || max_bytes == 0)) {
+		qsort(files, n, sizeof *files, cached_cmp);
+		for (size_t i = 0; rc >= 0 && i < n && (total > max_bytes || max_bytes == 0); i++) {
+			brs_buf_reset(&path);
+			if ((rc = brs_buf_printf(&path, "%s/%s", s->cache_dir, files[i].name)) < 0 || (rc = brs_buf_cstr(&path)) < 0)
+				break;
+			if (unlink((const char *)path.data) != 0 && errno != ENOENT)
+				rc = BRS_ERR_IO;
+			else
+				total -= files[i].size;
+		}
+	}
+	for (size_t i = 0; i < n; i++)
+		free(files[i].name);
+	free(files);
+	brs_buf_free(&path);
+	return rc;
+}
+
+int brs_store_blob_cache_clear(brs_store_t *s) { return brs_store_blob_cache_trim(s, 0); }
 
 
 /* =========================================================

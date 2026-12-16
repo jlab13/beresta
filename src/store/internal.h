@@ -11,9 +11,7 @@
  * what the files of src/store share (not for other modules)
  * ========================================================= */
 
-#define STORE_SCHEMA_VERSION 1
-// after this long in the trash a note is purged
-#define STORE_TRASH_DAYS 30
+#define STORE_SCHEMA_VERSION 2
 #define STORE_DAY_MS (24ull * 3600 * 1000)
 // a pause between edits that ends an undo group
 #define STORE_UNDO_PAUSE_MS 1000
@@ -52,6 +50,7 @@ struct brs_store_t {
 	struct brs_clock_t clock;
 	brs_hlc_t clock_saved;
 	brs_vv_t vv;	   // applied ops
+	uint64_t durable;  // own ops up to this seq are on disk (brs_store_own_ops)
 	brs_vv_t vv_begin; // at the start of the transaction, restored on rollback
 	uint64_t (*wall_ms)(void *arg);
 	void *clock_arg;
@@ -135,8 +134,13 @@ static inline bool store_lww_wins(brs_hlc_t hlc, uint64_t dev, brs_hlc_t cur_hlc
 }
 
 
-// the row of a note / folder, made if missing; *purged says if the note is a tombstone
-int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *purged);
+// the row of a note / folder, made if missing; *erased: the note is a tombstone for good
+// (store_note_erase)
+int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *erased);
+// whether a purge is in force (apply.c): hides or shows the note again
+int store_note_purge_eval(brs_store_t *s, const brs_id_t *note);
+// raise the purge max-register to base (the placement stamp its purge saw); *won if it grew
+int store_note_purge_set(brs_store_t *s, const brs_id_t *note, brs_hlc_t base, brs_hlc_t hlc, uint64_t dev, bool *won);
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created);
 // write a register if (hlc, dev) wins over its stamp
 int store_note_reg(brs_store_t *s, enum brs_note_field_t field, const brs_id_t *note, const struct store_value_t *v, brs_hlc_t hlc,
@@ -148,10 +152,15 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 		const brs_id_t *thumb, uint32_t width, uint32_t height, brs_hlc_t hlc, uint64_t dev);
 
 
+// the sort key of a title (db.c); appended to out
+int store_title_key(const char *title, size_t len, brs_buf_t *out);
+
 /* ==== text.c: note texts and derived data ==== */
 
 // the CRDT of a note: its stored state and the text ops after it
 int store_text_load(brs_store_t *s, const brs_id_t *note, brs_text_t **out, int64_t *upto);
+// merge a snapshot's state of a note into its base (text.c)
+int store_text_base_add(brs_store_t *s, const brs_id_t *note, const brs_text_t *t);
 int store_text_save(brs_store_t *s, const brs_id_t *note, const brs_text_t *t, int64_t upto);
 // the text of a note in this transaction (loaded once)
 int store_txn_text(brs_store_t *s, const brs_id_t *note, struct store_text_t **out);
@@ -159,8 +168,11 @@ int store_txn_text(brs_store_t *s, const brs_id_t *note, struct store_text_t **o
 int store_derive(brs_store_t *s, const brs_id_t *note, const char *text, size_t len, brs_md_t *md, bool parsed);
 // derived data and search entries of every note again (the search index was made anew)
 int store_reindex_all(brs_store_t *s);
-// what a purged note leaves behind: its row as a tombstone
-int store_erase_note(brs_store_t *s, const brs_id_t *note);
+// a purge in force: the note shows nowhere, its derived data and search entry go; the text stays
+int store_note_hide(brs_store_t *s, const brs_id_t *note);
+// a grace period after: its text and the text ops of other devices go, the row stays as a
+// tombstone that nothing brings back
+int store_note_erase(brs_store_t *s, const brs_id_t *note);
 
 
 /* ==== note.c, folder.c ==== */
@@ -169,6 +181,8 @@ int store_erase_note(brs_store_t *s, const brs_id_t *note);
 int store_note_state(brs_store_t *s, const brs_id_t *note, bool *exists, bool *purged);
 // recompute where a note shows (its folder after merges, the trash) from its fields
 int store_note_place(brs_store_t *s, const brs_id_t *note);
+// ids of a query's first column (*ids freed by the caller); the statement is reset
+int store_collect_ids(brs_store_t *s, sqlite3_stmt *st, brs_id_t **ids, size_t *n);
 // the same for every note (after folder deletions or merges)
 int store_notes_place_all(brs_store_t *s);
 // the folder a note in folder shows in: merges followed, zero if unknown; *deleted if it is

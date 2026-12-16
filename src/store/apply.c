@@ -24,8 +24,6 @@ static const struct reg_t note_regs[] = {
 							  "UPDATE notes SET pinned = ?1, pinned_hlc = ?2, pinned_dev = ?3 WHERE id = ?4"   },
 		[BRS_NOTE_TRASHED] = {"SELECT trashed_hlc, trashed_dev FROM notes WHERE id = ?",
 							  "UPDATE notes SET trashed = ?1, trashed_hlc = ?2, trashed_dev = ?3 WHERE id = ?4"},
-		[BRS_NOTE_PURGED]  = {"SELECT purged_hlc, purged_dev FROM notes WHERE id = ?",
-							  "UPDATE notes SET purged = ?1, purged_hlc = ?2, purged_dev = ?3 WHERE id = ?4"   },
 };
 
 static const struct reg_t folder_regs[] = {
@@ -104,23 +102,98 @@ int store_folder_reg(brs_store_t *s, enum brs_folder_field_t field, const brs_id
  * ========================================================= */
 
 // the row of a note; made if missing, so an op that names a note before its create (which
-// causal delivery rules out, but a snapshot may cover the create) still has a place
-int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *purged) {
+// causal delivery rules out, but a snapshot may cover the create) still has a place. A new row
+// shows nowhere (in_trash 2) until store_note_place() puts it in a folder or the trash
+int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *erased) {
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s, "INSERT OR IGNORE INTO notes (id) VALUES (?)", &st));
+	BRS_TRY(store_sql(s, "INSERT OR IGNORE INTO notes (id, in_trash) VALUES (?, 2)", &st));
 	store_bind_id(st, 1, note);
 	BRS_TRY(store_exec_step(s, st));
-	bool exists;
-	return store_note_state(s, note, &exists, purged);
+	BRS_TRY(store_sql(s, "SELECT erased FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	*erased		 = rc == SQLITE_ROW && sqlite3_column_int(st, 0) != 0;
+	sqlite3_reset(st);
+	return rc == SQLITE_ROW ? BRS_OK : BRS_ERR_DB;
 }
 
-static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc) {
+
+/* =========================================================
+ * purges
+ *
+ * A PURGED op carries the note's placement stamp as its device saw it: the greater hlc of the
+ * FOLDER and TRASHED registers. The purge is in force while that is not older than the
+ * note's placement stamp, so a restore (or a trash, a move) made after the state the purge
+ * saw wins over it, wherever the ops meet; the purges of a note form a max-register. Until a
+ * grace period has passed the text stays, so a purge that loses later costs nothing.
+ * ========================================================= */
+
+int store_note_purge_set(brs_store_t *s, const brs_id_t *note, brs_hlc_t base, brs_hlc_t hlc, uint64_t dev, bool *won) {
+	*won = false;
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s, "UPDATE notes SET updated = max(updated, ?) WHERE id = ?", &st));
-	store_bind_u64(st, 1, hlc);
+	BRS_TRY(store_sql(s, "SELECT purge_base FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc		 = sqlite3_step(st);
+	const brs_hlc_t have = rc == SQLITE_ROW ? store_col_u64(st, 0) : 0;
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW)
+		return rc == SQLITE_DONE ? BRS_ERR_NOTFOUND : BRS_ERR_DB;
+	if (base <= have)
+		return BRS_OK;
+	BRS_TRY(store_sql(s, "UPDATE notes SET purge_base = ?1, purged_hlc = ?2, purged_dev = ?3 WHERE id = ?4", &st));
+	store_bind_u64(st, 1, base);
+	store_bind_u64(st, 2, hlc);
+	store_bind_u64(st, 3, dev);
+	store_bind_id(st, 4, note);
+	BRS_TRY(store_exec_step(s, st));
+	*won = true;
+	return BRS_OK;
+}
+
+int store_note_purge_eval(brs_store_t *s, const brs_id_t *note) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT purge_base, trashed_hlc, folder_hlc, purged, erased FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	if (rc != SQLITE_ROW) {
+		sqlite3_reset(st);
+		return rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
+	}
+	const brs_hlc_t base = store_col_u64(st, 0), trashed = store_col_u64(st, 1), folder = store_col_u64(st, 2);
+	const bool purged = sqlite3_column_int(st, 3) != 0, erased = sqlite3_column_int(st, 4) != 0;
+	sqlite3_reset(st);
+	const brs_hlc_t placed = trashed > folder ? trashed : folder;
+	const bool in_force	   = erased || (base != 0 && base >= placed);
+	if (in_force == purged)
+		return BRS_OK;
+	BRS_TRY(store_sql(s, "UPDATE notes SET purged = ?1 WHERE id = ?2", &st));
+	sqlite3_bind_int(st, 1, in_force);
 	store_bind_id(st, 2, note);
 	BRS_TRY(store_exec_step(s, st));
+	if (in_force)
+		return store_note_hide(s, note);
+	// back: where it shows, and its derived data from the text it kept
+	BRS_TRY(store_note_place(s, note));
+	struct store_text_t *x;
+	BRS_TRY(store_txn_text(s, note, &x));
+	x->changed = true;
 	return store_event(s, BRS_OBJ_NOTE, note);
+}
+
+// changed: any op; updated: the content (create and text) only, so that moving or pinning a
+// note does not bring it to the top of a list sorted by it
+static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s,
+			"UPDATE notes SET changed = max(changed, ?1), updated = CASE WHEN ?2 THEN max(updated, ?1) ELSE updated END WHERE id = ?3",
+			&st));
+	store_bind_u64(st, 1, hlc);
+	sqlite3_bind_int(st, 2, content);
+	store_bind_id(st, 3, note);
+	BRS_TRY(store_exec_step(s, st));
+	bool exists, purged;
+	BRS_TRY(store_note_state(s, note, &exists, &purged));
+	return purged ? BRS_OK : store_event(s, BRS_OBJ_NOTE, note); // nothing to show of a purged one
 }
 
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created) {
@@ -140,30 +213,26 @@ int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t create
 }
 
 static int effect_note_set(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
-	if (purged)
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
+	BRS_TRY(note_touch(s, &op->id, op->hlc, false));
+	if (erased)
 		return BRS_OK; // a tombstone: nothing changes it any more
 	const struct store_value_t v = {.id = op->field == BRS_NOTE_FOLDER ? &op->ref : NULL, .num = (int64_t)op->num};
 	if (op->field == BRS_NOTE_PURGED) {
-		// a max-register: purging wins over everything, un-purging does not exist
 		if (!op->num)
-			return BRS_OK;
-		BRS_TRY(lww_set(s, &note_regs[BRS_NOTE_PURGED], &op->id, &v, op->hlc, dev, &won));
-		if (!won) {
-			// an older stamp than the register's: purged all the same
-			sqlite3_stmt *st;
-			BRS_TRY(store_sql(s, "UPDATE notes SET purged = 1 WHERE id = ?", &st));
-			store_bind_id(st, 1, &op->id);
-			BRS_TRY(store_exec_step(s, st));
-		}
-		return store_erase_note(s, &op->id);
+			return BRS_OK; // un-purging does not exist
+		// 1: before purges carried a stamp; it purged what came before it
+		BRS_TRY(store_note_purge_set(s, &op->id, op->num == 1 ? op->hlc : op->num, op->hlc, dev, &won));
+		return won ? store_note_purge_eval(s, &op->id) : BRS_OK;
 	}
 	if (op->field >= BRS_ARRAY_SIZE(note_regs) || !note_regs[op->field].get)
 		return BRS_ERR_VERSION;
 	BRS_TRY(lww_set(s, &note_regs[op->field], &op->id, &v, op->hlc, dev, &won));
-	return won && op->field != BRS_NOTE_PINNED ? store_note_place(s, &op->id) : BRS_OK;
+	if (!won || op->field == BRS_NOTE_PINNED)
+		return BRS_OK;
+	BRS_TRY(store_note_purge_eval(s, &op->id));
+	return store_note_place(s, &op->id);
 }
 
 static int effect_folder_set(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
@@ -200,27 +269,29 @@ static int effect_folder_create(brs_store_t *s, uint64_t dev, const struct brs_o
 }
 
 static int effect_note_create(brs_store_t *s, uint64_t dev, const struct brs_opdata_t *op) {
-	bool purged, won;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
+	bool erased, won;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "UPDATE notes SET created = ? WHERE id = ? AND created = 0", &st));
 	store_bind_u64(st, 1, op->hlc);
 	store_bind_id(st, 2, &op->id);
 	BRS_TRY(store_exec_step(s, st));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
-	if (purged)
+	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
+	if (erased)
 		return BRS_OK;
 	const struct store_value_t v = {.id = &op->ref};
 	BRS_TRY(lww_set(s, &note_regs[BRS_NOTE_FOLDER], &op->id, &v, op->hlc, dev, &won));
+	if (won)
+		BRS_TRY(store_note_purge_eval(s, &op->id));
 	return store_note_place(s, &op->id);
 }
 
 static int effect_note_text(brs_store_t *s, int64_t n, const struct brs_opdata_t *op, bool local) {
-	bool purged;
-	BRS_TRY(store_note_ensure(s, &op->id, &purged));
-	BRS_TRY(note_touch(s, &op->id, op->hlc));
-	if (purged)
-		return BRS_OK; // late edits of a purged note are dropped
+	bool erased;
+	BRS_TRY(store_note_ensure(s, &op->id, &erased));
+	BRS_TRY(note_touch(s, &op->id, op->hlc, true));
+	if (erased)
+		return BRS_OK; // late edits of an erased note are dropped (maintain() deletes them)
 	if (local) {
 		// the CRDT op was made on a loaded text or the open document: it holds this op now
 		for (size_t i = 0; i < s->n_texts; i++)
@@ -243,11 +314,26 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 		const brs_id_t *thumb, uint32_t width, uint32_t height, brs_hlc_t hlc, uint64_t dev) {
 	sqlite3_stmt *st;
 	// a blob is immutable, but the same file added on two devices comes with two descriptions:
-	// the first (hlc, device) is kept, on every device alike
+	// the first (hlc, device) is kept, on every device alike. Compared here, not in SQL: SQLite
+	// integers are signed, stamps and devices are not
+	BRS_TRY(store_sql(s, "SELECT hlc, dev FROM blobs WHERE id = ?", &st));
+	store_bind_id(st, 1, id);
+	int rc = sqlite3_step(st);
+	bool take;
+	if (rc == SQLITE_ROW) {
+		const brs_hlc_t cur_hlc = store_col_u64(st, 0);
+		const uint64_t cur_dev	= store_col_u64(st, 1);
+		take					= cur_hlc == 0 || (hlc && (hlc < cur_hlc || (hlc == cur_hlc && dev < cur_dev)));
+	} else
+		take = rc == SQLITE_DONE;
+	sqlite3_reset(st);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+		return store_dberr(s, rc);
+	if (!take)
+		return store_event(s, BRS_OBJ_BLOB, id);
 	BRS_TRY(store_sql(s,
 			"INSERT INTO blobs (id, size, mime, name, thumb, width, height, hlc, dev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
-			"ON CONFLICT (id) DO UPDATE SET size = ?2, mime = ?3, name = ?4, thumb = ?5, width = ?6, height = ?7, hlc = ?8, dev = ?9 "
-			"WHERE blobs.hlc = 0 OR (?8 > 0 AND (?8 < blobs.hlc OR (?8 = blobs.hlc AND ?9 < blobs.dev)))",
+			"ON CONFLICT (id) DO UPDATE SET size = ?2, mime = ?3, name = ?4, thumb = ?5, width = ?6, height = ?7, hlc = ?8, dev = ?9",
 			&st));
 	store_bind_id(st, 1, id);
 	store_bind_u64(st, 2, size);
@@ -259,6 +345,18 @@ int store_blob_meta(brs_store_t *s, const brs_id_t *id, uint64_t size, const cha
 	store_bind_u64(st, 8, hlc);
 	store_bind_u64(st, 9, dev);
 	BRS_TRY(store_exec_step(s, st));
+	if (hlc) {
+		// the notes that link it may show it now (brs_note_info_t.first_image)
+		BRS_TRY(store_sql(s, "SELECT note FROM note_blobs WHERE blob = ?", &st));
+		store_bind_id(st, 1, id);
+		brs_id_t *notes = NULL;
+		size_t n		= 0;
+		rc				= store_collect_ids(s, st, &notes, &n);
+		for (size_t i = 0; rc >= 0 && i < n; i++)
+			rc = store_event(s, BRS_OBJ_NOTE, &notes[i]);
+		free(notes);
+		BRS_TRY(rc);
+	}
 	return store_event(s, BRS_OBJ_BLOB, id);
 }
 
@@ -323,27 +421,55 @@ int store_op_local(brs_store_t *s, struct brs_opdata_t *op, uint64_t seq, uint64
 	return brs_vv_set(&s->vv, s->device, seq + span - 1);
 }
 
+// an own op that came back from the storage and that this device has: it must be the same one.
+// Another one means this database was restored from a backup (or lost a commit) after the op
+// was uploaded and then gave its seq to a new op: the device's stream forked
+static int own_check(brs_store_t *s, const struct brs_op_t *o) {
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT seq, span, data FROM ops WHERE device = ?1 AND seq <= ?2 ORDER BY seq DESC LIMIT 1", &st));
+	store_bind_u64(st, 1, s->device);
+	store_bind_u64(st, 2, o->seq);
+	int rc = sqlite3_step(st);
+	if (rc == SQLITE_ROW) {
+		const uint64_t seq = store_col_u64(st, 0), span = store_col_u64(st, 1);
+		if (seq == o->seq)
+			rc = span == o->span && (size_t)sqlite3_column_bytes(st, 2) == o->len &&
+								 (o->len == 0 || memcmp(sqlite3_column_blob(st, 2), o->data, o->len) == 0)
+						 ? BRS_OK
+						 : BRS_ERR_CONFLICT;
+		else // inside an op of another span, or covered by a snapshot (no row): nothing to compare
+			rc = o->seq < seq + span ? BRS_ERR_CONFLICT : BRS_OK;
+	} else
+		rc = rc == SQLITE_DONE ? BRS_OK : BRS_ERR_DB;
+	sqlite3_reset(st);
+	return rc;
+}
+
 static int apply_one(brs_store_t *s, const struct brs_op_t *o) {
-	if (o->device == s->device || o->device == 0)
-		return o->device ? BRS_OK : BRS_ERR_CORRUPT; // own ops come back from the storage
-	if (o->span == 0 || o->seq == 0 || o->seq + o->span < o->seq)
+	if (o->device == 0 || o->span == 0 || o->seq == 0 || o->seq + o->span < o->seq)
 		return BRS_ERR_CORRUPT;
 	const uint64_t applied = brs_vv_get(&s->vv, o->device);
 	if (o->seq <= applied)
-		return BRS_OK;
+		return o->device == s->device ? own_check(s, o) : BRS_OK;
+	// own ops after the applied ones are ops this database lost (a restored backup, a commit
+	// lost to a power cut) that the storage has: taken like any other device's, so that new
+	// ops get seqs after them
 	if (o->seq != applied + 1)
 		return BRS_ERR_MISSING;
 	struct brs_opdata_t op;
 	BRS_TRY(brs_op_decode(&op, o->data, o->len));
 	if (op.kind == BRS_OP_NOTE_TEXT) {
 		// load the text before the op is in the table, so the load does not replay it
-		bool purged;
-		BRS_TRY(store_note_ensure(s, &op.id, &purged));
+		bool erased;
+		BRS_TRY(store_note_ensure(s, &op.id, &erased));
 		struct store_text_t *x;
-		if (!purged)
+		if (!erased)
 			BRS_TRY(store_txn_text(s, &op.id, &x));
 	}
-	brs_hlc_observe(&s->clock, op.hlc);
+	if (o->device != s->device)
+		brs_hlc_observe(&s->clock, op.hlc, store_now_ms(s));
+	else if (op.hlc > s->clock.last)
+		s->clock.last = op.hlc; // an own stamp: the next own one must be above it, however far
 	int64_t n;
 	BRS_TRY(op_insert(s, o->device, o->seq, o->span, &op, o->data, o->len, &n));
 	BRS_TRY(effect(s, o->device, n, &op, false));
@@ -362,6 +488,16 @@ int brs_store_apply(brs_store_t *s, const struct brs_op_t *ops, size_t n) {
 }
 
 int brs_store_own_ops(brs_store_t *s, uint64_t after, brs_op_emit_cb emit, void *arg) {
+	// ops leave only once they are on disk: with synchronous = NORMAL a commit in WAL mode can
+	// be lost to a power cut, and this device would then give an uploaded op's seq to another.
+	// A checkpoint syncs the WAL first: once per sync round, not per keystroke
+	const uint64_t mine = brs_vv_get(&s->vv, s->device);
+	if (mine > s->durable) {
+		const int rc = sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
+		if (rc != SQLITE_OK)
+			return store_dberr(s, rc) ? store_dberr(s, rc) : BRS_ERR_DB;
+		s->durable = mine;
+	}
 	sqlite3_stmt *st;
 	BRS_TRY(store_sql(s, "SELECT seq, span, data FROM ops WHERE device = ? AND seq > ? ORDER BY seq", &st));
 	store_bind_u64(st, 1, s->device);

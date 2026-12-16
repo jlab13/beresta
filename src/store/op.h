@@ -26,8 +26,8 @@ enum brs_op_kind_t {
 enum brs_note_field_t {
 	BRS_NOTE_FOLDER	 = 1, // id
 	BRS_NOTE_PINNED	 = 2, // 0 / 1
-	BRS_NOTE_TRASHED = 3, // wall clock ms when trashed, 0 = restored
-	BRS_NOTE_PURGED	 = 4, // 1 (a max-register: once purged, always purged)
+	BRS_NOTE_TRASHED = 3, // non-zero (the wall clock ms) when trashed, 0 = restored
+	BRS_NOTE_PURGED	 = 4, // the note's placement stamp the purge saw (see docs/format.md §1)
 };
 
 enum brs_folder_field_t {

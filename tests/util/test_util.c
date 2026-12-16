@@ -69,8 +69,16 @@ TEST(hlc_monotonic) {
 	const brs_hlc_t d	 = brs_hlc_now(&c, 999); // the wall clock went back
 	CHECK(a < b && b < d);
 	CHECK_EQ_U64(brs_hlc_ms(a), 1000);
-	brs_hlc_observe(&c, brs_hlc_from_ms(5000));
+	brs_hlc_observe(&c, brs_hlc_from_ms(5000), 1000);
 	CHECK(brs_hlc_now(&c, 1000) > brs_hlc_from_ms(5000));
+	// a stamp far ahead of the wall clock counts as a day ahead
+	brs_hlc_observe(&c, brs_hlc_from_ms(1000 + 50 * 365 * BRS_HLC_MAX_AHEAD_MS), 1000);
+	CHECK_EQ_U64(brs_hlc_ms(c.last), 1000 + BRS_HLC_MAX_AHEAD_MS);
+	// no wrap at the end of the range
+	struct brs_clock_t e = {UINT64_MAX - 1};
+	CHECK_EQ_U64(brs_hlc_now(&e, 0), UINT64_MAX);
+	CHECK_EQ_U64(brs_hlc_now(&e, 0), UINT64_MAX);
+	CHECK_EQ_U64(brs_hlc_from_ms(UINT64_MAX), UINT64_MAX);
 	CHECK(brs_wall_ms() > 1700000000000ull);
 }
 

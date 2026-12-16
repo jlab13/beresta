@@ -59,8 +59,11 @@ struct sqlite3 *brs_store_db(brs_store_t *s);
 // derived data and CRDT state of open documents are written lazily while the user types: write
 // them now. The platform calls it when typing pauses (~1 s) and before going to background
 int brs_store_flush(brs_store_t *s);
-// housekeeping: purge notes that have been in the trash for 30 days; *purged (may be NULL) =
-// how many. Call it now and then (at start, once a day)
+// how long a note stays in "Recently Deleted" before brs_store_maintain() purges it
+#define BRS_STORE_TRASH_DAYS 30
+
+// housekeeping: purge notes that have been in the trash for BRS_STORE_TRASH_DAYS; *purged (may
+// be NULL) = how many. Call it now and then (at start, once a day)
 int brs_store_maintain(brs_store_t *s, size_t *purged);
 
 // small settings of the layers above (device name, sync configuration): kept in the database,
@@ -76,7 +79,8 @@ int brs_store_kv_set(brs_store_t *s, const char *key, const void *value, size_t 
 enum brs_store_obj_t {
 	BRS_OBJ_NOTE = 1,  // created, edited, moved, pinned, trashed, restored; its derived data
 	BRS_OBJ_NOTE_GONE, // purged
-	BRS_OBJ_FOLDER,	   // created, renamed, reordered, deleted, merged
+	BRS_OBJ_FOLDER,	   // created, renamed, reordered, deleted, merged, or its note count
+					   // changed (zero id: the default folder)
 	BRS_OBJ_TAGS,	   // the set of tags or their counts changed (id zero)
 	BRS_OBJ_BLOB,	   // added, or its encrypted file arrived
 };
@@ -87,8 +91,9 @@ struct brs_store_event_t {
 	bool remote; // in a transaction that applied ops of another device (sync)
 };
 
-// called after each committed change, once per object and transaction; the callback may read
-// the store but not write to it
+// called after each committed change, once per object and transaction. The callback may read
+// and write the store (not close it): the events of a write it makes are delivered at once,
+// before the rest of the first transaction's
 typedef void (*brs_store_event_cb)(void *arg, const struct brs_store_event_t *ev);
 void brs_store_set_listener(brs_store_t *s, brs_store_event_cb cb, void *arg);
 
@@ -132,7 +137,8 @@ struct brs_note_info_t {
 	brs_id_t id;
 	brs_id_t folder; // the folder it shows in (merges followed); zero: the default folder
 	brs_hlc_t created;
-	brs_hlc_t updated; // the greatest hlc of its ops; brs_hlc_ms() gives the time
+	brs_hlc_t updated; // the last change of the content (creation, text); brs_hlc_ms() gives the time
+	brs_hlc_t changed; // the last change of any kind (moved, pinned, trashed too)
 	bool pinned;
 	bool trashed;		 // in "Recently Deleted": trashed itself, or its folder was deleted
 	uint64_t trashed_ms; // since when (wall clock ms), 0 if not in the trash
@@ -144,20 +150,29 @@ struct brs_note_info_t {
 	size_t n_tags;
 	const brs_id_t *blobs; // blobs the text links to, in text order
 	size_t n_blobs;
+	const brs_id_t *first_image; // the first of them that is an image (mime image/*), or NULL
 };
 
 typedef int (*brs_store_note_cb)(void *arg, const struct brs_note_info_t *n);
 
-struct brs_note_filter_t {
-	bool by_folder;		  // only the notes of folder (zero: the default folder)
-	brs_id_t folder;	  //
-	const char *tag;	  // only notes with this tag (with or without '#', compared folded)
-	bool trash;			  // the notes in "Recently Deleted" instead of the live ones
-	bool pinned_first;	  // pinned notes before the others
-	size_t limit, offset; // limit 0: all
+enum brs_note_sort_t {
+	BRS_SORT_UPDATED = 0, // the last content change first
+	BRS_SORT_CREATED,	  // the newest first
+	BRS_SORT_TITLE,		  // alphabetical: case folded, Ukrainian order (ґ after г, є after е,
+						  // і, ї after и), apostrophes ignored, untitled notes last
 };
 
-// notes by updated descending (pinned first if asked); f may be NULL (all live notes)
+struct brs_note_filter_t {
+	bool by_folder;			   // only the notes of folder (zero: the default folder)
+	brs_id_t folder;		   //
+	const char *tag;		   // only notes with this tag (with or without '#', compared folded)
+	bool trash;				   // the notes in "Recently Deleted" instead of the live ones
+	bool pinned_first;		   // pinned notes before the others
+	enum brs_note_sort_t sort; // then this order (ties by id); BRS_ERR_INVALID if unknown
+	size_t limit, offset;	   // limit 0: all
+};
+
+// notes in the filter's order; f may be NULL (all live notes, the last updated first)
 int brs_store_notes(brs_store_t *s, const struct brs_note_filter_t *f, brs_store_note_cb cb, void *arg);
 int brs_store_note_count(brs_store_t *s, const struct brs_note_filter_t *f, size_t *n);
 // one note, trashed ones too; BRS_ERR_NOTFOUND if unknown or purged
@@ -197,7 +212,8 @@ int brs_store_search(brs_store_t *s, const char *query, size_t len, size_t limit
  * the changes made by undo, redo and toggle_task. brs_doc_edit() changes are not reported:
  * the caller made them. The deltas come after the document's text has changed, in order; the
  * positions of each are in the text as the deltas before it left it, so a mirror of the text
- * that applies them one by one ends equal to brs_doc_text().
+ * that applies them one by one ends equal to brs_doc_text(). The listener must not edit or
+ * close its document (the deltas after it would not fit): it posts that work for later.
  *
  * Undo and redo take back own edits only; edits of other devices stay. Edits are grouped: a
  * group ends at brs_doc_undo_boundary() or after a pause of 1 s between edits.
@@ -259,6 +275,7 @@ struct brs_blob_info_t {
 	uint32_t width, height;
 	bool local;	   // the encrypted file is here
 	bool uploaded; // it is on the storage (uploaded or downloaded from there)
+	bool cached;   // a decrypted copy is in the cache: brs_store_blob_open() returns at once
 };
 
 typedef int (*brs_store_blob_cb)(void *arg, const struct brs_blob_info_t *b);
@@ -274,15 +291,19 @@ int brs_store_blob_add_mem(brs_store_t *s, const void *data, size_t len, const c
 		uint32_t width, uint32_t height, brs_id_t *out);
 // metadata; BRS_ERR_NOTFOUND if no BLOB_ADD is known
 int brs_store_blob_get(brs_store_t *s, const brs_id_t *id, brs_store_blob_cb cb, void *arg);
-// the path of the decrypted file (made in the cache on first use); BRS_ERR_MISSING if the
-// encrypted file has not been downloaded yet
+// the path of the decrypted file, made in the cache on first use (the whole file is decrypted
+// then, in this call: a large one is better opened off the main thread, see .cached);
+// BRS_ERR_MISSING if the encrypted file has not been downloaded yet
 int brs_store_blob_open(brs_store_t *s, const brs_id_t *id, brs_buf_t *path);
 // linked from a note (or the thumbnail of one that is) and not here
 int brs_store_blobs_wanted(brs_store_t *s, brs_store_id_fn fn, void *arg);
 // here and not uploaded yet
 int brs_store_blobs_to_upload(brs_store_t *s, brs_store_id_fn fn, void *arg);
-// drop the decrypted copies
+// drop the decrypted copies, all of them, or the least recently opened ones until the cache
+// holds at most max_bytes. Paths returned before point to nothing then (open files stay
+// readable)
 int brs_store_blob_cache_clear(brs_store_t *s);
+int brs_store_blob_cache_trim(brs_store_t *s, uint64_t max_bytes);
 
 
 /* =========================================================
@@ -292,12 +313,16 @@ int brs_store_blob_cache_clear(brs_store_t *s);
 // the functions the sync engine needs (src/sync/sync.h), ctx = s
 void brs_store_host(brs_store_t *s, struct brs_sync_host_t *out);
 
-// the same, callable directly (tests, tools)
+// the same, callable directly (tests, tools). Own ops after `after`, made durable first (a WAL
+// checkpoint when there are new ones): an op that went to the storage is never lost here
 int brs_store_own_ops(brs_store_t *s, uint64_t after, brs_op_emit_cb emit, void *arg);
-// ops of other devices (own ones are skipped), in each device's order, one transaction:
-// BRS_ERR_MISSING if an op does not follow the last applied one of its device or its text
-// needs ops not applied yet, BRS_ERR_CORRUPT / BRS_ERR_VERSION for an op that cannot be
-// read; nothing is applied then
+// ops in each device's order, one transaction: BRS_ERR_MISSING if an op does not follow the
+// last applied one of its device or its text needs ops not applied yet, BRS_ERR_CORRUPT /
+// BRS_ERR_VERSION for an op that cannot be read; nothing is applied then. Own ops come back
+// from the storage too: those this database has are checked (BRS_ERR_CONFLICT if another op
+// has that seq here: the database was restored from a backup and wrote new ops after it, the
+// device must not sync under this id any more), the ones after them are ops it lost
+// (a restored backup) and are applied like any other device's, so new ops take later seqs
 int brs_store_apply(brs_store_t *s, const struct brs_op_t *ops, size_t n);
 int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers);
 int brs_store_snapshot_import(brs_store_t *s, const uint8_t *data, size_t len, const brs_vv_t *covers);
