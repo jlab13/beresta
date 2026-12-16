@@ -1021,6 +1021,51 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	}
 }
 
+// pasted Markdown that starts or ends with a table gets a blank line between it and the text it
+// meets (as Insert Table does): a line of text next to a table would be one of its rows
+static NSString *separatedTable(NSString *md, NSString *note, NSRange sel) {
+	if (!md.length)
+		return md;
+	NSString *lines = [md stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+	NSString *first = [lines componentsSeparatedByString:@"\n"].firstObject, *last = [lines componentsSeparatedByString:@"\n"].lastObject;
+	NSUInteger ls, le, lce;
+	if ([first hasPrefix:@"|"]) {
+		[note getLineStart:&ls end:&le contentsEnd:&lce forRange:NSMakeRange(sel.location, 0)];
+		NSString *before = [note substringWithRange:NSMakeRange(ls, sel.location - ls)];
+		BOOL prevText	 = NO;
+		if (ls > 0) {
+			NSUInteger ps, pe, pce;
+			[note getLineStart:&ps end:&pe contentsEnd:&pce forRange:NSMakeRange(ls - 1, 0)];
+			prevText = [[note substringWithRange:NSMakeRange(ps, pce - ps)]
+							   stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+							   .length > 0;
+		}
+		if ([before stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
+			md = [@"\n\n" stringByAppendingString:md];
+		else if (!before.length && prevText)
+			md = [@"\n" stringByAppendingString:md];
+	}
+	if ([last hasPrefix:@"|"]) {
+		const NSUInteger end = NSMaxRange(sel);
+		[note getLineStart:&ls end:&le contentsEnd:&lce forRange:NSMakeRange(end, 0)];
+		NSString *after = [note substringWithRange:NSMakeRange(end, lce - end)];
+		BOOL nextText	= NO;
+		if (le < note.length) {
+			NSUInteger ns, ne, nce;
+			[note getLineStart:&ns end:&ne contentsEnd:&nce forRange:NSMakeRange(le, 0)];
+			nextText = [[note substringWithRange:NSMakeRange(ns, nce - ns)]
+							   stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+							   .length > 0;
+		}
+		const BOOL nl = [md hasSuffix:@"\n"];
+		if ([after stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
+			md = [md stringByAppendingString:nl ? @"\n" : @"\n\n"];
+		else if (!after.length && nextText)
+			md = [md stringByAppendingString:nl ? @"" : @"\n"];
+	}
+	return md;
+}
+
 - (BOOL)textView:(BRSEditorTextView *)tv paste:(NSPasteboard *)pb plain:(BOOL)plain {
 	if (!_ed || !tv.editable)
 		return NO;
@@ -1038,6 +1083,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return NO;
 	// as typing does: through the text view, so a part of an attachment link takes the whole
 	const NSRange sel = tv.selectedRange;
+	if (!plain)
+		text = separatedTable(text, _storage.string, sel);
 	if ([tv shouldChangeTextInRange:sel replacementString:text]) {
 		[_storage replaceCharactersInRange:sel withString:text];
 		[tv didChangeText];

@@ -53,6 +53,28 @@ static NSString *pasted(NSPasteboardType type, NSData *data, NSString *_Nullable
 	XCTAssertEqualObjects(md, @"run **this**:\n```\nmake\nmake test\n```\ndone\n");
 }
 
+// a table (HTML of a browser, Numbers, a spreadsheet) becomes an aligned pipe table: its
+// first row the header, a cell's paragraphs joined with <br>, a pipe escaped
+- (void)testTable {
+	NSString *md = BRSMarkdownFromAttributedString(html(@"<p>before</p><table><tr><th>Що</th><th>Скільки</th></tr>"
+														@"<tr><td>Молоко 🥛</td><td><i>2</i></td></tr>"
+														@"<tr><td>a|b</td><td></td></tr>"
+														@"<tr><td><p>one</p><p>two</p></td><td>中文</td></tr></table><p>after</p>"));
+	XCTAssertEqualObjects(md, @"before\n\n"
+							  @"| Що         | Скільки |\n"
+							  @"| ---------- | ------- |\n"
+							  @"| Молоко 🥛  | *2*     |\n"
+							  @"| a\\|b       |         |\n"
+							  @"| one<br>two | 中文    |\n"
+							  @"\nafter\n");
+}
+
+// a table of plain cells is still formatting Markdown has to keep
+- (void)testPlainTableIsATable {
+	NSString *md = BRSMarkdownFromAttributedString(html(@"<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"));
+	XCTAssertEqualObjects(md, @"| a   | b   |\n| --- | --- |\n| c   | d   |\n");
+}
+
 - (void)testPlainLooksGivePlainText {
 	// nothing Markdown would show, or all of it code (copied from an editor): pasted as it is
 	XCTAssertNil(BRSMarkdownFromAttributedString(html(@"<p>just words</p><p>more</p>")));

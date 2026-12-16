@@ -432,6 +432,27 @@ static NSString *const catLink = @"![кіт](blob:00112233445566778899aabbccddee
 	XCTAssertEqualObjects(vc.textView.string, @"a**жир**b");
 }
 
+// a pasted table is set apart from the text around it by blank lines, or that text would be
+// one of its rows
+- (void)testPasteTableBetweenLines {
+	NSString *note				= [self noteWithText:@"ab\nc"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	[vc.textView setSelectedRange:NSMakeRange(1, 0)];
+	NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+	[pb declareTypes:@[ NSPasteboardTypeHTML, NSPasteboardTypeString ] owner:nil];
+	[pb setData:[@"<table><tr><td>x</td><td>y</td></tr><tr><td>1</td><td>2</td></tr></table>" dataUsingEncoding:NSUTF8StringEncoding]
+			forType:NSPasteboardTypeHTML];
+	[pb setString:@"x\ty\n1\t2" forType:NSPasteboardTypeString];
+	[(BRSEditorTextView *)vc.textView pasteFromPasteboard:pb plain:NO];
+	XCTAssertEqualObjects(vc.textView.string, @"a\n\n| x   | y   |\n| --- | --- |\n| 1   | 2   |\n\nb\nc");
+	// at the end of a line with a line of text below
+	[vc.textView setSelectedRange:NSMakeRange(vc.textView.string.length - 2, 0)];
+	[(BRSEditorTextView *)vc.textView pasteFromPasteboard:pb plain:NO];
+	XCTAssertTrue([vc.textView.string hasSuffix:@"\n\nb\n\n| x   | y   |\n| --- | --- |\n| 1   | 2   |\n\nc"], @"%@", vc.textView.string);
+	[pb releaseGlobally];
+	[self assertInStep:vc note:note];
+}
+
 // the Format menu of Notes: its commands are the core's (one undo step each)
 - (void)testNotesFormats {
 	NSString *note				= [self noteWithText:@"- item\nplain"];

@@ -247,6 +247,104 @@ static NSUInteger markerTextLength(NSString *s) {
 	return m ? m.range.length : 0;
 }
 
+/* ==== tables ==== */
+
+// the cell of the outermost table a paragraph is in (a nested table goes into its cell's text)
+static NSTextTableBlock *_Nullable cellOf(NSAttributedString *text, NSUInteger at) {
+	if (at >= text.length)
+		return nil;
+	NSParagraphStyle *para = [text attribute:NSParagraphStyleAttributeName atIndex:at effectiveRange:NULL];
+	for (NSTextBlock *b in para.textBlocks)
+		if ([b isKindOfClass:NSTextTableBlock.class])
+			return (NSTextTableBlock *)b;
+	return nil;
+}
+
+// the columns a cell's text takes in a monospaced font, as the core counts them: wide (East
+// Asian, emoji) as two. The core aligns the table again at its first command if this guesses wrong
+static NSUInteger cellWidth(NSString *s) {
+	__block NSUInteger w = 0;
+	[s enumerateSubstringsInRange:NSMakeRange(0, s.length)
+						  options:NSStringEnumerationByComposedCharacterSequences
+					   usingBlock:^(NSString *c, NSRange r, NSRange er, BOOL *stop) {
+						 UTF32Char u = [c characterAtIndex:0];
+						 if (CFStringIsSurrogateHighCharacter((UniChar)u) && c.length > 1)
+							 u = CFStringGetLongCharacterForSurrogatePair((UniChar)u, [c characterAtIndex:1]);
+						 const BOOL wide = (u >= 0x1100 && u <= 0x115F) || (u >= 0x2E80 && u <= 0xA4CF) || (u >= 0xAC00 && u <= 0xD7A3) ||
+										   (u >= 0xF900 && u <= 0xFAFF) || (u >= 0xFE30 && u <= 0xFE4F) || (u >= 0xFF00 && u <= 0xFF60) ||
+										   (u >= 0xFFE0 && u <= 0xFFE6) || (u >= 0x1F000 && u <= 0x1FAFF) ||
+										   (u >= 0x20000 && u <= 0x3FFFD) || [c containsString:@"\uFE0F"];
+						 w += wide ? 2 : 1;
+					   }];
+	return w;
+}
+
+// the paragraphs of one table from `at` as an aligned GFM table (the first row its header);
+// `at` moves past them
+static NSString *tableAt(NSAttributedString *text, NSUInteger *at, BOOL *formatted) {
+	NSString *string										  = text.string;
+	NSTextTable *table										  = cellOf(text, *at).table;
+	NSMutableArray<NSMutableArray<NSMutableString *> *> *rows = [NSMutableArray array];
+	NSUInteger cols											  = table.numberOfColumns;
+	while (*at < string.length) {
+		NSTextTableBlock *cell = cellOf(text, *at);
+		if (cell.table != table)
+			break;
+		NSUInteger start, end, contentsEnd;
+		[string getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(*at, 0)];
+		*at				   = end;
+		const NSUInteger r = (NSUInteger)MAX(cell.startingRow, 0), c = (NSUInteger)MAX(cell.startingColumn, 0);
+		if (r > 4096 || c > 64)
+			continue;
+		while (rows.count <= r)
+			[rows addObject:[NSMutableArray array]];
+		while (rows[r].count <= c)
+			[rows[r] addObject:[NSMutableString string]];
+		cols = MAX(cols, c + 1);
+		// a header is bold anyway; a cell holds one line: its paragraphs are joined with <br>
+		NSMutableString *line = [NSMutableString string];
+		appendInline(line, runsIn(text, NSMakeRange(start, contentsEnd - start)),
+				r ? BRSRunBold | BRSRunItalic | BRSRunStrike | BRSRunCode : BRSRunItalic | BRSRunStrike | BRSRunCode, formatted);
+		NSString *content = [[line stringByReplacingOccurrencesOfString:@"|" withString:@"\\|"]
+				stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		content			  = [content stringByReplacingOccurrencesOfString:@"\u2028" withString:@"<br>"];
+		if (content.length)
+			[rows[r][c] appendFormat:@"%@%@", rows[r][c].length ? @"<br>" : @"", content];
+	}
+	if (!rows.count || !cols)
+		return @"";
+	cols							   = MIN(cols, 64);
+	NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
+	for (NSUInteger c = 0; c < cols; c++) {
+		NSUInteger w = 3;
+		for (NSArray<NSMutableString *> *row in rows)
+			if (c < row.count)
+				w = MAX(w, cellWidth(row[c]));
+		[widths addObject:@(w)];
+	}
+	NSMutableString *out							= [NSMutableString string];
+	void (^emit)(NSArray<NSString *> *, NSString *) = ^(NSArray<NSString *> *row, NSString *pad) {
+	  [out appendString:@"|"];
+	  for (NSUInteger c = 0; c < cols; c++) {
+		  NSString *cell = c < row.count ? row[c] : @"";
+		  if ([pad isEqualToString:@"-"])
+			  cell = @"";
+		  const NSUInteger w = widths[c].unsignedIntegerValue, have = cellWidth(cell);
+		  [out appendFormat:@" %@%@ |", cell, [@"" stringByPaddingToLength:w - MIN(have, w) withString:pad startingAtIndex:0]];
+	  }
+	  [out appendString:@"\n"];
+	};
+	emit(rows[0], @" ");
+	emit(@[], @"-");
+	for (NSUInteger r = 1; r < rows.count; r++)
+		emit(rows[r], @" ");
+	*formatted = YES;
+	return out;
+}
+
+
+/* ==== the text ==== */
+
 NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
 	NSString *string = text.string;
 	if (!string.length)
@@ -262,7 +360,22 @@ NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
 	BOOL formatted = NO, fenced = NO;
 	NSUInteger blanks = 0; // empty lines not yet written: inside a code block or after it
 	NSUInteger at	  = 0;
+	BOOL afterTable	  = NO;
 	while (at < string.length) {
+		// a table: a blank line around it, else a paragraph next to it would be one of its rows
+		if (cellOf(text, at)) {
+			if (fenced) {
+				[out appendString:@"```\n"];
+				fenced = NO;
+			}
+			if (out.length && ![out hasSuffix:@"\n\n"])
+				[out appendString:@"\n"];
+			blanks = 0;
+			[cols removeAllObjects];
+			[out appendString:tableAt(text, &at, &formatted)];
+			afterTable = YES;
+			continue;
+		}
 		NSUInteger start, end, contentsEnd;
 		[string getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(at, 0)];
 		at						  = end;
@@ -282,6 +395,9 @@ NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
 			[out appendString:@"```\n"];
 			fenced = NO;
 		}
+		if (afterTable && !blanks)
+			blanks = 1;
+		afterTable = NO;
 		for (; blanks; blanks--)
 			[out appendString:@"\n"];
 		if (code) {
