@@ -868,7 +868,8 @@ static int done_manifest_put(brs_sync_t *s, struct slot_t *sl, const struct brs_
 	const size_t moved = MIN((size_t)sl->count, s->garbage.n);
 	for (size_t i = 0; i < moved; i++)
 		BRS_TRY(refs_add(&s->deletes, s->garbage.e[i].kind, s->garbage.e[i].n));
-	memmove(s->garbage.e, s->garbage.e + moved, (s->garbage.n - moved) * sizeof *s->garbage.e);
+	if (s->garbage.n > moved) // memmove's pointers are nonnull in glibc, even for no bytes
+		memmove(s->garbage.e, s->garbage.e + moved, (s->garbage.n - moved) * sizeof *s->garbage.e);
 	s->garbage.n -= moved;
 	s->step = s->phase == PH_COMPACT ? CS_ORPHANS : PS_NOTIFY;
 	return state_save(s);
