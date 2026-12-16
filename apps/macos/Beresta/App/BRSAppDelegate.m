@@ -2,6 +2,7 @@
 
 #import "App/BRSActions.h"
 #import "App/BRSMainMenu.h"
+#import "App/BRSSnapshot.h"
 #import "Attachments/BRSAttachmentPresenter.h"
 #import "Core/BRSKeychain.h"
 #import "Editor/BRSNoteWindowController.h"
@@ -34,6 +35,7 @@ static const NSTimeInterval maintainCheck = 3600;
 
 	// decrypted copies left by the last run (Open, Copy, a crash) must not outlive it
 	[BRSAttachmentPresenter removeTemporaryCopies];
+	[BRSSnapshot startIfRequested];
 
 	NSError *error = nil;
 	NSData *key	   = [BRSKeychain loadKeyWithError:&error];

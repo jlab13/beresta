@@ -53,7 +53,10 @@ libraries through the CLI over dir, and S3/WebDAV when `rclone` is installed).
 The app: `apps/macos/build.sh [build|test|run]` (xcodegen, then build-core.sh builds the core
 into build/macos/<config>/lib/libberesta.a, then xcodebuild; `run` opens it on the test library
 build/macos/testlib via `-BRSLibraryPath`/`-BRSKeyFile`, never the real one in the Keychain).
-Beresta.xcodeproj is generated, not in git: add files on disk, never edit the project.
+Beresta.xcodeproj is generated, not in git: add files on disk, never edit the project. To see the
+UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, then
+`snapshot.sh shot "action newNote:" "type text" "crop x y w h"` prints PNG paths to Read,
+`snapshot.sh stop` (its own library build/macos/snaplib; commands in Beresta/App/BRSSnapshot.h).
 
 ## Code conventions
 
