@@ -37,7 +37,10 @@ struct brs_sync_host_t {
 	// returns non-zero
 	int (*own_ops)(void *ctx, uint64_t after, brs_op_emit_cb emit, void *arg);
 	// apply the ops of one segment of another device, in order, all or nothing (one
-	// transaction). Ops with seq <= what the store applied from that device are skipped
+	// transaction). Ops with seq <= what the store applied from that device are skipped. Own ops
+	// come too when the store lacks some that are on the storage (its database lost its last
+	// commits or came back from a backup): the store takes them like others' and must make no
+	// new own op until it has them all (else a seq would be taken twice)
 	int (*apply)(void *ctx, const struct brs_op_t *ops, size_t n);
 	// what the store has applied: the greatest seq per device, its own included
 	int (*applied)(void *ctx, brs_vv_t *out);
