@@ -130,6 +130,7 @@ int brs_lib_open(const struct brs_lib_cfg_t *cfg, brs_lib_t **out) {
 void brs_lib_close(brs_lib_t *lib) {
 	if (!lib)
 		return;
+	api_sync_free(lib);
 	if (lib->store)
 		brs_store_close(lib->store);
 	brs_wipe(lib->key, sizeof lib->key);

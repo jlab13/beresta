@@ -50,7 +50,9 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"sync\n"
 							"  sync <uri> [pull|push|blobs|compact|all]   one round (default all but compact)\n"
 							"      dir:/path  s3://bucket/prefix?endpoint=https://...&region=auto\n"
-							"      webdav(s)://host/path  relay(s)://host   credentials: see docs/design.md\n";
+							"      webdav(s)://host/path  relay(s)://host   credentials: see docs/design.md\n"
+							"  listen <relay uri>         pull whenever another device pokes the relay\n"
+							"  relay-secret               print the relay secret of this library (for deploying the relay)\n";
 
 static const char *lib_path = NULL;
 
@@ -357,29 +359,76 @@ static int cmd_attach(brs_lib_t *lib, const char *id, const char *file, const ch
  * ========================================================= */
 
 static int cmd_sync(brs_lib_t *lib, const char *uri, const char *mode) {
-	unsigned modes = BRS_SYNC_MODE_PULL | BRS_SYNC_MODE_PUSH | BRS_SYNC_MODE_BLOBS;
+	unsigned flags = BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS;
 	if (mode) {
 		if (!strcmp(mode, "pull"))
-			modes = BRS_SYNC_MODE_PULL;
+			flags = BRS_SYNC_PULL;
 		else if (!strcmp(mode, "push"))
-			modes = BRS_SYNC_MODE_PUSH;
+			flags = BRS_SYNC_PUSH;
 		else if (!strcmp(mode, "blobs"))
-			modes = BRS_SYNC_MODE_BLOBS;
+			flags = BRS_SYNC_BLOBS;
 		else if (!strcmp(mode, "compact"))
-			modes = BRS_SYNC_MODE_COMPACT;
+			flags = BRS_SYNC_COMPACT;
 		else if (!strcmp(mode, "all"))
-			modes = BRS_SYNC_MODE_ALL;
+			flags = BRS_SYNC_ALL;
 		else {
 			fputs(USAGE, stderr);
 			return 2;
 		}
 	}
-	struct brs_sync_report_t r = {0};
-	const int rc			   = brs_sync_run(lib, uri, modes, &r);
+	struct brs_sync_stats_t st = {0};
+	const int rc			   = brs_lib_sync(lib, uri, flags, &st);
 	if (rc < 0)
 		return fail("sync", rc);
-	printf("sent %llu ops, received %llu, up %llu B, down %llu B, %u other devices, %u pending\n", (unsigned long long)r.ops_sent,
-			(unsigned long long)r.ops_received, (unsigned long long)r.bytes_up, (unsigned long long)r.bytes_down, r.devices, r.pending);
+	printf("sent %llu ops, applied %llu, up %llu B, down %llu B, %u requests, %u other devices, %u pending, %u skipped\n",
+			(unsigned long long)st.ops_sent, (unsigned long long)st.ops_applied, (unsigned long long)st.bytes_up,
+			(unsigned long long)st.bytes_down, st.requests, st.devices, st.pending, st.skipped);
+	return 0;
+}
+
+struct listen_ctx {
+	brs_lib_t *lib;
+	const char *uri;
+	char tag[BRS_SYNC_TAG_LEN + 1];
+};
+
+static int on_poke(void *arg, const char *from) {
+	struct listen_ctx *c = arg;
+	if (!strcmp(from, c->tag))
+		return 0;
+	fprintf(stderr, "beresta: poke from %s\n", from);
+	struct brs_sync_stats_t st;
+	const int rc = brs_lib_sync(c->lib, c->uri, BRS_SYNC_PULL | BRS_SYNC_BLOBS, &st);
+	if (rc < 0)
+		fprintf(stderr, "beresta: sync: %s\n", brs_strerror(rc));
+	else
+		fprintf(stderr, "beresta: applied %llu ops\n", (unsigned long long)st.ops_applied);
+	return 0;
+}
+
+// wait for pokes of a relay and pull after each (single-threaded: the library is used from
+// the listener's callback only)
+static int cmd_listen(brs_lib_t *lib, const char *uri) {
+	struct listen_ctx c = {lib, uri, ""};
+	brs_lib_sync_tag(lib, c.tag);
+	char secret[BRS_RELAY_SECRET_LEN + 1];
+	brs_lib_relay_secret(lib, secret);
+	brs_storage_t *st;
+	int rc = brs_storage_open(uri, secret, &st);
+	memset(secret, 0, sizeof secret);
+	if (rc < 0)
+		return fail(uri, rc);
+	static volatile int stop = 0;
+	rc						 = brs_storage_listen(st, on_poke, &c, &stop);
+	brs_storage_free(st);
+	return rc < 0 ? fail("listen", rc) : 0;
+}
+
+static int cmd_relay_secret(brs_lib_t *lib) {
+	char secret[BRS_RELAY_SECRET_LEN + 1];
+	brs_lib_relay_secret(lib, secret);
+	printf("%s\n", secret);
+	memset(secret, 0, sizeof secret);
 	return 0;
 }
 
@@ -547,6 +596,11 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(cmd, "sync")) {
 		NEED(1);
 		ret = cmd_sync(lib, argv[1], argc > 2 ? argv[2] : NULL);
+	} else if (!strcmp(cmd, "listen")) {
+		NEED(1);
+		ret = cmd_listen(lib, argv[1]);
+	} else if (!strcmp(cmd, "relay-secret")) {
+		ret = cmd_relay_secret(lib);
 	} else {
 		fputs(USAGE, stderr);
 		ret = 2;

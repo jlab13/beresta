@@ -83,30 +83,8 @@ struct brs_sync_cfg_t {
 	unsigned max_inflight; // requests handed out at once, 0 = 4
 };
 
-enum brs_sync_flags_t {
-	BRS_SYNC_PULL	 = 1u << 0, // fetch and apply what the others wrote
-	BRS_SYNC_PUSH	 = 1u << 1, // upload own ops and blobs
-	BRS_SYNC_BLOBS	 = 1u << 2, // download wanted blobs
-	BRS_SYNC_COMPACT = 1u << 3, // compact own segments, write a snapshot when due, delete garbage
-	BRS_SYNC_ALL	 = 0xf,
-};
-
-struct brs_sync_stats_t {
-	uint64_t ops_sent;
-	uint64_t ops_applied;
-	uint64_t bytes_up;
-	uint64_t bytes_down;
-	uint32_t requests;
-	uint32_t devices; // other devices seen on the storage
-	uint32_t pending; // segments fetched but waiting for their dependencies
-	uint32_t skipped; // objects of other devices that were malformed or did not open: their
-					  // device was skipped for the round (also bad blobs and own manifest)
-};
-
 typedef struct brs_sync_t brs_sync_t;
 
-// the directory name of a device on the storage: 16 hex digits of a keyed hash of its id
-#define BRS_SYNC_TAG_LEN 16
 
 int brs_sync_new(brs_sync_t **s, const struct brs_sync_cfg_t *cfg);
 void brs_sync_free(brs_sync_t *s);

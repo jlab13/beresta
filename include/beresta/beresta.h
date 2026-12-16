@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 #include <beresta/errors.h>
+#include <beresta/sync.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -278,34 +279,55 @@ int brs_attachment_get(brs_lib_t *lib, const char *id, void (*cb)(void *arg, con
 /* =========================================================
  * sync
  *
- * Two ways to drive it:
- * - brs_sync_run(): the desktop (Linux, CLI) with a storage URI; blocks for one round.
- * - brs_sync_start/next/complete: the platform performs the requests itself (URLSession on
- *   Apple): see src/sync/req.h for the request and response structures.
- * Schedule rounds at start-up, ~2 s after edits, every few seconds while the app is in front,
- * and when the relay pokes.
+ * The sync engine reads and writes encrypted objects on a storage (docs/design.md §8, §10). It
+ * does no I/O itself: brs_lib_sync_next() hands out requests (include/beresta/sync.h) and the
+ * platform performs them, with URLSession on Apple or with a brs_storage_t (libcurl) on the
+ * desktop, then hands back the responses with brs_lib_sync_complete(), in any order. The
+ * requests can run on other threads; the brs_lib_sync_* calls stay on the library's thread.
+ *
+ * Schedule rounds at start-up, ~2 s after edits, every 30–60 s while the app is in front, and
+ * when the relay pokes (a poke from the device's own tag can be ignored).
  * ========================================================= */
 
-enum brs_sync_mode_t {
-	BRS_SYNC_MODE_PULL	  = 1u << 0, // fetch what the other devices wrote
-	BRS_SYNC_MODE_PUSH	  = 1u << 1, // upload own changes and attachments
-	BRS_SYNC_MODE_BLOBS	  = 1u << 2, // download attachments of the notes
-	BRS_SYNC_MODE_COMPACT = 1u << 3, // housekeeping of the storage (daily)
-	BRS_SYNC_MODE_ALL	  = 0xf,
-};
+// begin a round: flags of enum brs_sync_flags_t (BRS_SYNC_ALL daily, PULL | PUSH | BLOBS
+// otherwise). BRS_ERR_STATE if one is running
+int brs_lib_sync_begin(brs_lib_t *lib, unsigned flags);
+// the next request to perform: BRS_OK; BRS_ERR_BUSY while the engine waits for responses;
+// BRS_DONE when the round is over; a negative error ends the round
+int brs_lib_sync_next(brs_lib_t *lib, struct brs_req_t *req);
+// the response to request id; resp and what it points to only need to live during the call
+int brs_lib_sync_complete(brs_lib_t *lib, uint32_t id, const struct brs_resp_t *resp);
+// the outcome of the last round: BRS_OK, or its error (BRS_ERR_CRYPTO: the storage belongs to
+// another key; BRS_ERR_AUTH: the storage refused the credentials; BRS_ERR_NET)
+int brs_lib_sync_result(brs_lib_t *lib, struct brs_sync_stats_t *stats);
+void brs_lib_sync_cancel(brs_lib_t *lib);
+// this device's tag: the "from" of its own relay pokes
+void brs_lib_sync_tag(brs_lib_t *lib, char tag[BRS_SYNC_TAG_LEN + 1]);
 
-struct brs_sync_report_t {
-	uint64_t ops_sent;
-	uint64_t ops_received;
-	uint64_t bytes_up;
-	uint64_t bytes_down;
-	uint32_t devices;
-	uint32_t pending;
-};
+// the relay secret of this library, 64 hex characters: derived from the key, so every device
+// has it and the Worker gets it once at deploy (`beresta relay-secret`)
+#define BRS_RELAY_SECRET_LEN 64
+void brs_lib_relay_secret(brs_lib_t *lib, char secret[BRS_RELAY_SECRET_LEN + 1]);
 
-// one round against a storage URI (dir:/path, s3://bucket/prefix?endpoint=...&region=...,
-// webdav(s)://host/path, relay(s)://host); credentials from the environment, see docs/design.md
-int brs_sync_run(brs_lib_t *lib, const char *uri, unsigned modes, struct brs_sync_report_t *report);
+// a storage of the desktop (libcurl):
+//   dir:/path   s3://bucket/prefix?endpoint=https://...&region=auto   webdav(s)://host/path
+//   relay(s)://host
+// credentials: in the URI (user:password@) or from BERESTA_S3_ACCESS_KEY, BERESTA_S3_SECRET_KEY,
+// BERESTA_WEBDAV_USER, BERESTA_WEBDAV_PASSWORD, BERESTA_RELAY_SECRET; relay_secret (may be NULL)
+// is used for a relay URI that has none
+typedef struct brs_storage_t brs_storage_t;
+int brs_storage_open(const char *uri, const char *relay_secret, brs_storage_t **out);
+void brs_storage_free(brs_storage_t *st);
+// perform one request (blocking); *resp stays valid until the next call on st
+int brs_storage_exec(brs_storage_t *st, const struct brs_req_t *req, struct brs_resp_t *resp);
+// a relay's realtime pokes (blocking, on a thread of its own): on_poke gets the tag of the
+// device that wrote; returns when *stop becomes non-zero. BRS_ERR_STATE if the storage is not a
+// relay or libcurl was built without WebSocket support: poll instead
+int brs_storage_listen(brs_storage_t *st, int (*on_poke)(void *arg, const char *from), void *arg, volatile int *stop);
+
+// one whole round on the calling thread against a URI (the CLI, scripts, tests): blocks for the
+// network
+int brs_lib_sync(brs_lib_t *lib, const char *uri, unsigned flags, struct brs_sync_stats_t *stats);
 
 
 #ifdef __cplusplus
