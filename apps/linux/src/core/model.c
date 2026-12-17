@@ -137,6 +137,14 @@ void beresta_attachment_free(BerestaAttachment *a) {
 
 G_DEFINE_BOXED_TYPE(BerestaSource, beresta_source, beresta_source_copy, beresta_source_free)
 
+GType beresta_note_ids_get_type(void) {
+	static gsize type;
+	if (g_once_init_enter(&type))
+		g_once_init_leave(&type, g_boxed_type_register_static(g_intern_static_string("BerestaNoteIds"), (GBoxedCopyFunc)g_strdupv,
+										 (GBoxedFreeFunc)g_strfreev));
+	return type;
+}
+
 BerestaSource *beresta_source_new(BerestaSourceKind kind, const char *value) {
 	BerestaSource *src = g_new0(BerestaSource, 1);
 	src->kind		   = kind;

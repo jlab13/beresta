@@ -127,6 +127,15 @@ char *beresta_source_to_string(const BerestaSource *src);
 BerestaSource *beresta_source_parse(const char *text);
 
 
+/* ==== notes dragged and copied ==== */
+
+// the notes of a drag or a copy from the list inside the app (docs/ui.md §3.4, §4.9): their ids
+// as a GStrv of a type of its own, so a drop target (the sidebar's folders and trash) takes only
+// these. The list offers them together with their Markdown as text/plain for other apps
+#define BERESTA_TYPE_NOTE_IDS (beresta_note_ids_get_type())
+GType beresta_note_ids_get_type(void);
+
+
 G_END_DECLS
 
 #endif // BERESTA_CORE_MODEL_H

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "app/shortcuts.h"
+#include "attachments/attachment_presenter.h"
 #include "core/errors.h"
 #include "core/i18n.h"
 #include "core/keyring.h"
@@ -285,6 +286,7 @@ static void beresta_application_startup(GApplication *app) {
 	for (guint i = 0; i < G_N_ELEMENTS(accels); i++)
 		gtk_application_set_accels_for_action(GTK_APPLICATION(self), accels[i].action, accels[i].keys);
 	gtk_window_set_default_icon_name(BERESTA_APP_ID);
+	beresta_attachments_remove_temporary_copies();
 }
 
 static void beresta_application_shutdown(GApplication *app) {
@@ -297,6 +299,7 @@ static void beresta_application_shutdown(GApplication *app) {
 		beresta_library_flush(self->library);
 		beresta_library_close(self->library);
 	}
+	beresta_attachments_remove_temporary_copies();
 	G_APPLICATION_CLASS(beresta_application_parent_class)->shutdown(app);
 }
 

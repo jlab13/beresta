@@ -116,7 +116,8 @@ TEST/CHECK/RUN. Randomized tests take their seed from `BRS_TEST_SEED` and print 
 
 ## Git
 
-- Branch `main`. Parallel agents work in worktrees `~/src/c/beresta-wt/<name>` on branches
+- Branch `main`. Parallel agents work in worktrees `beresta-wt/<name>` beside the checkout
+  (`~/src/c/beresta-wt` on the Mac, `~/src/beresta-wt` on the Linux machine) on branches
   `agent/<name>`, each touching only its own module, its tests and its part of the docs; the lead
   merges them into main.
 - Commit messages: an imperative English summary line, a body if needed. **Never** a
