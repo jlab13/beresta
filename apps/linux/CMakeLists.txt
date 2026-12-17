@@ -94,7 +94,10 @@ endif()
 
 list(FILTER APP_SOURCES INCLUDE REGEX "\\.c$")
 list(REMOVE_ITEM APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
-add_library(beresta_app STATIC ${APP_SOURCES} ${APP_DATA}/resources.c)
+add_library(beresta_app STATIC ${APP_SOURCES})
+# the resources go into each program itself: nothing calls into them, so from the archive the
+# linker would leave them (and their constructor that registers them) out
+target_sources(beresta_app INTERFACE ${APP_DATA}/resources.c)
 target_include_directories(beresta_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(beresta_app PRIVATE ${APP_WARNINGS})
 target_compile_definitions(beresta_app PUBLIC
