@@ -157,6 +157,11 @@ static void configure(BerestaAttachmentPresenter *self, Ref *r);
 struct _BerestaAttachmentLayer {
 	GtkWidget parent_instance;
 	BerestaAttachmentPresenter *presenter; // weak: it removes the layer when it goes
+	// allocated in this frame (due), drawn since; retried: allocated again after a frame that
+	// did not draw it
+	GdkFrameClock *clock;
+	gulong after_paint;
+	gboolean due, drawn, retried;
 };
 
 G_DEFINE_FINAL_TYPE(BerestaAttachmentLayer, beresta_attachment_layer, GTK_TYPE_WIDGET)
@@ -166,10 +171,55 @@ static void beresta_attachment_layer_measure(GtkWidget *w, GtkOrientation o, int
 	*min = *nat = 0;
 }
 
+/* Every allocation draws the layer again, through its parents: GTK skips a layer flagged for an
+ * allocation in the middle of a frame (see beresta_attachment_view_redraw_up()), and this is the
+ * allocation that follows. The frame's end checks that it did draw it. */
 static void beresta_attachment_layer_size_allocate(GtkWidget *w, int width, int height, int baseline) {
 	BerestaAttachmentLayer *self = BERESTA_ATTACHMENT_LAYER(w);
 	if (self->presenter)
 		place(self->presenter);
+	beresta_attachment_view_redraw_up(w);
+	self->due	= TRUE;
+	self->drawn = FALSE;
+}
+
+static void beresta_attachment_layer_snapshot(GtkWidget *w, GtkSnapshot *snapshot) {
+	BERESTA_ATTACHMENT_LAYER(w)->drawn = TRUE;
+	GTK_WIDGET_CLASS(beresta_attachment_layer_parent_class)->snapshot(w, snapshot);
+}
+
+static void on_layer_after_paint(GdkFrameClock *clock, gpointer data) {
+	BerestaAttachmentLayer *self = data;
+	if (!self->due)
+		return;
+	self->due = FALSE;
+	if (self->drawn) {
+		self->retried = FALSE;
+		return;
+	}
+	// allocated and not drawn: flagged again before its turn; once more, the flags set anew on
+	// every parent (a resize, not an allocation, whose flags stop at the first one already set)
+	if (self->retried)
+		return;
+	self->retried = TRUE;
+	gtk_widget_queue_resize(GTK_WIDGET(self));
+}
+
+static void beresta_attachment_layer_map(GtkWidget *w) {
+	BerestaAttachmentLayer *self = BERESTA_ATTACHMENT_LAYER(w);
+	GTK_WIDGET_CLASS(beresta_attachment_layer_parent_class)->map(w);
+	self->clock		  = g_object_ref(gtk_widget_get_frame_clock(w));
+	self->after_paint = g_signal_connect(self->clock, "after-paint", G_CALLBACK(on_layer_after_paint), self);
+}
+
+static void beresta_attachment_layer_unmap(GtkWidget *w) {
+	BerestaAttachmentLayer *self = BERESTA_ATTACHMENT_LAYER(w);
+	if (self->clock) {
+		g_clear_signal_handler(&self->after_paint, self->clock);
+		g_clear_object(&self->clock);
+	}
+	self->due = self->retried = FALSE;
+	GTK_WIDGET_CLASS(beresta_attachment_layer_parent_class)->unmap(w);
 }
 
 static gboolean beresta_attachment_layer_contains(GtkWidget *w, double x, double y) {
@@ -188,6 +238,9 @@ static void beresta_attachment_layer_class_init(BerestaAttachmentLayerClass *kla
 	G_OBJECT_CLASS(klass)->dispose		   = beresta_attachment_layer_dispose;
 	GTK_WIDGET_CLASS(klass)->measure	   = beresta_attachment_layer_measure;
 	GTK_WIDGET_CLASS(klass)->size_allocate = beresta_attachment_layer_size_allocate;
+	GTK_WIDGET_CLASS(klass)->snapshot	   = beresta_attachment_layer_snapshot;
+	GTK_WIDGET_CLASS(klass)->map		   = beresta_attachment_layer_map;
+	GTK_WIDGET_CLASS(klass)->unmap		   = beresta_attachment_layer_unmap;
 	GTK_WIDGET_CLASS(klass)->contains	   = beresta_attachment_layer_contains;
 	gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(klass), "beresta-attachments");
 }

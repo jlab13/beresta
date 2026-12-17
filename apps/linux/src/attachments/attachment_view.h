@@ -61,6 +61,13 @@ BerestaAttachmentCaret beresta_attachment_view_get_caret(BerestaAttachmentView *
 // the context menu at (x, y) of the view
 void beresta_attachment_view_popup(BerestaAttachmentView *self, GMenuModel *menu, double x, double y);
 
+/* Queues a draw of widget and of each of its parents up to the text view, one by one: from an
+ * allocation, so that whatever GTK skipped before it is drawn again. A widget flagged for an
+ * allocation while the text view draws is skipped ("without a current allocation") with its
+ * draw still queued, which stops the next queued draws on their way up, and its parent goes on
+ * drawing without it: the box would vanish for good. */
+void beresta_attachment_view_redraw_up(GtkWidget *widget);
+
 G_END_DECLS
 
 #endif // BERESTA_ATTACHMENTS_ATTACHMENT_VIEW_H

@@ -236,6 +236,7 @@ static void beresta_attachment_view_size_allocate(GtkWidget *widget, int w, int 
 	}
 	if (self->menu)
 		gtk_popover_present(GTK_POPOVER(self->menu));
+	beresta_attachment_view_redraw_up(widget);
 }
 
 static void beresta_attachment_view_state_flags_changed(GtkWidget *widget, GtkStateFlags previous) {
@@ -369,6 +370,14 @@ void beresta_attachment_view_set_busy(BerestaAttachmentView *self, gboolean busy
 }
 
 gboolean beresta_attachment_view_get_busy(BerestaAttachmentView *self) { return self->busy; }
+
+void beresta_attachment_view_redraw_up(GtkWidget *widget) {
+	for (; widget; widget = gtk_widget_get_parent(widget)) {
+		gtk_widget_queue_draw(widget);
+		if (GTK_IS_TEXT_VIEW(widget))
+			break;
+	}
+}
 
 void beresta_attachment_view_set_caret(BerestaAttachmentView *self, BerestaAttachmentCaret caret, gboolean on, int gap) {
 	on = !!on;
