@@ -151,6 +151,10 @@ enum brs_md_table_op_t {
 int brs_md_table(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_table_op_t op, struct brs_md_edit_t *edit,
 		brs_buf_t *ins);
 
+// the columns UTF-8 text takes in a monospaced font, as the table commands count them: a wide
+// character (CJK, most emoji) 2, combining marks nothing, a grapheme cluster as one character
+uint32_t brs_md_text_width(const char *s, size_t len);
+
 // Add Link: in an inline link already (the caret, or the selection inside "[x](url)"), selects
 // its destination and changes nothing; otherwise a selection becomes "[text]()" with the caret in
 // the parentheses, an address ("https://...", "mailto:...", "www....") "[](address)" with the
