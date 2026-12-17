@@ -94,7 +94,7 @@ endif()
 
 list(FILTER APP_SOURCES INCLUDE REGEX "\\.c$")
 list(REMOVE_ITEM APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
-add_library(beresta_app STATIC ${APP_SOURCES} ${APP_DATA}/resources.c)
+add_library(beresta_app STATIC ${APP_SOURCES})
 target_include_directories(beresta_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(beresta_app PRIVATE ${APP_WARNINGS})
 target_compile_definitions(beresta_app PUBLIC
@@ -117,7 +117,9 @@ if(ZBAR_FOUND)
 endif()
 add_dependencies(beresta_app beresta_data)
 
-add_executable(beresta-gtk src/main.c)
+# the resources register themselves (a constructor): in the program, as the linker would leave
+# them out of a static library that nothing calls into
+add_executable(beresta-gtk src/main.c ${APP_DATA}/resources.c)
 target_compile_options(beresta-gtk PRIVATE ${APP_WARNINGS})
 target_link_libraries(beresta-gtk PRIVATE beresta_app)
 
