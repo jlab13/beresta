@@ -62,6 +62,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	BRSEditorLayoutManager *_layout;
 	BRSEditorTextView *_textView;
 	NSTextField *_dateLabel;
+	NSTextField *_emptyLabel;
 	BRSAttachmentPresenter *_presenter;
 
 	// changes not typed by the user are being applied to the view: not sent back
@@ -192,6 +193,14 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	_dateLabel.autoresizingMask = NSViewWidthSizable;
 	[tv addSubview:_dateLabel];
 
+	_emptyLabel											  = [NSTextField labelWithString:@""];
+	_emptyLabel.font									  = [NSFont systemFontOfSize:17];
+	_emptyLabel.textColor								  = NSColor.secondaryLabelColor;
+	_emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+	[root addSubview:_emptyLabel];
+	[_emptyLabel.centerXAnchor constraintEqualToAnchor:root.centerXAnchor].active = YES;
+	[_emptyLabel.centerYAnchor constraintEqualToAnchor:root.centerYAnchor].active = YES;
+
 	self.view = root;
 
 	// it makes itself the layout manager's delegate: after the text system is complete
@@ -205,7 +214,15 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 - (void)updateEmptyState {
-	_scroll.hidden = _ed == NULL;
+	_scroll.hidden			= _ed == NULL;
+	_emptyLabel.stringValue = _emptyText ?: @"";
+	_emptyLabel.hidden		= _ed != NULL || !_emptyText.length;
+}
+
+- (void)setEmptyText:(NSString *)emptyText {
+	_emptyText = [emptyText copy];
+	if (self.isViewLoaded)
+		[self updateEmptyState];
 }
 
 - (void)focusText {

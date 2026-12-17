@@ -171,9 +171,10 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	NSString *chars = event.charactersIgnoringModifiers;
 	unichar c		= chars.length ? [chars characterAtIndex:0] : 0;
 	// ⌫ and ⌘⌫ here only: as a menu key equivalent ⌘⌫ would trash the note from any text field
-	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagFunction;
+	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask &
+									  ~(NSEventModifierFlagFunction | NSEventModifierFlagCapsLock);
 	if ((c == NSDeleteCharacter || c == NSDeleteFunctionKey) && (mods == 0 || mods == NSEventModifierFlagCommand)) {
-		[NSApp sendAction:@selector(trashNote:) to:nil from:self];
+		[self tryToPerform:@selector(trashNote:) with:self];
 		return;
 	}
 	// Return and Tab go into the note, Shift-Tab back to the folders
@@ -209,7 +210,12 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 
 	NSInteger _selectedRow; // where the selected note is; -1: not in the list
 	BRSNote *_selectedNote; // as last seen: did it leave the list, or only stop matching?
-	BOOL _quiet;			// the table's selection changes by code
+	// the other selected notes (Shift- and Command-click); the selected note above is the last one
+	// clicked, the one the editor would show
+	NSMutableOrderedSet<NSString *> *_others;
+	NSString *_shownID; // what the delegate was last told: the selected note, nil for none or several
+	NSUInteger _shownCount;
+	BOOL _quiet; // the table's selection changes by code
 	BOOL _reloadPending;
 	NSCache<NSString *, id> *_thumbs; // attachment id -> NSImage, NSNull while it has not arrived
 }
@@ -225,6 +231,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	_defaults		   = defaults;
 	_source			   = [BRSSource all];
 	_selectedRow	   = -1;
+	_others			   = [NSMutableOrderedSet orderedSet];
 	NSInteger order	   = [defaults integerForKey:orderKey];
 	_order			   = order == BRSNoteOrderCreated || order == BRSNoteOrderTitle ? order : BRSNoteOrderUpdated;
 	_pages			   = [NSMutableDictionary dictionary];
@@ -260,6 +267,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	_table.gridStyleMask		   = NSTableViewSolidHorizontalGridLineMask; // separators, as in Notes
 	_table.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
 	_table.allowsTypeSelect		   = NO; // it would read every page
+	_table.allowsMultipleSelection = YES;
 	_table.dataSource			   = self;
 	_table.delegate				   = self;
 	_table.target				   = self;
@@ -374,15 +382,35 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 
 // the selection is now noteID (at row; -1: not in the list); the delegate hears of a change
 - (void)select:(nullable NSString *)noteID note:(nullable BRSNote *)note row:(NSInteger)row scroll:(BOOL)scroll {
-	BOOL changed	= !(noteID == _selectedNoteID || [noteID isEqualToString:_selectedNoteID]);
 	_selectedNoteID = [noteID copy];
 	_selectedNote	= note;
 	_selectedRow	= row;
+	[_others removeObject:noteID ?: @""];
 	[self reloadTable];
 	if (scroll && row >= 0 && self.isViewLoaded)
 		[_table scrollRowToVisible:row];
-	if (changed)
-		[self.delegate noteList:self didSelectNote:_selectedNoteID];
+	[self tellDelegate];
+}
+
+// the delegate hears of a change: one note, none, or several (the editor shows none then)
+- (void)tellDelegate {
+	const NSUInteger count = _selectedNoteID ? 1 + _others.count : 0;
+	NSString *shown		   = count == 1 ? _selectedNoteID : nil;
+	if ((shown == _shownID || [shown isEqualToString:_shownID]) && (count > 1) == (_shownCount > 1) && (count < 2 || count == _shownCount))
+		return;
+	_shownID	= [shown copy];
+	_shownCount = count;
+	[self.delegate noteList:self didSelectNote:shown];
+	if (count > 1 && [self.delegate respondsToSelector:@selector(noteList:didSelectNotes:)])
+		[self.delegate noteList:self didSelectNotes:self.selectedNoteIDs];
+}
+
+- (NSArray<NSString *> *)selectedNoteIDs {
+	if (!_selectedNoteID)
+		return @[];
+	NSMutableArray *ids = [_others.array mutableCopy];
+	[ids addObject:_selectedNoteID];
+	return ids;
 }
 
 - (void)reloadTable {
@@ -391,8 +419,21 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	_quiet			 = YES;
 	_table.rowHeight = _showsInfo ? rowHeight3 : rowHeight2;
 	[_table reloadData];
+	// the other selected notes where they are now; gone from the list, they are no longer selected
+	NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
+	for (NSString *other in _others.array) {
+		const NSInteger r = [self rowOfNote:other hint:-1];
+		if (r >= 0)
+			[rows addIndex:(NSUInteger)r];
+		else
+			[_others removeObject:other];
+	}
 	if (_selectedRow >= 0)
-		[_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)_selectedRow] byExtendingSelection:NO];
+		[rows addIndex:(NSUInteger)_selectedRow];
+	else
+		[_others removeAllObjects];
+	if (rows.count)
+		[_table selectRowIndexes:rows byExtendingSelection:NO];
 	else
 		[_table deselectAll:nil];
 	_quiet			   = NO;
@@ -431,6 +472,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 
 // the first note of the list, or none
 - (void)selectFirst {
+	[_others removeAllObjects];
 	BRSNote *first = [self noteAtRow:0];
 	[self select:first.noteID note:first row:first ? 0 : -1 scroll:YES];
 }
@@ -479,6 +521,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	[self fetch];
 	// the note in the editor stays if it is in the list, else the best match
 	NSInteger row = _selectedNoteID ? [self rowOfNote:_selectedNoteID hint:_selectedRow] : -1;
+	[_others removeAllObjects];
 	if (row >= 0)
 		[self select:_selectedNoteID note:[self noteAtRow:row] row:row scroll:YES];
 	else
@@ -486,6 +529,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 }
 
 - (void)selectNoteID:(NSString *)noteID {
+	[_others removeAllObjects];
 	NSInteger row = noteID ? [self rowOfNote:noteID hint:_selectedRow] : -1;
 	BRSNote *note = row >= 0 ? [self noteAtRow:row] : noteID ? [_library noteWithID:noteID] : nil;
 	[self select:noteID note:note row:row scroll:YES];
@@ -509,6 +553,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 		return nil;
 	}
 	[self fetch];
+	[_others removeAllObjects];
 	NSInteger row = [self rowOfNote:noteID hint:0];
 	[self select:noteID note:row >= 0 ? [self noteAtRow:row] : [_library noteWithID:noteID] row:row scroll:YES];
 	return noteID;
@@ -517,14 +562,21 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 - (void)tableViewSelectionDidChange:(NSNotification *)notification {
 	if (_quiet)
 		return;
-	NSInteger row	= _table.selectedRow;
+	NSIndexSet *rows = _table.selectedRowIndexes;
+	NSInteger row	 = _table.selectedRow; // the last one selected
+	if (rows.count && ![rows containsIndex:(NSUInteger)row])
+		row = (NSInteger)rows.lastIndex;
 	BRSNote *note	= [self noteAtRow:row];
-	BOOL changed	= !(note.noteID == _selectedNoteID || [note.noteID isEqualToString:_selectedNoteID]);
 	_selectedNoteID = note.noteID;
 	_selectedNote	= note;
 	_selectedRow	= note ? row : -1;
-	if (changed)
-		[self.delegate noteList:self didSelectNote:_selectedNoteID];
+	[_others removeAllObjects];
+	[rows enumerateIndexesUsingBlock:^(NSUInteger r, BOOL *stop) {
+	  NSString *other = [self noteAtRow:(NSInteger)r].noteID;
+	  if (other && (NSInteger)r != row)
+		  [self->_others addObject:other];
+	}];
+	[self tellDelegate];
 }
 
 
@@ -701,33 +753,69 @@ static NSImage *_Nullable square(NSImage *image) {
 
 /* ==== actions ==== */
 
-// the note an action is for: the context menu's, else the selected one (as it is now)
+// the notes an action is for: of the context menu, its note, or all the selected ones if it is
+// one of them (as Finder does); else the selected ones (as they are now)
+- (NSArray<BRSNote *> *)notesFor:(id)sender {
+	NSArray<NSString *> *ids = self.selectedNoteIDs;
+	if ([sender isKindOfClass:NSMenuItem.class] && [[sender representedObject] isKindOfClass:NSString.class] &&
+			![ids containsObject:[sender representedObject]])
+		ids = @[ [sender representedObject] ];
+	NSMutableArray *notes = [NSMutableArray array];
+	for (NSString *noteID in ids) {
+		BRSNote *note = [_library noteWithID:noteID];
+		if (note)
+			[notes addObject:note];
+	}
+	return notes;
+}
+
+// the one note of an action that takes one (the last selected of several)
 - (nullable BRSNote *)noteFor:(id)sender {
-	NSString *noteID = _selectedNoteID;
-	if ([sender isKindOfClass:NSMenuItem.class] && [[sender representedObject] isKindOfClass:NSString.class])
-		noteID = [sender representedObject];
-	return noteID ? [_library noteWithID:noteID] : nil;
+	return [self notesFor:sender].lastObject;
+}
+
+// for each note; the first error is shown
+- (void)forNotes:(NSArray<BRSNote *> *)notes do:(BOOL (^)(BRSNote *note, NSError **error))action {
+	NSError *first = nil;
+	for (BRSNote *note in notes) {
+		NSError *error = nil;
+		if (!action(note, &error))
+			first = first ?: error;
+	}
+	if (first)
+		[self showError:first];
 }
 
 - (IBAction)togglePinned:(id)sender {
-	BRSNote *note  = [self noteFor:sender];
-	NSError *error = nil;
-	if (note && !note.trashed && ![_library pinNote:note.noteID pinned:!note.pinned error:&error])
-		[self showError:error];
+	NSMutableArray<BRSNote *> *notes = [NSMutableArray array];
+	for (BRSNote *note in [self notesFor:sender])
+		if (!note.trashed)
+			[notes addObject:note];
+	// pins them all unless all are pinned, as Notes does
+	const BOOL pin	= [notes indexOfObjectPassingTest:^BOOL(BRSNote *n, NSUInteger i, BOOL *stop) {
+	  return !n.pinned;
+	}] != NSNotFound;
+	BRSLibrary *lib = _library;
+	[self forNotes:notes
+				do:^BOOL(BRSNote *note, NSError **error) {
+				  return note.pinned == pin || [lib pinNote:note.noteID pinned:pin error:error];
+				}];
 }
 
 - (IBAction)trashNote:(id)sender {
-	BRSNote *note = [self noteFor:sender];
-	if (!note)
+	NSArray<BRSNote *> *notes = [self notesFor:sender];
+	if (!notes.count)
 		return;
 	// in Recently Deleted, delete means for good
-	if (note.trashed) {
+	if (notes.lastObject.trashed) {
 		[self purgeNote:sender];
 		return;
 	}
-	NSError *error = nil;
-	if (![_library trashNote:note.noteID error:&error])
-		[self showError:error];
+	BRSLibrary *lib = _library;
+	[self forNotes:notes
+				do:^BOOL(BRSNote *note, NSError **error) {
+				  return note.trashed || [lib trashNote:note.noteID error:error];
+				}];
 }
 
 - (IBAction)delete:(id)sender {
@@ -735,29 +823,44 @@ static NSImage *_Nullable square(NSImage *image) {
 }
 
 - (IBAction)restoreNote:(id)sender {
-	BRSNote *note  = [self noteFor:sender];
-	NSError *error = nil;
-	if (note.trashed && ![_library restoreNote:note.noteID error:&error])
-		[self showError:error];
+	BRSLibrary *lib = _library;
+	[self forNotes:[self notesFor:sender]
+				do:^BOOL(BRSNote *note, NSError **error) {
+				  return !note.trashed || [lib restoreNote:note.noteID error:error];
+				}];
 }
 
 - (IBAction)purgeNote:(id)sender {
-	BRSNote *note = [self noteFor:sender];
-	if (!note.trashed)
+	NSMutableArray<NSString *> *ids = [NSMutableArray array];
+	BRSNote *last					= nil;
+	for (BRSNote *note in [self notesFor:sender])
+		if (note.trashed) {
+			[ids addObject:note.noteID];
+			last = note;
+		}
+	if (!ids.count)
 		return;
-	NSString *noteID	  = note.noteID;
-	NSAlert *alert		  = [[NSAlert alloc] init];
-	alert.messageText	  = [NSString stringWithFormat:T(@"Delete “%@” permanently?"), note.title.length ? note.title : T(@"New Note")];
-	alert.informativeText = T(@"You can’t undo this action.");
+	NSAlert *alert = [[NSAlert alloc] init];
+	alert.messageText =
+			ids.count == 1 ? [NSString stringWithFormat:T(@"Delete “%@” permanently?"), last.title.length ? last.title : T(@"New Note")]
+						   : [NSString localizedStringWithFormat:T(@"Delete %lu notes permanently?"), (unsigned long)ids.count];
+	alert.informativeText										 = T(@"You can’t undo this action.");
 	[alert addButtonWithTitle:T(@"Delete")].hasDestructiveAction = YES;
 	[alert addButtonWithTitle:T(@"Cancel")];
 	__weak BRSNoteListViewController *weak = self;
 	[self runAlert:alert
 			  then:^(NSModalResponse response) {
 				BRSNoteListViewController *strong = weak;
-				NSError *error					  = nil;
-				if (strong && response == NSAlertFirstButtonReturn && ![strong->_library purgeNote:noteID error:&error])
-					[strong showError:error];
+				if (!strong || response != NSAlertFirstButtonReturn)
+					return;
+				NSError *first = nil;
+				for (NSString *noteID in ids) {
+					NSError *error = nil;
+					if (![strong->_library purgeNote:noteID error:&error])
+						first = first ?: error;
+				}
+				if (first)
+					[strong showError:first];
 			  }];
 }
 
@@ -765,12 +868,20 @@ static NSImage *_Nullable square(NSImage *image) {
 	NSArray<NSString *> *pair = sender.representedObject; // note, folder
 	if (![pair isKindOfClass:NSArray.class] || pair.count != 2)
 		return;
-	BRSNote *note  = [_library noteWithID:pair[0]];
-	NSError *error = nil;
-	if (note && ((note.trashed && ![_library restoreNote:note.noteID error:&error]) || ![_library moveNote:note.noteID
-																								  toFolder:pair[1]
-																									 error:&error]))
-		[self showError:error];
+	// the clicked note, or all the selected ones if it is one of them
+	NSArray<NSString *> *ids = [self.selectedNoteIDs containsObject:pair[0]] ? self.selectedNoteIDs : @[ pair[0] ];
+	NSMutableArray *notes	 = [NSMutableArray array];
+	for (NSString *noteID in ids) {
+		BRSNote *note = [_library noteWithID:noteID];
+		if (note)
+			[notes addObject:note];
+	}
+	BRSLibrary *lib = _library;
+	NSString *to	= pair[1];
+	[self forNotes:notes
+				do:^BOOL(BRSNote *note, NSError **error) {
+				  return (!note.trashed || [lib restoreNote:note.noteID error:error]) && [lib moveNote:note.noteID toFolder:to error:error];
+				}];
 }
 
 - (IBAction)sortByUpdated:(id)sender {
@@ -786,8 +897,7 @@ static NSImage *_Nullable square(NSImage *image) {
 }
 
 - (IBAction)openNoteInNewWindow:(id)sender {
-	BRSNote *note = [self noteFor:sender];
-	if (note)
+	for (BRSNote *note in [self notesFor:sender])
 		[BRSNoteWindowController openNote:note.noteID library:_library];
 }
 
@@ -798,11 +908,13 @@ static NSImage *_Nullable square(NSImage *image) {
 }
 
 - (IBAction)copy:(id)sender {
-	BRSNote *note = [self noteFor:sender];
-	if (!note)
+	NSMutableArray *items = [NSMutableArray array];
+	for (BRSNote *note in [self notesFor:sender])
+		[items addObject:[self pasteboardItemForNote:note.noteID]];
+	if (!items.count)
 		return;
 	[NSPasteboard.generalPasteboard clearContents];
-	[NSPasteboard.generalPasteboard writeObjects:@[ [self pasteboardItemForNote:note.noteID] ]];
+	[NSPasteboard.generalPasteboard writeObjects:items];
 }
 
 
@@ -888,7 +1000,12 @@ static NSString *fileNameFor(BRSNote *note) {
 }
 
 - (IBAction)exportMarkdown:(id)sender {
-	BRSNote *note = [self noteFor:sender];
+	NSArray<BRSNote *> *notes = [self notesFor:sender];
+	if (notes.count > 1) {
+		[self exportNotesToChosenFolder:notes];
+		return;
+	}
+	BRSNote *note = notes.lastObject;
 	if (!note)
 		return;
 	NSString *noteID					   = note.noteID;
@@ -909,6 +1026,53 @@ static NSString *fileNameFor(BRSNote *note) {
 		[panel beginSheetModalForWindow:window completionHandler:done];
 	else
 		done([panel runModal]);
+}
+
+// several notes: a file each in a folder the user picks
+- (void)exportNotesToChosenFolder:(NSArray<BRSNote *> *)notes {
+	NSArray<NSString *> *ids			   = [notes valueForKey:@"noteID"];
+	NSOpenPanel *panel					   = [NSOpenPanel openPanel];
+	panel.canChooseFiles				   = NO;
+	panel.canChooseDirectories			   = YES;
+	panel.canCreateDirectories			   = YES;
+	panel.prompt						   = T(@"Export");
+	panel.message						   = T(@"Each note becomes a Markdown file in the folder.");
+	__weak BRSNoteListViewController *weak = self;
+	void (^done)(NSModalResponse)		   = ^(NSModalResponse response) {
+	  BRSNoteListViewController *strong = weak;
+	  NSError *error					= nil;
+	  if (strong && response == NSModalResponseOK && panel.URL && ![strong exportNotes:ids toFolder:panel.URL error:&error])
+		  [strong showError:error];
+	};
+	NSWindow *window = self.isViewLoaded ? self.view.window : nil;
+	if (window)
+		[panel beginSheetModalForWindow:window completionHandler:done];
+	else
+		done([panel runModal]);
+}
+
+- (BOOL)exportNotes:(NSArray<NSString *> *)noteIDs toFolder:(NSURL *)folder error:(NSError **)error {
+	NSMutableSet<NSString *> *used = [NSMutableSet set];
+	BOOL ok						   = YES;
+	for (NSString *noteID in noteIDs) {
+		BRSNote *note = [_library noteWithID:noteID];
+		if (!note)
+			continue;
+		// "Title.md", "Title 2.md", ...: never over another file
+		NSString *file = fileNameFor(note), *base = file.stringByDeletingPathExtension;
+		for (NSUInteger n = 2; [used containsObject:file.lowercaseString] ||
+							   [NSFileManager.defaultManager fileExistsAtPath:[folder URLByAppendingPathComponent:file].path];
+				n++)
+			file = [[NSString stringWithFormat:@"%@ %lu", base, (unsigned long)n] stringByAppendingPathExtension:@"md"];
+		[used addObject:file.lowercaseString];
+		NSError *e = nil;
+		if (![self exportNote:noteID toURL:[folder URLByAppendingPathComponent:file] error:&e]) {
+			if (ok && error)
+				*error = e;
+			ok = NO;
+		}
+	}
+	return ok;
 }
 
 - (BOOL)exportNote:(NSString *)noteID toURL:(NSURL *)url error:(NSError **)error {
@@ -943,8 +1107,14 @@ static NSString *fileNameFor(BRSNote *note) {
 		item.state = _order == BRSNoteOrderCreated ? NSControlStateValueOn : NSControlStateValueOff;
 	else if (action == @selector(sortByTitle:))
 		item.state = _order == BRSNoteOrderTitle ? NSControlStateValueOn : NSControlStateValueOff;
-	else if (action == @selector(togglePinned:))
-		item.title = [self noteFor:item].pinned ? T(@"Unpin Note") : T(@"Pin Note");
+	else if (action == @selector(togglePinned:)) {
+		// Unpin only if all of them are pinned (it pins them all otherwise)
+		NSArray<BRSNote *> *notes = [self notesFor:item];
+		const BOOL allPinned	  = notes.count && [notes indexOfObjectPassingTest:^BOOL(BRSNote *n, NSUInteger i, BOOL *stop) {
+		  return !n.pinned;
+		}] == NSNotFound;
+		item.title				  = allPinned ? T(@"Unpin Note") : T(@"Pin Note");
+	}
 	return [self validateAction:action sender:item];
 }
 

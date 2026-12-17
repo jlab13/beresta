@@ -402,6 +402,74 @@ static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventMo
 	[main close];
 }
 
+- (void)noteList:(BRSNoteListViewController *)list didSelectNotes:(NSArray<NSString *> *)noteIDs {
+	[_told addObject:@(noteIDs.count)];
+}
+
+// Shift- and Command-click select several notes: the editor shows none, the actions take them all
+- (void)testSeveralNotesSelected {
+	NSString *a = [self note:@"a" in:nil], *b = [self note:@"b" in:nil], *c = [self note:@"c" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource folder:@""]];
+	XCTAssertEqualObjects(list.selectedNoteID, c); // the newest first
+	[_told removeAllObjects];
+	NSMutableIndexSet *rows = [NSMutableIndexSet indexSetWithIndex:0];
+	[rows addIndex:2]; // c and a
+	[list.tableView selectRowIndexes:rows byExtendingSelection:NO];
+	XCTAssertEqualObjects([NSSet setWithArray:list.selectedNoteIDs], ([NSSet setWithObjects:a, c, nil]));
+	XCTAssertEqualObjects(_told, (@[ NSNull.null, @2 ]));
+
+	// a reload keeps them; pin pins both, then unpins both
+	[list reload];
+	XCTAssertEqual(list.tableView.selectedRowIndexes.count, 2u);
+	[list togglePinned:nil];
+	[self spin];
+	XCTAssertTrue([_lib noteWithID:a].pinned && [_lib noteWithID:c].pinned && ![_lib noteWithID:b].pinned);
+	XCTAssertEqual(list.tableView.selectedRowIndexes.count, 2u);
+	NSMenuItem *pin = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(togglePinned:) keyEquivalent:@""];
+	[list validateMenuItem:pin];
+	XCTAssertEqualObjects(pin.title, NSLocalizedStringFromTable(@"Unpin Note", @"NoteList", nil));
+	[list togglePinned:nil];
+	XCTAssertFalse([_lib noteWithID:a].pinned || [_lib noteWithID:c].pinned);
+
+	// the context menu of a note outside the selection is for that note only
+	NSMenuItem *one		  = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(togglePinned:) keyEquivalent:@""];
+	one.representedObject = b;
+	[list togglePinned:one];
+	XCTAssertTrue([_lib noteWithID:b].pinned && ![_lib noteWithID:a].pinned);
+	[list togglePinned:one];
+
+	// export: a file each
+	NSURL *folder = [NSURL fileURLWithPath:[_dir stringByAppendingPathComponent:@"out"]];
+	[NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSError *error = nil;
+	XCTAssertTrue([list exportNotes:list.selectedNoteIDs toFolder:folder error:&error], @"%@", error);
+	XCTAssertTrue([list exportNotes:@[ a ] toFolder:folder error:&error], @"%@", error);
+	NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:folder.path
+																		error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+	XCTAssertEqualObjects(files, (@[ @"a 2.md", @"a.md", @"c.md" ]));
+
+	// ⌫ in the list trashes them all; the one left is selected
+	NSWindow *w			 = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 400)
+													   styleMask:NSWindowStyleMaskTitled
+														 backing:NSBackingStoreBuffered
+														   defer:YES];
+	w.releasedWhenClosed = NO;
+	w.contentView		 = list.view;
+	[rows removeAllIndexes];
+	for (NSInteger r = 0; r < (NSInteger)list.numberOfNotes; r++)
+		if (![[list noteAtRow:r].noteID isEqualToString:b])
+			[rows addIndex:(NSUInteger)r];
+	[list.tableView selectRowIndexes:rows byExtendingSelection:NO];
+	NSEvent *del = key(w, @"\x7f", 51, 0);
+	[list.tableView keyDown:del];
+	[self spin];
+	XCTAssertTrue([_lib noteWithID:a].trashed && [_lib noteWithID:c].trashed && ![_lib noteWithID:b].trashed);
+	XCTAssertEqualObjects(list.selectedNoteIDs, @[ b ]);
+	XCTAssertEqualObjects(_told.lastObject, b);
+	w.contentView = nil;
+	[w close];
+}
+
 - (void)testFormatting {
 	NSCalendar *calendar = NSCalendar.currentCalendar;
 	NSDate *now			 = [calendar dateBySettingHour:12 minute:0 second:0 ofDate:[NSDate date] options:0];

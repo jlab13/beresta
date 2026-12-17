@@ -100,8 +100,13 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 }
 
 - (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID {
-	_shownNoteID   = [noteID copy];
-	_editor.noteID = noteID;
+	_shownNoteID	  = [noteID copy];
+	_editor.emptyText = nil;
+	_editor.noteID	  = noteID;
+}
+
+- (void)noteList:(BRSNoteListViewController *)list didSelectNotes:(NSArray<NSString *> *)noteIDs {
+	_editor.emptyText = [NSString localizedStringWithFormat:T(@"%lu notes selected"), (unsigned long)noteIDs.count];
 }
 
 // the note could not be opened or was purged: the list must not keep a selection the editor

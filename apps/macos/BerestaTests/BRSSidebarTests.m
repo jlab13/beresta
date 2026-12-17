@@ -134,6 +134,39 @@
 	XCTAssertEqualObjects([[BRSSidebarViewController alloc] initWithLibrary:_lib defaults:_defaults].selectedSource, [BRSSource all]);
 }
 
+// ⌫ on a folder asks to delete it (a sheet on the window); on All Notes it does nothing
+- (void)testDeleteKeyAsksToDeleteTheFolder {
+	NSString *work				= [_lib createFolderNamed:@"Робота" error:NULL];
+	BRSSidebarViewController *s = [self makeSidebar];
+	NSWindow *w					= [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 400)
+															  styleMask:NSWindowStyleMaskTitled
+																backing:NSBackingStoreBuffered
+																  defer:NO];
+	w.releasedWhenClosed		= NO;
+	w.contentView				= s.view;
+	NSEvent *del				= [NSEvent keyEventWithType:NSEventTypeKeyDown
+												   location:NSZeroPoint
+											  modifierFlags:0
+												  timestamp:0
+											   windowNumber:w.windowNumber
+													context:nil
+												 characters:@"\x7f"
+								charactersIgnoringModifiers:@"\x7f"
+												  isARepeat:NO
+													keyCode:51];
+	[s selectSource:[BRSSource all]];
+	[s.outlineView keyDown:del];
+	XCTAssertNil(w.attachedSheet);
+	[s selectSource:[BRSSource folder:work]];
+	[s.outlineView keyDown:del];
+	XCTAssertNotNil(w.attachedSheet);
+	[w endSheet:w.attachedSheet returnCode:NSAlertSecondButtonReturn];
+	[self spin];
+	XCTAssertTrue([s.sources containsObject:[BRSSource folder:work]]);
+	w.contentView = nil;
+	[w close];
+}
+
 - (void)testDeletedFolderFallsBackToAllNotes {
 	NSString *work				= [_lib createFolderNamed:@"Робота" error:NULL];
 	NSString *note				= [self note:@"in work" in:work];

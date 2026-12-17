@@ -100,10 +100,12 @@ typedef NS_ENUM(NSInteger, BRSSidebarRow) {
 @implementation BRSSidebarOutlineView
 
 - (void)keyDown:(NSEvent *)event {
-	NSString *chars = event.charactersIgnoringModifiers;
-	unichar c		= chars.length ? [chars characterAtIndex:0] : 0;
-	if ((c == NSDeleteCharacter || c == NSDeleteFunctionKey) && !(event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask)) {
-		[NSApp sendAction:@selector(delete:) to:nil from:self];
+	NSString *chars					= event.charactersIgnoringModifiers;
+	unichar c						= chars.length ? [chars characterAtIndex:0] : 0;
+	const NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask &
+									  ~(NSEventModifierFlagFunction | NSEventModifierFlagCapsLock);
+	if ((c == NSDeleteCharacter || c == NSDeleteFunctionKey) && (mods == 0 || mods == NSEventModifierFlagCommand)) {
+		[self tryToPerform:@selector(delete:) with:self];
 		return;
 	}
 	// Tab goes on to the list

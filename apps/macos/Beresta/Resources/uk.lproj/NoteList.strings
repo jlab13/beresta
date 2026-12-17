@@ -20,3 +20,5 @@
 "Import" = "Імпортувати";
 "Each file becomes a note." = "Кожен файл стане нотаткою.";
 "The note could not be changed." = "Не вдалося змінити нотатку.";
+"Export" = "Експортувати";
+"Each note becomes a Markdown file in the folder." = "Кожна нотатка стане файлом Markdown у теці.";
