@@ -443,6 +443,73 @@ static void test_caret_placement(void) {
 	fixture_free(f);
 }
 
+static void test_typed_between_links(void) {
+	Fixture *f = fixture_new("[a](u)[b](v)");
+	// both neighbours have the markup's tag: GTK gives it to the text typed between them, which
+	// is no link's
+	g_assert_true(has_style(f, 5, "marker") && has_style(f, 6, "marker"));
+	place_caret(f, 6);
+	type(f, "W");
+	test_spin(50);
+	assert_text(f, "[a](u)W[b](v)");
+	g_assert_false(has_style(f, 6, "marker"));
+	g_assert_true(has_style(f, 5, "marker") && has_style(f, 7, "marker"));
+	fixture_free(f);
+}
+
+static int insert_of(Fixture *f) {
+	GtkTextIter i;
+	gtk_text_buffer_get_iter_at_mark(f->buffer, &i, gtk_text_buffer_get_insert(f->buffer));
+	return gtk_text_iter_get_offset(&i);
+}
+
+// what an arrow key does, with Shift or without
+static void arrow(Fixture *f, int count, gboolean extend) {
+	g_signal_emit_by_name(f->view, "move-cursor", GTK_MOVEMENT_VISUAL_POSITIONS, count, extend);
+	test_spin(20);
+}
+
+static void test_arrows_over_attachment(void) {
+	Fixture *f	= fixture_new("x ![a.png](blob:00112233445566778899aabbccddeeff) y");
+	const int s = 2, e = (int)strlen("x ![a.png](blob:00112233445566778899aabbccddeeff)");
+	test_spin(100);
+	// the caret passes the link as one thing, both ways
+	place_caret(f, s);
+	test_spin(20);
+	arrow(f, 1, FALSE);
+	g_assert_cmpint(caret_of(f), ==, e);
+	arrow(f, -1, FALSE);
+	g_assert_cmpint(caret_of(f), ==, s);
+	// Shift+Right takes it in, Shift+Left gives it up again
+	place_caret(f, s - 1);
+	test_spin(20);
+	arrow(f, 1, TRUE);
+	arrow(f, 1, TRUE);
+	int a, b;
+	selection_of(f, &a, &b);
+	g_assert_cmpint(a, ==, s - 1);
+	g_assert_cmpint(b, ==, e);
+	g_assert_cmpint(insert_of(f), ==, e);
+	arrow(f, -1, TRUE);
+	selection_of(f, &a, &b);
+	g_assert_cmpint(a, ==, s - 1);
+	g_assert_cmpint(b, ==, s);
+	// and from the other side
+	place_caret(f, e + 1);
+	test_spin(20);
+	arrow(f, -1, TRUE);
+	arrow(f, -1, TRUE);
+	selection_of(f, &a, &b);
+	g_assert_cmpint(a, ==, s);
+	g_assert_cmpint(b, ==, e + 1);
+	g_assert_cmpint(insert_of(f), ==, s);
+	arrow(f, 1, TRUE);
+	selection_of(f, &a, &b);
+	g_assert_cmpint(a, ==, e);
+	g_assert_cmpint(b, ==, e + 1);
+	fixture_free(f);
+}
+
 static void test_note_gone_and_count(void) {
 	Fixture *f = fixture_new("# Gone\nbody");
 	g_assert_cmpstr(beresta_editor_view_get_title(f->editor), ==, "Gone");
@@ -668,6 +735,8 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/undo-redo", test_undo_redo);
 	g_test_add_func("/editor/read-only-in-trash", test_read_only_in_trash);
 	g_test_add_func("/editor/caret-placement", test_caret_placement);
+	g_test_add_func("/editor/typed-between-links", test_typed_between_links);
+	g_test_add_func("/editor/arrows-over-attachment", test_arrows_over_attachment);
 	g_test_add_func("/editor/note-gone-and-count", test_note_gone_and_count);
 	g_test_add_func("/editor/two-views", test_two_views);
 	g_test_add_func("/editor/link-targets", test_link_targets);

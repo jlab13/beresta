@@ -514,10 +514,13 @@ static gboolean selection_idle_cb(gpointer data) {
 		}
 		b = a;
 	} else {
+		// the end that moved goes on the way it went (Shift+Left back over a link gives it up),
+		// the other takes the whole link in
+		const int ins = caret(self);
 		if (attachment_around(self, s, &as, &ae))
-			a = as;
+			a = ins == s && s > self->last_caret ? ae : as;
 		if (attachment_around(self, e, &as, &ae))
-			b = ae;
+			b = ins == e && e < self->last_caret ? as : ae;
 	}
 	if (a != s || b != e) {
 		if (s != e && caret(self) == e)

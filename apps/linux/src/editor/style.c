@@ -315,11 +315,17 @@ void beresta_editor_style_inserted(BerestaEditorStyle *self, int pos, int n) {
 	if (n <= 0)
 		return;
 	pos = CLAMP(pos, 0, (int)old);
+	// GTK gives inserted text the tags both its neighbours have (apply-tag says nothing): typed
+	// between two attachment links it would keep their markup's colour, which no span asks
+	// to remove. Between two tagged characters it is applied afresh
+	const guint64 *was	= (const guint64 *)self->have->data;
+	const gboolean both = pos > 0 && pos < (int)old && was[pos - 1] && was[pos];
 	g_array_set_size(self->have, old + (guint)n);
 	guint64 *have = (guint64 *)self->have->data;
 	memmove(have + pos + n, have + pos, (old - (guint)pos) * sizeof *have);
-	// text the buffer inserts has no tags (apply-tag says when it came with some)
-	memset(have + pos, 0, (gsize)n * sizeof *have);
+	// otherwise the text the buffer inserts has no tags (apply-tag says when it came with some)
+	for (int i = pos; i < pos + n; i++)
+		have[i] = both ? SIG_UNKNOWN : 0;
 }
 
 void beresta_editor_style_deleted(BerestaEditorStyle *self, int pos, int n) {
