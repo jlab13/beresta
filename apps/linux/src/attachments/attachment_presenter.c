@@ -38,6 +38,7 @@
 #define HIDDEN_TAG "beresta-attachment-hidden"
 #define GUARD_TAG "beresta-attachment-guard"
 #define BOX_TAG_PREFIX "beresta-attachment-box-"
+#define HIDE_CARET_CLASS "beresta-attachment-caret" // on the text view: its own caret transparent
 
 
 /* ==== types ==== */
@@ -58,7 +59,8 @@ typedef struct {
 typedef struct {
 	BerestaAttachment *a; // NULL: not known (yet)
 	GdkTexture *thumb;
-	GdkTexture *full; // sharper, from the decrypted file
+	GdkTexture *full;  // sharper, from the decrypted file
+	int width, height; // the decrypted file's, for an image attached without its size
 	gboolean loading;
 	GIcon *icon;
 } Info;
@@ -108,7 +110,7 @@ struct _BerestaAttachmentPresenter {
 	gboolean caret_on;
 	guint blink_source;
 	gint64 blink_since;
-	gboolean hid_cursor, setting_cursor;
+	gboolean hid_cursor; // the text view's caret made transparent (HIDE_CARET_CLASS)
 
 	// a click's preview, once no second click came
 	GtkWidget *preview_view; // weak
@@ -323,6 +325,7 @@ typedef struct {
 	char *id;
 	char *path;
 	int size;
+	int width, height; // the file's, upright (from the thread)
 } FullImage;
 
 static void full_image_free(FullImage *f) {
@@ -332,13 +335,24 @@ static void full_image_free(FullImage *f) {
 }
 
 static void full_image_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable) {
-	FullImage *f				 = data;
-	g_autoptr(GdkPixbuf) pixbuf	 = gdk_pixbuf_new_from_file_at_scale(f->path, f->size, f->size, TRUE, NULL);
+	FullImage *f = data;
+	int w = 0, h = 0;
+	// never larger than the file (gdk-pixbuf would scale a small one up to the size asked)
+	if (!gdk_pixbuf_get_file_info(f->path, &w, &h) || w <= 0 || h <= 0) {
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	int size					 = MIN(f->size, MAX(w, h));
+	g_autoptr(GdkPixbuf) pixbuf	 = gdk_pixbuf_new_from_file_at_scale(f->path, size, size, TRUE, NULL);
 	g_autoptr(GdkPixbuf) upright = pixbuf ? gdk_pixbuf_apply_embedded_orientation(pixbuf) : NULL;
 	if (!upright) {
 		g_task_return_pointer(task, NULL, NULL);
 		return;
 	}
+	// turned a quarter by its EXIF orientation: its width is the file's height
+	gboolean turned			= gdk_pixbuf_get_width(upright) != gdk_pixbuf_get_width(pixbuf);
+	f->width				= turned ? h : w;
+	f->height				= turned ? w : h;
 	g_autoptr(GBytes) bytes = gdk_pixbuf_read_pixel_bytes(upright);
 	gboolean alpha			= gdk_pixbuf_get_has_alpha(upright);
 	GdkTexture *texture		= gdk_memory_texture_new(gdk_pixbuf_get_width(upright), gdk_pixbuf_get_height(upright),
@@ -357,11 +371,17 @@ static void full_image_done(GObject *source, GAsyncResult *res, gpointer data) {
 	if (!texture)
 		return;
 	g_set_object(&info->full, texture);
+	gboolean sized = info->width == f->width && info->height == f->height;
+	info->width	   = f->width;
+	info->height   = f->height;
 	for (guint i = 0; i < self->refs->len; i++) {
 		Ref *r = self->refs->pdata[i];
 		if (!strcmp(r->id, f->id))
 			configure(self, r);
 	}
+	// attached without its size (the command line client): the box takes the file's
+	if (!sized && !(info->a && info->a->width && info->a->height))
+		schedule_settle(self);
 }
 
 // the thumbnail is blurred at the box's size: a sharper one from the decrypted file, if there
@@ -800,6 +820,9 @@ static void box_size(BerestaAttachmentPresenter *self, Ref *r, int avail, int *w
 	if (info->a && info->a->width && info->a->height) {
 		w = info->a->width;
 		h = info->a->height;
+	} else if (info->width && info->height) {
+		w = info->width;
+		h = info->height;
 	} else if (info->thumb) {
 		w = gdk_texture_get_width(info->thumb);
 		h = gdk_texture_get_height(info->thumb);
@@ -895,10 +918,26 @@ static void update_selection(BerestaAttachmentPresenter *self) {
 	}
 }
 
-static void set_cursor_visible(BerestaAttachmentPresenter *self, gboolean visible) {
-	self->setting_cursor = TRUE;
-	gtk_text_view_set_cursor_visible(self->view, visible);
-	self->setting_cursor = FALSE;
+/* The text view's own caret, hidden by its colour: never by cursor-visible, with which GTK's
+ * arrow keys scroll the view instead of moving the caret (gtk_text_view_move_cursor()), and
+ * which is the editor's (FALSE in the trash). */
+static void hide_text_caret(BerestaAttachmentPresenter *self, gboolean hide) {
+	if (self->hid_cursor == hide)
+		return;
+	self->hid_cursor = hide;
+	if (!hide) {
+		gtk_widget_remove_css_class(GTK_WIDGET(self->view), HIDE_CARET_CLASS);
+		return;
+	}
+	GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(self->view));
+	if (!g_object_get_data(G_OBJECT(display), HIDE_CARET_CLASS)) {
+		GtkCssProvider *css = gtk_css_provider_new();
+		gtk_css_provider_load_from_string(css,
+				"textview." HIDE_CARET_CLASS " { caret-color: transparent; -gtk-secondary-caret-color: transparent; }");
+		gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+		g_object_set_data_full(G_OBJECT(display), HIDE_CARET_CLASS, css, g_object_unref);
+	}
+	gtk_widget_add_css_class(GTK_WIDGET(self->view), HIDE_CARET_CLASS);
 }
 
 static void show_caret(BerestaAttachmentPresenter *self) {
@@ -951,7 +990,7 @@ static void update_caret(BerestaAttachmentPresenter *self) {
 	GtkWidget *target			= NULL;
 	BerestaAttachmentCaret side = BERESTA_ATTACHMENT_CARET_NONE;
 	int gap = 0, offset = -1;
-	gboolean shown = gtk_text_view_get_cursor_visible(self->view) || self->hid_cursor;
+	gboolean shown = gtk_text_view_get_cursor_visible(self->view);
 	if (self->buffer && self->refs->len && shown && gtk_text_view_get_editable(self->view) &&
 			gtk_widget_has_focus(GTK_WIDGET(self->view)) && !gtk_text_buffer_get_has_selection(self->buffer)) {
 		GtkTextIter ins;
@@ -982,10 +1021,7 @@ static void update_caret(BerestaAttachmentPresenter *self) {
 	if (!target) {
 		g_clear_weak_pointer(&self->caret_view);
 		g_clear_handle_id(&self->blink_source, g_source_remove);
-		if (self->hid_cursor) {
-			self->hid_cursor = FALSE;
-			set_cursor_visible(self, TRUE);
-		}
+		hide_text_caret(self, FALSE);
 		return;
 	}
 	gboolean moved = target != self->caret_view || side != self->caret_side || offset != self->caret_offset;
@@ -993,10 +1029,7 @@ static void update_caret(BerestaAttachmentPresenter *self) {
 	self->caret_side   = side;
 	self->caret_gap	   = gap;
 	self->caret_offset = offset;
-	if (!self->hid_cursor && gtk_text_view_get_cursor_visible(self->view)) {
-		self->hid_cursor = TRUE;
-		set_cursor_visible(self, FALSE);
-	}
+	hide_text_caret(self, TRUE);
 	if (moved)
 		restart_blink(self);
 	else
@@ -1027,8 +1060,10 @@ static void on_insert_text(GtkTextBuffer *buffer, GtkTextIter *at, char *text, i
 	int pos = gtk_text_iter_get_offset(at), n = (int)g_utf8_strlen(text, len);
 	if (n <= 0)
 		return;
+	gboolean edge = FALSE;
 	for (guint i = 0; i < self->refs->len;) {
 		Ref *r = self->refs->pdata[i];
+		edge |= pos == r->start || pos == r->end;
 		if (pos <= r->start) {
 			r->start += n;
 			r->end += n;
@@ -1048,6 +1083,10 @@ static void on_insert_text(GtkTextBuffer *buffer, GtkTextIter *at, char *text, i
 		} else if (pos < rg->end)
 			rg->end += n;
 	}
+	// typed between two links: the guards of both are one range of the tag, which GTK extends
+	// over the new text (1 pt, transparent); it is text, never theirs
+	if (edge)
+		add_untag(self, pos, pos + n);
 }
 
 static int shift_deleted(int x, int a, int b) { return x <= a ? x : x >= b ? x - (b - a) : a; }
@@ -1254,12 +1293,8 @@ static void on_view_adjustment(GObject *obj, GParamSpec *pspec, gpointer data) {
 
 static void on_view_focus(GObject *obj, GParamSpec *pspec, gpointer data) { update_caret(data); }
 
-static void on_cursor_visible(GObject *obj, GParamSpec *pspec, gpointer data) {
-	BerestaAttachmentPresenter *self = data;
-	// the editor shows or hides the caret itself: it is its own again
-	if (!self->setting_cursor)
-		self->hid_cursor = FALSE;
-}
+// the editor shows or hides the caret (the trash): the box's goes with it
+static void on_cursor_visible(GObject *obj, GParamSpec *pspec, gpointer data) { queue_caret(data); }
 
 
 /* ==== update ==== */
@@ -2024,9 +2059,7 @@ static void beresta_attachment_presenter_dispose(GObject *obj) {
 	if (self->view) {
 		for (int i = 0; i < N_VIEW_HANDLERS; i++)
 			g_clear_signal_handler(&self->view_handlers[i], self->view);
-		if (self->hid_cursor)
-			set_cursor_visible(self, TRUE);
-		self->hid_cursor = FALSE;
+		hide_text_caret(self, FALSE);
 		unbind_buffer(self);
 		unwatch_adjustments(self);
 		if (self->drop)

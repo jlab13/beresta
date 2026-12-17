@@ -491,6 +491,92 @@ static void test_changed_while_drawn(void) {
 	harness_free(h);
 }
 
+static gboolean box_width_is(gpointer data) {
+	Harness *h			   = data;
+	g_autoptr(GPtrArray) v = boxes(h);
+	return v->len == 1 && gtk_widget_get_width(v->pdata[0]) == 200;
+}
+
+// attached without a thumbnail or a size (the command line client): the decrypted file gives
+// the size, never larger than it is
+static void test_no_size(void) {
+	Harness *h			   = harness_new("Photo: ", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	g_assert_cmpint(brs_editor_attach(h->ed, 7, photo, "photo.png", "image/png", NULL, 0, 0, 0), ==, BRS_OK);
+	// decrypted already (opened once, or the note list's thumbnail): the presenter never decrypts
+	// only to show
+	g_autofree char *text	   = buffer_text(h);
+	g_autofree char *id		   = g_strndup(strstr(text, "blob:") + 5, 32);
+	g_autoptr(GError) error	   = NULL;
+	g_autofree char *decrypted = beresta_library_open_attachment(h->t->library, id, &error);
+	g_assert_no_error(error);
+	refresh(h);
+	g_assert_true(test_wait_until(box_width_is, h, 5000));
+	settle(h);
+	g_autoptr(GPtrArray) views = boxes(h);
+	graphene_rect_t b		   = bounds(h, views->pdata[0]);
+	g_assert_cmpfloat(b.size.width, ==, 200);
+	g_assert_cmpfloat(b.size.height, ==, 120);
+	GdkTexture *picture = beresta_attachment_view_get_picture(views->pdata[0]);
+	g_assert_nonnull(picture);
+	g_assert_cmpint(gdk_texture_get_width(picture), ==, 200);
+	harness_free(h);
+}
+
+static int cursor_offset(Harness *h) {
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_mark(h->buffer, &it, gtk_text_buffer_get_insert(h->buffer));
+	return gtk_text_iter_get_offset(&it);
+}
+
+static gboolean caret_at_box(gpointer data) { return beresta_attachment_view_get_caret(data) != BERESTA_ATTACHMENT_CARET_NONE; }
+
+static void move(Harness *h, int from, int count) {
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &it, from);
+	gtk_text_buffer_place_cursor(h->buffer, &it);
+	g_signal_emit_by_name(h->view, "move-cursor", GTK_MOVEMENT_VISUAL_POSITIONS, count, FALSE);
+}
+
+/* The caret at a link's edge: the box draws it as tall as itself, the text view's own is only
+ * transparent. Never hidden by cursor-visible: GTK's arrow keys then scroll instead of moving
+ * the caret, and it could not leave the link's edge (the editor puts it past the link once it
+ * moved in). */
+static void test_caret_at_edge(void) {
+	Harness *h			   = harness_new("Photo: X\nnext", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	attach(h, 7, photo, "photo.png", "image/png");
+	settle(h);
+	int s = find(h, "![photo"), e = find(h, ")X") + 1;
+	g_autoptr(GPtrArray) views = boxes(h);
+	BerestaAttachmentView *box = views->pdata[0];
+	gtk_widget_grab_focus(GTK_WIDGET(h->view));
+
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &it, s);
+	gtk_text_buffer_place_cursor(h->buffer, &it);
+	if (gtk_widget_has_focus(GTK_WIDGET(h->view))) {
+		g_assert_true(test_wait_until(caret_at_box, box, 2000));
+		g_assert_cmpint(beresta_attachment_view_get_caret(box), ==, BERESTA_ATTACHMENT_CARET_BEFORE);
+		g_assert_true(gtk_widget_has_css_class(GTK_WIDGET(h->view), "beresta-attachment-caret"));
+	}
+	g_assert_true(gtk_text_view_get_cursor_visible(h->view));
+	// from either edge an arrow goes into the link
+	move(h, s, 1);
+	g_assert_cmpint(cursor_offset(h), >, s);
+	g_assert_cmpint(cursor_offset(h), <, e);
+	move(h, e, -1);
+	g_assert_cmpint(cursor_offset(h), >, s);
+	g_assert_cmpint(cursor_offset(h), <, e);
+	move(h, e, 1);
+	g_assert_cmpint(cursor_offset(h), ==, e + 1);
+	test_spin(100);
+	// away from the link: the text view's caret is its own again
+	g_assert_false(gtk_widget_has_css_class(GTK_WIDGET(h->view), "beresta-attachment-caret"));
+	g_assert_cmpint(beresta_attachment_view_get_caret(box), ==, BERESTA_ATTACHMENT_CARET_NONE);
+	harness_free(h);
+}
+
 static void test_side_by_side(void) {
 	Harness *h		   = harness_new("\n", 700);
 	g_autofree char *a = write_image(h->t->dir, "a.png", 120, 90, FALSE, "png");
@@ -506,6 +592,25 @@ static void test_side_by_side(void) {
 	g_assert_cmpfloat(ra.origin.y + ra.size.height, ==, rb.origin.y + rb.size.height);
 	g_assert_cmpfloat(rb.origin.x, >=, ra.origin.x + ra.size.width);
 	g_assert_cmpfloat(rb.origin.x - (ra.origin.x + ra.size.width), <, 12);
+
+	// a letter typed between them is text: it pushes the second one aside (the guards of both
+	// touch, and GTK would give it their 1 pt tag)
+	int between = find(h, ")![b.png]") + 1;
+	GtkTextIter at;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &at, between);
+	gtk_text_buffer_insert(h->buffer, &at, "W", -1);
+	settle(h);
+	g_assert_cmpint(find(h, ")W![b.png]"), ==, between - 1);
+	g_assert_false(has_tag(h, between, "beresta-attachment-guard"));
+	g_assert_true(has_tag(h, between - 1, "beresta-attachment-guard"));
+	g_assert_true(has_tag(h, between + 1, "beresta-attachment-guard"));
+	graphene_rect_t pushed = bounds(h, views->pdata[1]);
+	g_assert_cmpfloat(pushed.origin.x, >, rb.origin.x + 5);
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &at, between);
+	GtkTextIter after = at;
+	gtk_text_iter_forward_char(&after);
+	gtk_text_buffer_delete(h->buffer, &at, &after);
+	settle(h);
 
 	// a third after them: narrower, still on the line (docs/ui.md §5.10)
 	attach(h, brs_editor_length(h->ed) - 1, c, "c.png", "image/png");
@@ -1108,6 +1213,8 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/follow-edits", test_follow_edits);
 	g_test_add_func("/attachments/side-by-side", test_side_by_side);
 	g_test_add_func("/attachments/changed-while-drawn", test_changed_while_drawn);
+	g_test_add_func("/attachments/no-size", test_no_size);
+	g_test_add_func("/attachments/caret-at-edge", test_caret_at_edge);
 	g_test_add_func("/attachments/broken-link", test_broken_link);
 	g_test_add_func("/attachments/unknown", test_unknown);
 	g_test_add_func("/attachments/paste-files", test_paste_files);
