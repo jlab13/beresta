@@ -66,6 +66,13 @@ static void on_source_changed(BerestaSidebar *sidebar, BerestaMainWindow *self) 
 		adw_overlay_split_view_set_show_sidebar(self->outer, FALSE);
 }
 
+// the focus is in widget or one of its children
+static gboolean has_focus_within(GtkWidget *widget) {
+	GtkRoot *root	 = gtk_widget_get_root(widget);
+	GtkWidget *focus = root ? gtk_root_get_focus(root) : NULL;
+	return focus && (focus == widget || gtk_widget_is_ancestor(focus, widget));
+}
+
 static void on_selection_changed(BerestaNoteList *list, BerestaMainWindow *self) {
 	guint n = beresta_note_list_get_n_selected(list);
 	if (n >= 2) {
@@ -76,7 +83,7 @@ static void on_selection_changed(BerestaNoteList *list, BerestaMainWindow *self)
 	if (g_strcmp0(id, beresta_editor_view_get_note(self->editor)) != 0)
 		beresta_editor_view_set_note(self->editor, id);
 	// folded into pages: a note the user picked opens its page
-	if (id && adw_navigation_split_view_get_collapsed(self->inner) && gtk_widget_has_focus(GTK_WIDGET(list)))
+	if (id && adw_navigation_split_view_get_collapsed(self->inner) && has_focus_within(GTK_WIDGET(list)))
 		adw_navigation_split_view_set_show_content(self->inner, TRUE);
 }
 
@@ -114,6 +121,12 @@ static void on_editor_title(GObject *editor, GParamSpec *pspec, BerestaMainWindo
 static void on_library_changed(BerestaLibrary *library, const BerestaChanges *changes, BerestaMainWindow *self) {
 	if (g_hash_table_size(changes->folders))
 		update_list_title(self);
+}
+
+
+static void on_show_sidebar(AdwOverlaySplitView *outer, GParamSpec *pspec, BerestaMainWindow *self) {
+	if (!adw_overlay_split_view_get_collapsed(outer))
+		g_settings_set_boolean(beresta_settings(), "show-sidebar", adw_overlay_split_view_get_show_sidebar(outer));
 }
 
 
@@ -243,7 +256,9 @@ static void build(BerestaMainWindow *self) {
 	adw_overlay_split_view_set_max_sidebar_width(self->outer, 320);
 	adw_overlay_split_view_set_sidebar_width_fraction(self->outer, 0.2);
 	g_object_bind_property(self->outer, "show-sidebar", toggle, "active", G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
-	g_settings_bind(beresta_settings(), "show-sidebar", self->outer, "show-sidebar", G_SETTINGS_BIND_DEFAULT);
+	// remembered only as the user leaves it in a wide window: folding hides it on its own
+	adw_overlay_split_view_set_show_sidebar(self->outer, g_settings_get_boolean(beresta_settings(), "show-sidebar"));
+	g_signal_connect(self->outer, "notify::show-sidebar", G_CALLBACK(on_show_sidebar), self);
 
 	// narrow windows fold the columns
 	AdwBreakpoint *fold_sidebar = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 860sp"));
