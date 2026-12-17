@@ -53,7 +53,8 @@ static const char USAGE[] = "usage: beresta [-l library.db] <command> [arguments
 							"  attachment <id>            name, type, size and the decrypted file of an attachment\n"
 							"  cache-trim [MB]            drop decrypted attachments beyond MB (none: all)\n"
 							"  tags                       list the tags\n"
-							"  import <dir>               <dir>/*.md into Notes, <dir>/<folder>/*.md into folders\n"
+							"  import <dir>               <dir>/*.md into Notes, <dir>/<folder>/*.md into folders,\n"
+							"                             dated as the files\n"
 							"  export <dir>               every note as <dir>/<folder>/<title>.md\n"
 							"  search <query>             full-text search\n"
 							"sync\n"
@@ -451,7 +452,15 @@ static int match_folder(void *arg, const struct brs_folder_t *f) {
 	return 0;
 }
 
-// the files of dir (one level) into folder; returns how many failed
+static int64_t file_mtime_ms(const struct stat *st) {
+#ifdef __APPLE__
+	return (int64_t)st->st_mtimespec.tv_sec * 1000 + st->st_mtimespec.tv_nsec / 1000000;
+#else
+	return (int64_t)st->st_mtim.tv_sec * 1000 + st->st_mtim.tv_nsec / 1000000;
+#endif
+}
+
+// the files of dir (one level) into folder, with their dates; returns how many failed
 static int import_files(brs_lib_t *lib, const char *dir, const char *folder, int *count) {
 	DIR *d = opendir(dir);
 	if (!d) {
@@ -472,8 +481,12 @@ static int import_files(brs_lib_t *lib, const char *dir, const char *folder, int
 		if (f)
 			fclose(f);
 		char id[BRS_ID_LEN + 1];
-		const int rc = text ? brs_note_create(lib, folder, text, id) : BRS_ERR_IO;
+		int rc = text ? brs_note_create(lib, folder, text, id) : BRS_ERR_IO;
 		free(text);
+		// the note keeps the file's date (a file has no portable creation time: both)
+		const int64_t ms = file_mtime_ms(&st);
+		if (rc >= 0 && ms > 0)
+			rc = brs_note_set_dates(lib, id, ms, ms);
 		if (rc < 0) {
 			fprintf(stderr, "beresta: %s: %s\n", path, brs_strerror(rc));
 			failed++;

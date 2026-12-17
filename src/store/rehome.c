@@ -262,6 +262,7 @@ static int restamp(brs_store_t *s, uint64_t old, uint64_t dev, brs_hlc_t from) {
 			"UPDATE notes SET pinned_dev = ?1 WHERE pinned_dev = ?2 AND pinned_hlc >= ?3",
 			"UPDATE notes SET trashed_dev = ?1 WHERE trashed_dev = ?2 AND trashed_hlc >= ?3",
 			"UPDATE notes SET purged_dev = ?1 WHERE purged_dev = ?2 AND purged_hlc >= ?3",
+			"UPDATE notes SET dates_dev = ?1 WHERE dates_dev = ?2 AND dates_hlc >= ?3",
 			"UPDATE folders SET name_dev = ?1 WHERE name_dev = ?2 AND name_hlc >= ?3",
 			"UPDATE folders SET ord_dev = ?1 WHERE ord_dev = ?2 AND ord_hlc >= ?3",
 			"UPDATE folders SET deleted_dev = ?1 WHERE deleted_dev = ?2 AND deleted_hlc >= ?3",

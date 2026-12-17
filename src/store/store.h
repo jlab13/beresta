@@ -136,6 +136,8 @@ int brs_store_folder_delete(brs_store_t *s, const brs_id_t *id);
 struct brs_note_info_t {
 	brs_id_t id;
 	brs_id_t folder; // the folder it shows in (merges followed); zero: the default folder
+	// created and updated as the note shows them: its own, or the dates an import set
+	// (brs_store_note_set_dates) until a later edit of its text
 	brs_hlc_t created;
 	brs_hlc_t updated; // the last change of the content (creation, text); brs_hlc_ms() gives the time
 	brs_hlc_t changed; // the last change of any kind (moved, pinned, trashed too)
@@ -186,6 +188,10 @@ int brs_store_note_pin(brs_store_t *s, const brs_id_t *id, bool pinned);
 int brs_store_note_trash(brs_store_t *s, const brs_id_t *id);
 // out of the trash; into the default folder if its folder is gone
 int brs_store_note_restore(brs_store_t *s, const brs_id_t *id);
+// the dates it shows (an import, ms since 1970): created for good, updated until a later edit of
+// its text (NOTE_SET DATES, last writer wins). BRS_ERR_INVALID unless 0 < created <= updated
+// < 2^48, BRS_ERR_NOTFOUND if unknown or purged
+int brs_store_note_set_dates(brs_store_t *s, const brs_id_t *id, uint64_t created_ms, uint64_t updated_ms);
 // erase now (its id stays as a tombstone); an open document of it stops accepting edits
 int brs_store_note_purge(brs_store_t *s, const brs_id_t *id);
 

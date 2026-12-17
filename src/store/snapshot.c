@@ -5,7 +5,8 @@
 #include "util/utf8.h"
 
 // 2: a note has changed after updated (version 1 is still read: changed = updated)
-#define SNAPSHOT_VERSION 2
+// 3: a note has the dates register (NOTE_SET DATES) after the purge base (2 is still read: none)
+#define SNAPSHOT_VERSION 3
 
 
 /* =========================================================
@@ -85,6 +86,9 @@ static int note_row(brs_store_t *s, sqlite3_stmt *st, brs_buf_t *out) {
 		BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, col)));
 		BRS_TRY(put_stamp(out, st, col + 1));
 	}
+	BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, 17)));
+	BRS_TRY(brs_buf_put_varint(out, store_col_u64(st, 18)));
+	BRS_TRY(put_stamp(out, st, 19));
 	// an erased note (purged by version 1) has no text any more; a purged one keeps it (a restore
 	// may still win)
 	const bool erased = sqlite3_column_int(st, 16) != 0;
@@ -128,7 +132,8 @@ int brs_store_snapshot_export(brs_store_t *s, brs_buf_t *out, brs_vv_t *covers) 
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM notes",
 				"SELECT id, created, updated, folder, folder_hlc, folder_dev, pinned, pinned_hlc, pinned_dev, trashed, trashed_hlc, "
-				"trashed_dev, purge_base, purged_hlc, purged_dev, changed, erased FROM notes ORDER BY id",
+				"trashed_dev, purge_base, purged_hlc, purged_dev, changed, erased, dates_created, dates_updated, dates_hlc, dates_dev "
+				"FROM notes ORDER BY id",
 				note_row);
 	if (rc >= 0)
 		rc = export_rows(s, out, "SELECT count(*) FROM blobs WHERE hlc != 0",
@@ -230,11 +235,22 @@ static int import_note(struct import_t *im) {
 		num[i] = brs_get_varint(r);
 		at[i]  = get_stamp(im);
 	}
+	// the dates of an import (none before version 3): a stamp of 0 means none were set
+	uint64_t dates_created = 0, dates_updated = 0;
+	struct stamp_t dates_at = {0, 0};
+	if (im->version >= 3) {
+		dates_created = brs_get_varint(r);
+		dates_updated = brs_get_varint(r);
+		dates_at	  = get_stamp(im);
+	}
+	const bool dates_bad = dates_at.hlc ? dates_created == 0 || dates_updated < dates_created || dates_updated > BRS_OP_DATE_MAX
+										: dates_created || dates_updated || dates_at.dev;
 	// version 1 erased a purged note at once
 	const uint64_t gone = im->version >= 2 ? brs_get_varint(r) : num[2];
 	size_t text_len;
 	const uint8_t *text = brs_get_bytes(r, &text_len);
-	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || gone > 1 || (im->version < 2 && num[2] > 1) || (gone && text_len))
+	if (!brs_reader_ok(r) || brs_id_is_zero(&id) || num[0] > 1 || gone > 1 || (im->version < 2 && num[2] > 1) || (gone && text_len) ||
+			dates_bad)
 		return BRS_ERR_CORRUPT;
 	if (changed > im->max_hlc)
 		im->max_hlc = changed;
@@ -253,10 +269,15 @@ static int import_note(struct import_t *im) {
 	store_bind_id(st, 3, &id);
 	store_bind_u64(st, 4, changed);
 	BRS_TRY(store_exec_step(s, st));
+	bool dates_won = false;
+	if (!erased && dates_at.hlc)
+		BRS_TRY(store_note_dates_set(s, &id, dates_created, dates_updated, dates_at.hlc, dates_at.dev, &dates_won));
+	// the dates it shows follow from those and the register
+	BRS_TRY(store_note_touch(s, &id, 0, false, false));
 	if (erased)
 		return BRS_OK;
 	const struct store_value_t vf = {.id = &folder}, vp = {.num = (int64_t)num[0]}, vt = {.num = (int64_t)num[1]};
-	bool any = false;
+	bool any = dates_won;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_FOLDER, &id, &vf, folder_at.hlc, folder_at.dev, &won));
 	any |= won;
 	BRS_TRY(store_note_reg(s, BRS_NOTE_PINNED, &id, &vp, at[0].hlc, at[0].dev, &won));

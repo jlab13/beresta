@@ -152,6 +152,18 @@ int brs_store_note_restore(brs_store_t *s, const brs_id_t *id) {
 	return store_txn_end(s, restore_in(s, id));
 }
 
+int brs_store_note_set_dates(brs_store_t *s, const brs_id_t *id, uint64_t created_ms, uint64_t updated_ms) {
+	if (created_ms == 0 || updated_ms < created_ms || updated_ms > BRS_OP_DATE_MAX)
+		return BRS_ERR_INVALID;
+	BRS_TRY(store_txn_begin(s));
+	int rc = note_live(s, id);
+	if (rc >= 0) {
+		struct brs_opdata_t op = {.kind = BRS_OP_NOTE_SET, .id = *id, .field = BRS_NOTE_DATES, .num = created_ms, .num2 = updated_ms};
+		rc					   = store_op_local(s, &op, store_next_seq(s), 1, NULL);
+	}
+	return store_txn_end(s, rc);
+}
+
 // a purge op: it holds the note's placement stamp as this device sees it (apply.c)
 static int purge(brs_store_t *s, const brs_id_t *id) {
 	sqlite3_stmt *st;
@@ -226,7 +238,8 @@ int brs_store_maintain(brs_store_t *s, size_t *purged) {
  * ========================================================= */
 
 #define NOTE_COLS                                                                                                                          \
-	"n.id, n.view_folder, n.created, n.updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, n.tasks_total, "       \
+	"n.id, n.view_folder, n.shown_created, n.shown_updated, n.pinned, n.in_trash, n.trash_ms, n.title, n.snippet, n.tasks_done, "          \
+	"n.tasks_total, "                                                                                                                      \
 	"n.changed"
 
 // tags and blob links of one note into bufs, then the callback
@@ -297,8 +310,8 @@ static int notes_query(brs_store_t *s, const struct brs_note_filter_t *f, bool c
 	static const char *const where	 = "FROM notes n WHERE n.purged = 0 AND n.in_trash = ?1 AND (?2 IS NULL OR n.view_folder = ?2) "
 									   "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note = n.id AND t.fold = ?3)) ";
 	static const char *const order[] = {
-			[BRS_SORT_UPDATED] = "n.updated DESC",
-			[BRS_SORT_CREATED] = "n.created DESC",
+			[BRS_SORT_UPDATED] = "n.shown_updated DESC",
+			[BRS_SORT_CREATED] = "n.shown_created DESC",
 			[BRS_SORT_TITLE]   = "n.title_key",
 	};
 	const unsigned sort = f ? (unsigned)f->sort : BRS_SORT_UPDATED;

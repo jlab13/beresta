@@ -37,6 +37,11 @@ static int encode_note_value(const struct brs_opdata_t *op, brs_buf_t *out) {
 	case BRS_NOTE_TRASHED:
 	case BRS_NOTE_PURGED:
 		return brs_buf_put_varint(out, op->num);
+	case BRS_NOTE_DATES:
+		if (op->num == 0 || op->num2 < op->num || op->num2 > BRS_OP_DATE_MAX)
+			return BRS_ERR_INVALID;
+		BRS_TRY(brs_buf_put_varint(out, op->num));
+		return brs_buf_put_varint(out, op->num2);
 	default:
 		return BRS_ERR_INVALID;
 	}
@@ -121,6 +126,10 @@ static int decode_note_value(struct brs_opdata_t *op, brs_reader_t *r) {
 	case BRS_NOTE_PURGED:
 		op->num = brs_get_varint(r);
 		return BRS_OK;
+	case BRS_NOTE_DATES:
+		op->num	 = brs_get_varint(r);
+		op->num2 = brs_get_varint(r);
+		return brs_reader_ok(r) && (op->num == 0 || op->num2 < op->num || op->num2 > BRS_OP_DATE_MAX) ? BRS_ERR_CORRUPT : BRS_OK;
 	default:
 		return BRS_ERR_VERSION;
 	}
