@@ -10,9 +10,8 @@
 // the status texts grow older while nothing happens ("2 min ago")
 #define TICK_S 30
 
-// Preferences: about the fields of S3 with their hint, the status and the buttons
+// Preferences: the text's width with the page's margins
 #define PREFS_WIDTH 560
-#define PREFS_HEIGHT 720
 
 // the windows of a kind: each opening replaces the previous one
 static AdwDialog *preferences_dialog, *recovery_dialog, *pairing_dialog;
@@ -142,6 +141,7 @@ GtkWidget *beresta_sync_status_new(BerestaSync *sync) {
 /* ==== Preferences: Sync (docs/ui.md §2.6) ==== */
 
 typedef struct {
+	AdwDialog *dialog;
 	BerestaSync *sync;
 	BerestaStorageForm *form;
 	GtkWidget *spinner, *icon, *status, *off, *save;
@@ -156,6 +156,17 @@ static void prefs_free(gpointer p) {
 	g_clear_object(&prefs->sync);
 	g_free(prefs->problem);
 	g_free(prefs);
+}
+
+// the height of what the page holds now: the dialog grows and shrinks with the kind's fields (its
+// width stays; follows-content-size would take the narrow natural width too)
+static void prefs_fit(Prefs *p) {
+	GtkWidget *child = adw_dialog_get_child(p->dialog);
+	int natural		 = 0;
+	if (child)
+		gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, PREFS_WIDTH, NULL, &natural, NULL, NULL);
+	if (natural > 0)
+		adw_dialog_set_content_height(p->dialog, natural);
 }
 
 static void prefs_update(Prefs *p) {
@@ -173,6 +184,7 @@ static void prefs_update(Prefs *p) {
 		gtk_image_set_from_icon_name(GTK_IMAGE(p->icon), icon);
 	set_tone(p->icon, tone);
 	gtk_widget_set_sensitive(p->off, state != BERESTA_SYNC_OFF);
+	prefs_fit(p);
 }
 
 static gboolean prefs_tick(gpointer data) {
@@ -248,12 +260,11 @@ void beresta_sync_present_preferences(BerestaSync *sync, GtkWidget *parent) {
 	beresta_sync_style_init();
 	AdwDialog *dialog = adw_preferences_dialog_new();
 	adw_dialog_set_title(dialog, C_("Sync", "Sync"));
-	// the size of the tallest kind (S3), as preferences go in GNOME: no jumps when the kind changes
 	adw_dialog_set_content_width(dialog, PREFS_WIDTH);
-	adw_dialog_set_content_height(dialog, PREFS_HEIGHT);
 	close_on_ctrl_w(dialog);
-	Prefs *p = g_new0(Prefs, 1);
-	p->sync	 = g_object_ref(sync);
+	Prefs *p  = g_new0(Prefs, 1);
+	p->dialog = dialog;
+	p->sync	  = g_object_ref(sync);
 	g_object_set_data_full(G_OBJECT(dialog), "beresta-prefs", p, prefs_free);
 
 	AdwPreferencesPage *page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
