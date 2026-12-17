@@ -157,4 +157,5 @@ install(FILES ${APP_LOCALE}/uk/LC_MESSAGES/beresta.mo DESTINATION ${CMAKE_INSTAL
 install(FILES data/${APP_ID}.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/${APP_ID}.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(DIRECTORY data/icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
-install(CODE "execute_process(COMMAND ${GLIB_COMPILE_SCHEMAS} \$ENV{DESTDIR}${CMAKE_INSTALL_FULL_DATADIR}/glib-2.0/schemas)")
+# the prefix as installed (cmake --install --prefix), not as configured
+install(CODE "execute_process(COMMAND ${GLIB_COMPILE_SCHEMAS} \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/glib-2.0/schemas\")")
