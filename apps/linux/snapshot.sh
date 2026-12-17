@@ -4,8 +4,9 @@
 # xdotool, pictures from ImageMagick's import (the whole screen cropped to the window, so popovers
 # and dialogs are in them).
 #
-#   snapshot.sh start [--dark] [--size WxH] [--lang uk|en] [--seed]
-#                                 start the app (on build/linux/snaplib; --seed makes notes first)
+#   snapshot.sh start [--dark] [--size WxH] [--lang uk|en] [--seed | --fresh]
+#                                 start the app (on build/linux/snaplib; --seed makes notes first,
+#                                 --fresh empties it: the first run)
 #   snapshot.sh shot <cmd>...     run the commands in order; each "shot" prints a PNG path
 #   snapshot.sh stop
 #
@@ -81,6 +82,7 @@ start() {
 			shift
 			;;
 		--seed) seed=1 ;;
+		--fresh) seed=fresh ;;
 		*) die "unknown option $1" ;;
 		esac
 		shift
@@ -103,6 +105,7 @@ start() {
 	echo $! > "$state/openbox.pid"
 	sleep 0.5
 
+	[ "$seed" = fresh ] && rm -rf "$lib"
 	if [ "$seed" = 1 ]; then
 		rm -rf "$lib"
 		mkdir -p "$lib"
