@@ -421,7 +421,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	[_table reloadData];
 	// the other selected notes where they are now; gone from the list, they are no longer selected
 	NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
-	for (NSString *other in _others.array) {
+	for (NSString *other in [_others.array copy]) { // a copy: the gone ones are taken out on the way
 		const NSInteger r = [self rowOfNote:other hint:-1];
 		if (r >= 0)
 			[rows addIndex:(NSUInteger)r];

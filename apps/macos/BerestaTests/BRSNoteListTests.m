@@ -470,6 +470,39 @@ static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventMo
 	[w close];
 }
 
+// several notes leave the list at once (Recently Deleted emptied, all trashed): none stays selected
+- (void)testSeveralSelectedNotesLeaveAtOnce {
+	NSMutableArray *ids = [NSMutableArray array];
+	// more than 16: fast enumeration takes 16 at a time, a list changed under it throws past them
+	for (int i = 0; i < 20; i++)
+		[ids addObject:[self note:[NSString stringWithFormat:@"n%d", i] in:nil]];
+	for (NSString *noteID in ids)
+		XCTAssertTrue([_lib trashNote:noteID error:NULL]);
+	BRSNoteListViewController *list = [self makeList:[BRSSource trash]];
+	XCTAssertEqual(list.numberOfNotes, 20u);
+	[list.tableView selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 20)] byExtendingSelection:NO];
+	XCTAssertEqual(list.selectedNoteIDs.count, 20u);
+	for (NSString *noteID in ids)
+		XCTAssertTrue([_lib purgeNote:noteID error:NULL]);
+	[self spin];
+	XCTAssertEqual(list.numberOfNotes, 0u);
+	XCTAssertEqualObjects(list.selectedNoteIDs, @[]);
+	XCTAssertEqualObjects(_told.lastObject, NSNull.null);
+
+	// some of them: the rest stay selected
+	NSMutableArray *more = [NSMutableArray array];
+	for (int i = 0; i < 25; i++)
+		[more addObject:[self note:[NSString stringWithFormat:@"m%d", i] in:nil]];
+	BRSNoteListViewController *all = [self makeList:[BRSSource folder:@""]];
+	[all.tableView selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 22)] byExtendingSelection:NO];
+	NSArray *chosen = all.selectedNoteIDs;
+	for (int i = 0; i < 20; i++)
+		XCTAssertTrue([_lib trashNote:chosen[(NSUInteger)i] error:NULL]);
+	[self spin];
+	XCTAssertEqual(all.numberOfNotes, 5u);
+	XCTAssertEqual(all.selectedNoteIDs.count, 2u);
+}
+
 - (void)testFormatting {
 	NSCalendar *calendar = NSCalendar.currentCalendar;
 	NSDate *now			 = [calendar dateBySettingHour:12 minute:0 second:0 ofDate:[NSDate date] options:0];
