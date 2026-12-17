@@ -4,8 +4,9 @@
 # xdotool, pictures from ImageMagick's import (the whole screen cropped to the window, so popovers
 # and dialogs are in them).
 #
-#   snapshot.sh start [--dark] [--size WxH] [--lang uk|en] [--seed]
-#                                 start the app (on build/linux/snaplib; --seed makes notes first)
+#   snapshot.sh start [--dark] [--size WxH] [--lang uk|en] [--seed | --fresh]
+#                                 start the app (on build/linux/snaplib; --seed makes notes first,
+#                                 --fresh empties it: the first run)
 #   snapshot.sh shot <cmd>...     run the commands in order; each "shot" prints a PNG path
 #   snapshot.sh stop
 #
@@ -64,6 +65,7 @@ start() {
 	need openbox openbox
 	need xdotool xdotool
 	need import imagemagick
+	need dbus-run-session dbus-daemon
 	[ ! -f "$state/app.pid" ] || die "already running (snapshot.sh stop)"
 	dark=0
 	size=1400x900
@@ -81,6 +83,7 @@ start() {
 			shift
 			;;
 		--seed) seed=1 ;;
+		--fresh) seed=fresh ;;
 		*) die "unknown option $1" ;;
 		esac
 		shift
@@ -103,6 +106,7 @@ start() {
 	echo $! > "$state/openbox.pid"
 	sleep 0.5
 
+	[ "$seed" = fresh ] && rm -rf "$lib"
 	if [ "$seed" = 1 ]; then
 		rm -rf "$lib"
 		mkdir -p "$lib"
@@ -115,11 +119,21 @@ start() {
 	esac
 	scheme=prefer-light
 	[ "$dark" = 1 ] && scheme=prefer-dark
-	# the window fills the screen less a margin, at the top left
-	DISPLAY=":$n" GDK_BACKEND=x11 GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
+	# a session bus of its own (dbus-run-session): file choosers, launchers and previews never
+	# reach the user's desktop through its portals or services; the app's own windows on this
+	# display (no portals). The shell writes the app's pid (exec keeps it) for xdotool and stop
+	rm -f "$state/app.pid"
+	DISPLAY=":$n" GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
 		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
+		dbus-run-session -- sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$state/app.pid" \
 		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &
-	echo $! > "$state/app.pid"
+	echo $! > "$state/session.pid"
+	i=0
+	while [ ! -s "$state/app.pid" ] && [ $i -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	[ -s "$state/app.pid" ] || die "the app did not start (see $state/app.log)"
 	i=0
 	while [ $i -lt 50 ]; do
 		if DISPLAY=":$n" xdotool search --onlyvisible --pid "$(cat "$state/app.pid")" > /dev/null 2>&1; then
@@ -133,7 +147,7 @@ start() {
 }
 
 stop() {
-	for p in app openbox xvfb; do
+	for p in app session openbox xvfb; do
 		if [ -f "$state/$p.pid" ]; then
 			kill "$(cat "$state/$p.pid")" 2> /dev/null || true
 			rm -f "$state/$p.pid"

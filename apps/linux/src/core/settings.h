@@ -13,6 +13,9 @@
 
 // the app's settings (one object for the process)
 GSettings *beresta_settings(void);
+// TRUE when the program runs from the build tree (not installed): it then uses the build's own
+// schemas, translations and icons
+gboolean beresta_run_from_build_tree(void);
 // settings of another schema of ours; path NULL for a schema with a fixed path
 GSettings *beresta_settings_new(const char *schema_id, const char *path);
 // settings that belong to one library (sync) live under a path with this: "" for the real

@@ -285,6 +285,9 @@ static void beresta_application_startup(GApplication *app) {
 		g_simple_action_set_enabled(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(self), *a)), FALSE);
 	for (guint i = 0; i < G_N_ELEMENTS(accels); i++)
 		gtk_application_set_accels_for_action(GTK_APPLICATION(self), accels[i].action, accels[i].keys);
+	// not installed: the app's icon from the sources (About, the first run, the windows)
+	if (beresta_run_from_build_tree())
+		gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), BERESTA_SOURCE_ICONDIR);
 	gtk_window_set_default_icon_name(BERESTA_APP_ID);
 	beresta_attachments_remove_temporary_copies();
 }

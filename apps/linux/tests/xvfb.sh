@@ -1,7 +1,8 @@
 #!/bin/sh
-# runs a test program on a display of its own: Xvfb picks a free one itself (-displayfd), so
-# tests and snapshot sessions started at the same moment never race for a number as with
-# xvfb-run -a
+# runs a test program on a display and a session bus of its own: Xvfb picks a free display
+# itself (-displayfd), so tests and snapshot sessions started at the same moment never race for a
+# number as with xvfb-run -a; dbus-run-session keeps it off the user's desktop services (portals,
+# keyring, previewers)
 set -eu
 dir=$(mktemp -d)
 trap 'kill "$xvfb" 2> /dev/null || true; wait "$xvfb" 2> /dev/null || true; rm -rf "$dir"' EXIT
@@ -17,4 +18,4 @@ while [ ! -s "$dir/display" ]; do
 	fi
 	sleep 0.05
 done
-DISPLAY=:$(tr -d '[:space:]' < "$dir/display") GDK_BACKEND=x11 "$@"
+DISPLAY=:$(tr -d '[:space:]' < "$dir/display") GDK_BACKEND=x11 GDK_DEBUG=no-portals dbus-run-session -- "$@"

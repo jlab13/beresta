@@ -2,16 +2,24 @@
 
 #include "core/keyring.h"
 
+gboolean beresta_run_from_build_tree(void) {
+	static int from_build = -1;
+	if (from_build < 0) {
+		g_autofree char *exe   = g_file_read_link("/proc/self/exe", NULL);
+		g_autofree char *build = g_path_get_dirname(BERESTA_BUILD_DATADIR);
+		from_build			   = exe && g_str_has_prefix(exe, build);
+	}
+	return from_build;
+}
+
 static GSettingsSchemaSource *source(void) {
 	static GSettingsSchemaSource *src;
 	if (src)
 		return src;
 	GSettingsSchemaSource *def			 = g_settings_schema_source_get_default();
 	g_autoptr(GSettingsSchema) installed = def ? g_settings_schema_source_lookup(def, BERESTA_APP_ID, TRUE) : NULL;
-	g_autofree char *exe				 = g_file_read_link("/proc/self/exe", NULL);
-	g_autofree char *build				 = g_path_get_dirname(BERESTA_BUILD_DATADIR);
 	// the build tree's own schemas when run from it, else the installed ones
-	if ((!installed || (exe && g_str_has_prefix(exe, build))) && !g_getenv("GSETTINGS_SCHEMA_DIR")) {
+	if ((!installed || beresta_run_from_build_tree()) && !g_getenv("GSETTINGS_SCHEMA_DIR")) {
 		g_autoptr(GError) error = NULL;
 		src						= g_settings_schema_source_new_from_directory(BERESTA_BUILD_DATADIR, def, FALSE, &error);
 		if (src)

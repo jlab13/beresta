@@ -11,23 +11,65 @@
  *
  * Properties: can-sync-now (sync is on and no round runs), status (enum BerestaSyncState),
  * message (the status text of the sidebar).
+ * Signals: changed: the state, the error, the date of the last round or the settings changed
  * ========================================================= */
 
 #include <adwaita.h>
 
 #include "core/library.h"
+#include "sync/storage.h"
 
 G_BEGIN_DECLS
+
+typedef enum {
+	BERESTA_SYNC_OFF,	  // no storage set up
+	BERESTA_SYNC_IDLE,	  // the last round went well (or none ran yet)
+	BERESTA_SYNC_RUNNING, // a round is running
+	BERESTA_SYNC_FAILED,  // the last round failed: beresta_sync_get_error()
+} BerestaSyncState;
+
+#define BERESTA_TYPE_SYNC_STATE (beresta_sync_state_get_type())
+GType beresta_sync_state_get_type(void);
+
+// the pauses of the schedule, in ms (tests make them short)
+typedef struct {
+	guint edit;		   // a round this long after the last edit (2 s)
+	guint active;	   // polling while a window of the app is active (45 s)
+	guint background;  // polling otherwise (5 min)
+	guint first_retry; // the first retry after a passing failure (5 s), doubling
+	guint max_retry;   // up to this (5 min)
+} BerestaSyncSchedule;
 
 #define BERESTA_TYPE_SYNC (beresta_sync_get_type())
 G_DECLARE_FINAL_TYPE(BerestaSync, beresta_sync, BERESTA, SYNC, GObject)
 
+// starts at once with the settings of the library (beresta_storage_gsettings): a round if a
+// storage is set up
 BerestaSync *beresta_sync_new(BerestaLibrary *library);
+// tests: settings of their own (two libraries in one process), schedule NULL for the default
+BerestaSync *beresta_sync_new_full(BerestaLibrary *library, GSettings *settings, const BerestaSyncSchedule *schedule);
 // stops the round and the listener (before the library closes)
 void beresta_sync_shutdown(BerestaSync *self);
-// "Sync Now" (Ctrl+R)
+// "Sync Now" (Ctrl+R); also after an error that waits for the user
 void beresta_sync_now(BerestaSync *self);
 gboolean beresta_sync_get_can_sync_now(BerestaSync *self);
+BerestaSyncState beresta_sync_get_status(BerestaSync *self);
+// the error of the last round (domain BERESTA_ERROR, code a brs_err_t, a message about sync for
+// the user); NULL unless the status is BERESTA_SYNC_FAILED
+const GError *beresta_sync_get_error(BerestaSync *self);
+// when a round last went well (ms since 1970), 0 if never
+gint64 beresta_sync_get_last_sync(BerestaSync *self);
+// the sidebar's text as of now (docs/ui.md §2.7)
+char *beresta_sync_get_message(BerestaSync *self);
+// the settings in use (a copy, the secrets with it)
+BerestaStorageSettings *beresta_sync_get_settings(BerestaSync *self);
+// saves new settings and starts over with them: a round at once. FALSE if they do not make a
+// storage (the message of the form's problem, or of BRS_ERR_INVALID) or the keyring refused
+gboolean beresta_sync_apply_settings(BerestaSync *self, BerestaStorageSettings *settings, GError **error);
+// rounds finished since start (tests wait for them)
+guint beresta_sync_get_round_count(BerestaSync *self);
+BerestaLibrary *beresta_sync_get_library(BerestaSync *self);
+
 // the sidebar's status button (docs/ui.md §2.7): opens Preferences
 GtkWidget *beresta_sync_status_new(BerestaSync *self);
 // the windows (each opening replaces the previous one of its kind)
