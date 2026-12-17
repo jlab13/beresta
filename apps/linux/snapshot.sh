@@ -118,8 +118,10 @@ start() {
 	esac
 	scheme=prefer-light
 	[ "$dark" = 1 ] && scheme=prefer-dark
-	# the window fills the screen less a margin, at the top left
-	DISPLAY=":$n" GDK_BACKEND=x11 GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
+	# the window fills the screen less a margin, at the top left; file choosers in the app's own
+	# windows on this display, never through the desktop's portal (it would show them on the real
+	# screen)
+	DISPLAY=":$n" GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
 		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
 		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &
 	echo $! > "$state/app.pid"
