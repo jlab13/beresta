@@ -67,6 +67,7 @@ start() {
 	need xdotool xdotool
 	need import imagemagick
 	need dbus-run-session dbus-daemon
+	need setsid util-linux
 	[ ! -f "$state/app.pid" ] || die "already running (snapshot.sh stop)"
 	dark=0
 	size=1400x900
@@ -122,11 +123,17 @@ start() {
 	[ "$dark" = 1 ] && scheme=prefer-dark
 	# a session bus of its own (dbus-run-session): file choosers, launchers and previews never
 	# reach the user's desktop through its portals or services; the app's own windows on this
-	# display (no portals). The shell writes the app's pid (exec keeps it) for xdotool and stop
+	# display (no portals). Its own XDG homes: temporary copies, recent files and what the
+	# services on that bus store stay out of the user's. A process group of its own (setsid):
+	# stop ends the bus and the services it started too. The shell writes the app's pid (exec
+	# keeps it) for xdotool and stop
 	rm -f "$state/app.pid"
+	rm -rf "$state/home"
+	mkdir -p "$state/home/cache" "$state/home/config" "$state/home/data" "$state/home/state"
 	DISPLAY=":$n" WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
+		XDG_CACHE_HOME="$state/home/cache" XDG_CONFIG_HOME="$state/home/config" XDG_DATA_HOME="$state/home/data" XDG_STATE_HOME="$state/home/state" \
 		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
-		dbus-run-session -- sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$state/app.pid" \
+		setsid dbus-run-session -- sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$state/app.pid" \
 		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &
 	echo $! > "$state/session.pid"
 	i=0
@@ -148,7 +155,23 @@ start() {
 }
 
 stop() {
-	for p in app session openbox xvfb; do
+	# the app first (dbus-run-session then ends its bus), then the session's whole process group:
+	# the services the bus started outlive it otherwise
+	if [ -f "$state/app.pid" ]; then
+		kill "$(cat "$state/app.pid")" 2> /dev/null || true
+		rm -f "$state/app.pid"
+	fi
+	if [ -f "$state/session.pid" ]; then
+		pg=$(cat "$state/session.pid")
+		i=0
+		while kill -0 "$pg" 2> /dev/null && [ $i -lt 20 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		kill -- "-$pg" 2> /dev/null || true
+		rm -f "$state/session.pid"
+	fi
+	for p in openbox xvfb; do
 		if [ -f "$state/$p.pid" ]; then
 			kill "$(cat "$state/$p.pid")" 2> /dev/null || true
 			rm -f "$state/$p.pid"

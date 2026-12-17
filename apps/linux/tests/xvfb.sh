@@ -6,7 +6,20 @@
 # Wayland session (libwayland connects to wayland-0 even with WAYLAND_DISPLAY unset)
 set -eu
 dir=$(mktemp -d)
-trap 'kill "$xvfb" 2> /dev/null || true; wait "$xvfb" 2> /dev/null || true; rm -rf "$dir"' EXIT
+session=
+xvfb=
+cleanup() {
+	if [ -n "$session" ]; then
+		kill -- "-$session" 2> /dev/null || true
+	fi
+	if [ -n "$xvfb" ]; then
+		kill "$xvfb" 2> /dev/null || true
+		wait "$xvfb" 2> /dev/null || true
+	fi
+	rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 Xvfb -displayfd 3 -screen 0 1400x900x24 -nolisten tcp 3> "$dir/display" > "$dir/xvfb.log" 2>&1 &
 xvfb=$!
 i=0
@@ -19,4 +32,15 @@ while [ ! -s "$dir/display" ]; do
 	fi
 	sleep 0.05
 done
-DISPLAY=:$(tr -d '[:space:]' < "$dir/display") WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11 GDK_DEBUG=no-portals dbus-run-session -- "$@"
+# its own XDG homes: temporary copies, recent files and what the services on the bus store stay
+# out of the user's; a process group of its own, ended at exit with the services the bus started
+mkdir -p "$dir/cache" "$dir/config" "$dir/data" "$dir/state"
+# (a background job of a script is no group leader, so setsid makes the session in place: $! is
+# its process group)
+DISPLAY=:$(tr -d '[:space:]' < "$dir/display") WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11 GDK_DEBUG=no-portals \
+	XDG_CACHE_HOME="$dir/cache" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_STATE_HOME="$dir/state" \
+	setsid dbus-run-session -- "$@" < /dev/null &
+session=$!
+status=0
+wait "$session" || status=$?
+exit $status
