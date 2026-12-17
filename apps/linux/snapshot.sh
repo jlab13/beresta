@@ -115,11 +115,23 @@ start() {
 	esac
 	scheme=prefer-light
 	[ "$dark" = 1 ] && scheme=prefer-dark
-	# the window fills the screen less a margin, at the top left
-	DISPLAY=":$n" GDK_BACKEND=x11 GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
-		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
-		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &
-	echo $! > "$state/app.pid"
+	# the window fills the screen less a margin, at the top left; a bus of its own and no portals,
+	# so a file dialog never reaches the real desktop
+	DISPLAY=":$n" GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory \
+		ADW_DEBUG_COLOR_SCHEME=$scheme LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
+		dbus-run-session -- "$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" \
+		> "$state/app.log" 2>&1 &
+	session=$!
+	# the app's own pid (its window carries it), a child of the session
+	i=0
+	while [ $i -lt 50 ]; do
+		app=$(pgrep -P "$session" -x beresta-gtk || true)
+		[ -z "$app" ] || break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	[ -n "$app" ] || die "the app did not start (see: snapshot.sh shot log)"
+	echo "$app" > "$state/app.pid"
 	i=0
 	while [ $i -lt 50 ]; do
 		if DISPLAY=":$n" xdotool search --onlyvisible --pid "$(cat "$state/app.pid")" > /dev/null 2>&1; then
