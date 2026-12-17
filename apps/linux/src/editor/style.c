@@ -377,7 +377,8 @@ static int cluster_spacing(BerestaEditorStyle *self, const char *cluster, gsize 
 	if (cell.width > 0 && glyph.width > 0) {
 		const double cells = MAX(1.0, round((double)glyph.width / cell.width));
 		spacing			   = (int)lround(cells * cell.width) - glyph.width;
-		if (abs(spacing) <= PANGO_SCALE / 4)
+		// a tag's letter spacing cannot be negative: a glyph a little wider than its cells stays so
+		if (spacing <= PANGO_SCALE / 4)
 			spacing = 0;
 	}
 	g_hash_table_insert(self->spacing_of, g_steal_pointer(&key), GINT_TO_POINTER(spacing));

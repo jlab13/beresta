@@ -4,7 +4,8 @@
 
 struct _BerestaFindBar {
 	GtkWidget parent_instance;
-	GtkTextView *view; // weak: the editor owns both
+	GtkTextView *view;	   // weak: the editor owns both
+	GtkTextBuffer *buffer; // a reference: the view may go first
 	GtkSourceSearchSettings *settings;
 	GtkSourceSearchContext *context;
 	GtkSearchBar *bar;
@@ -33,7 +34,7 @@ static void update_count(BerestaFindBar *self) {
 		gtk_widget_remove_css_class(GTK_WIDGET(self->entry), "error");
 		return;
 	}
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(self->view);
+	GtkTextBuffer *buffer = self->buffer;
 	GtkTextIter s, e;
 	gtk_text_buffer_get_selection_bounds(buffer, &s, &e);
 	const int at		   = MAX(gtk_source_search_context_get_occurrence_position(self->context, &s, &e), 0);
@@ -56,7 +57,7 @@ static gboolean find_from(BerestaFindBar *self, gboolean backward, gboolean from
 	const char *text = gtk_source_search_settings_get_search_text(self->settings);
 	if (!text || !*text)
 		return FALSE;
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(self->view);
+	GtkTextBuffer *buffer = self->buffer;
 	GtkTextIter s, e, ms, me;
 	gtk_text_buffer_get_selection_bounds(buffer, &s, &e);
 	gboolean wrapped = FALSE, found;
@@ -97,7 +98,7 @@ static void on_stop(GtkSearchEntry *entry, BerestaFindBar *self) { beresta_find_
 static void on_replace(GtkWidget *button, BerestaFindBar *self) {
 	if (!self->editable)
 		return;
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(self->view);
+	GtkTextBuffer *buffer = self->buffer;
 	GtkTextIter s, e;
 	gtk_text_buffer_get_selection_bounds(buffer, &s, &e);
 	// the selected match goes; else the next one is selected first
@@ -137,8 +138,9 @@ static void on_search_mode(GObject *bar, GParamSpec *pspec, BerestaFindBar *self
 
 static void beresta_find_bar_dispose(GObject *obj) {
 	BerestaFindBar *self = BERESTA_FIND_BAR(obj);
-	if (self->view)
-		g_signal_handlers_disconnect_by_data(gtk_text_view_get_buffer(self->view), self);
+	if (self->buffer)
+		g_signal_handlers_disconnect_by_data(self->buffer, self);
+	g_clear_object(&self->buffer);
 	g_clear_object(&self->context);
 	g_clear_object(&self->settings);
 	GtkWidget *child;
@@ -214,7 +216,8 @@ static void beresta_find_bar_init(BerestaFindBar *self) {
 GtkWidget *beresta_find_bar_new(GtkTextView *view) {
 	BerestaFindBar *self  = g_object_new(BERESTA_TYPE_FIND_BAR, NULL);
 	self->view			  = view;
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+	self->buffer		  = g_object_ref(gtk_text_view_get_buffer(view));
+	GtkTextBuffer *buffer = self->buffer;
 	self->settings		  = gtk_source_search_settings_new();
 	gtk_source_search_settings_set_case_sensitive(self->settings, FALSE);
 	gtk_source_search_settings_set_wrap_around(self->settings, TRUE);
@@ -245,7 +248,7 @@ void beresta_find_bar_close(BerestaFindBar *self) {
 gboolean beresta_find_bar_is_open(BerestaFindBar *self) { return gtk_search_bar_get_search_mode(self->bar); }
 
 gboolean beresta_find_bar_use_selection(BerestaFindBar *self) {
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(self->view);
+	GtkTextBuffer *buffer = self->buffer;
 	GtkTextIter s, e;
 	if (!gtk_text_buffer_get_selection_bounds(buffer, &s, &e))
 		return FALSE;

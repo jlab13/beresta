@@ -294,15 +294,31 @@ static gboolean apply_edit(BerestaEditorView *self, gsize pos, gsize del, const 
 	const gsize count = (gsize)char_count(self);
 	if (pos > count || del > count - pos || (len && !g_utf8_validate(ins, (gssize)len, NULL)))
 		return FALSE;
-	GtkTextIter s, e;
 	self->applying_remote++;
-	gtk_text_buffer_get_iter_at_offset(self->buffer, &s, (int)pos);
+	// the selection never goes empty on the way: GTK gives up the primary selection then and
+	// claims it again for the next one, and the late notice of the first loses it the second
+	// (the selection vanishes after a command, on X11 and Wayland). So the new text goes in
+	// before the old goes out, and a selection inside what goes out becomes what comes in.
+	int a, b;
+	selection(self, &a, &b);
+	if (del && a < b && (gsize)a >= pos && (gsize)b <= pos + del) {
+		int from = (int)pos, to = (int)(pos + del);
+		if (!len && (gsize)to < count)
+			to++;
+		else if (!len && from > 0)
+			from--;
+		select_offsets(self, from, to);
+	}
+	GtkTextIter s, e;
+	if (len) {
+		gtk_text_buffer_get_iter_at_offset(self->buffer, &s, (int)(pos + del));
+		gtk_text_buffer_insert(self->buffer, &s, ins, (int)len);
+	}
 	if (del) {
+		gtk_text_buffer_get_iter_at_offset(self->buffer, &s, (int)pos);
 		gtk_text_buffer_get_iter_at_offset(self->buffer, &e, (int)(pos + del));
 		gtk_text_buffer_delete(self->buffer, &s, &e);
 	}
-	if (len)
-		gtk_text_buffer_insert(self->buffer, &s, ins, (int)len);
 	self->applying_remote--;
 	return TRUE;
 }
