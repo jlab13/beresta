@@ -18,6 +18,7 @@ option(BRS_TESTS "Build the tests" ON)
 option(BRS_TRANSPORT "Build the libcurl transports (S3, WebDAV) and the CLI" ON)
 option(BRS_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
 option(BRS_WERROR "Treat warnings as errors" OFF)
+option(BRS_GTK "Build the GTK app (apps/linux) when GTK 4 and libadwaita are found" ON)
 
 # define _GNU_SOURCE on Linux to enable GNU extensions
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -73,4 +74,9 @@ endif()
 if(BRS_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# the Linux app: GTK 4 + libadwaita, skipped (with a note) where they are missing
+if(BRS_GTK AND BRS_TRANSPORT)
+  add_subdirectory(apps/linux)
 endif()

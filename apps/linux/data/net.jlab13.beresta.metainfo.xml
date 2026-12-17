@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.jlab13.beresta</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Beresta</name>
+  <summary>Notes in Markdown, synced end-to-end encrypted</summary>
+  <summary xml:lang="uk">Нотатки в Markdown з наскрізно зашифрованою синхронізацією</summary>
+  <description>
+    <p>Notes in the manner of Apple Notes: Markdown, folders and tags, checklists, tables and attachments. It works locally; syncing between devices is optional and end-to-end encrypted through any storage: S3, WebDAV, a shared folder or a relay of your own.</p>
+    <p xml:lang="uk">Нотатки на кшталт Apple Notes: Markdown, папки й теги, чеклісти, таблиці й вкладення. Працює локально; синхронізація між пристроями необов’язкова й наскрізно зашифрована через будь-яке сховище: S3, WebDAV, спільну теку чи власний relay.</p>
+  </description>
+  <launchable type="desktop-id">net.jlab13.beresta.desktop</launchable>
+  <provides>
+    <binary>beresta-gtk</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1" date="2026-12-17"/>
+  </releases>
+</component>

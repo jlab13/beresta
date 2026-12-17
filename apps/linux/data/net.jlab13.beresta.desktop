@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Beresta
+Name[uk]=Beresta
+GenericName=Notes
+GenericName[uk]=Нотатки
+Comment=Notes in Markdown, synced end-to-end encrypted
+Comment[uk]=Нотатки в Markdown з наскрізно зашифрованою синхронізацією
+Exec=beresta-gtk
+Icon=net.jlab13.beresta
+Terminal=false
+Categories=Office;Utility;GTK;
+Keywords=notes;markdown;checklist;todo;
+Keywords[uk]=нотатки;записи;markdown;чекліст;список;
+StartupNotify=true
+DBusActivatable=false

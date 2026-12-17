@@ -1,0 +1,12 @@
+/* the Linux app's own strings of the main menu and the Keyboard Shortcuts window (app/, window/) */
+"Preferences" = "Параметри";
+"Keyboard Shortcuts" = "Комбінації клавіш";
+"About Beresta" = "Про Beresta";
+"General" = "Загальне";
+"Notes" = "Нотатки";
+"Next Cell" = "Наступна клітинка";
+"Previous Cell" = "Попередня клітинка";
+"Cell Below" = "Клітинка нижче";
+"Cell Above" = "Клітинка вище";
+"Line Break in Cell" = "Розрив рядка в клітинці";
+"Tab Character" = "Символ табуляції";

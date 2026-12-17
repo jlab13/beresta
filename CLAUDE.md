@@ -2,7 +2,8 @@
 
 Apple Notes–like notes for Linux, macOS, iOS and iPadOS. This repo is the core: a C11 library
 (storage, text CRDT, Markdown, search, E2EE sync) plus the desktop transports, a CLI and the
-relay Worker, and the macOS app (`apps/macos`: Objective-C + Cocoa/AppKit; never SwiftUI). Talk
+relay Worker, the macOS app (`apps/macos`: Objective-C + Cocoa/AppKit; never SwiftUI) and the
+Linux app (`apps/linux`: plain C + GTK 4 + libadwaita, GNOME HIG). Talk
 to the user in Ukrainian; docs/ and README.md are in Ukrainian, code and comments in English.
 
 - `docs/design.md`: the architecture and every decision (the user's marked **(К)**: don't
@@ -11,7 +12,8 @@ to the user in Ukrainian; docs/ and README.md are in Ukrainian, code and comment
 - `docs/ui.md`: the UI contract (behaviour, keys for macOS and Linux, menus, strings, sizes) that
   both the macOS app and the future GTK app follow; update it with every UI change.
 - The user put Claude in charge of everything (2026-12-16; the UI too, in its absence). Decisions
-  made on the way go into docs/design.md §11 with the reason; the app's architecture is §13.
+  made on the way go into docs/design.md §11 with the reason; the apps' architecture is §13
+  (macOS) and §14 (Linux).
 
 ## Layout
 
@@ -30,6 +32,7 @@ src/api/           libberesta: the public API over store + sync
 tools/cli/         `beresta`, the command line client
 relay/             Cloudflare Worker + Durable Object (storage in R2, realtime pokes)
 apps/macos/        the macOS app: project.yml (xcodegen), Beresta/<part>/ (ObjC), BerestaTests/
+apps/linux/        the Linux app: src/<part>/ (C, GTK 4 + libadwaita), tests/, data/, po/
 tests/<module>/    one test directory per module; tests/test.h is the harness
 third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
 ```
@@ -60,6 +63,14 @@ UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, the
 `snapshot.sh shot "action newNote:" "type text" "crop x y w h"` prints PNG paths to Read,
 `snapshot.sh stop` (its own library build/macos/snaplib; commands in Beresta/App/BRSSnapshot.h).
 
+The Linux app builds with the core when GTK ≥ 4.16 and libadwaita ≥ 1.7 are found (Debian 13
+here: `sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
+libqrencode-dev libspelling-1-dev libzbar-dev`); binary `build/apps/linux/beresta-gtk`, tests
+`ctest -R app_` (under `xvfb-run`). `apps/linux/build.sh [build|test|run]` (`run`: on the test
+library build/linux/testlib, its key in a file, never the real keyring). To see its UI:
+`apps/linux/snapshot.sh start --seed`, then `snapshot.sh shot "key ctrl+n" "type text" "shot"`
+prints PNG paths to Read, `snapshot.sh stop` (Xvfb + openbox + xdotool + ImageMagick).
+
 ## Code conventions
 
 - Style: `.clang-format` (the user's, from orion-sw/cored: LLVM, tabs, 140 columns). Run
@@ -85,6 +96,14 @@ UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, the
   `NSLocalizedStringFromTable(@"English text", @"<Part>", nil)` (English is the development
   language), translated in `Resources/uk.lproj/<Part>.strings`, one table per part. Same
   `.clang-format`.
+- The Linux app (C, GObject): types `Beresta<Name>` (`beresta_<name>_*`, never `brs_`), one part
+  per directory as on macOS (`core`, `app`, `window`, `sidebar`, `notelist`, `editor`,
+  `attachments`, `sync`), files `snake_case.c`, imports as `"core/library.h"`. UI built in code,
+  libadwaita wherever it has a widget. Every call into the core on the main loop. Actions:
+  `app/actions.h` (groups registered on a part's widget, routed by focus). User-visible strings:
+  `C_("<Table>", "English text")` with the macOS table names (plurals `NPC_`); Linux-only ones
+  with their Ukrainian in `apps/linux/po/uk/<Table>.strings` (`app_po_complete` fails without).
+  Same `.clang-format`.
 - Markdown (docs/, README.md): `prettier --write <files>` (Homebrew, Prettier 3 with its
   defaults: the same as the user's Zed does on save); never on third_party/. Don't break a line
   inside an inline `code` span: Prettier then prints the next line unindented (it renders the

@@ -9,8 +9,8 @@ Backblaze B2, MinIO), WebDAV (Nextcloud, Synology), теки Syncthing або Dr
 Назва — від берестяних грамот: записок, списків і листів на корі берези часів Русі.
 
 Цей репозиторій — ядро на C11 (сховище, текстовий CRDT, Markdown, пошук, шифрування,
-синхронізація, транспорти, CLI та relay-Worker) і застосунок для macOS на Objective-C + Cocoa
-(`apps/macos`). Як усе влаштовано і чому —
+синхронізація, транспорти, CLI та relay-Worker), застосунок для macOS на Objective-C + Cocoa
+(`apps/macos`) і застосунок для Linux на C + GTK 4 + libadwaita (`apps/linux`). Як усе влаштовано і чому —
 [docs/design.md](docs/design.md); формати — [docs/format.md](docs/format.md).
 
 ## Збірка
@@ -45,6 +45,22 @@ apps/macos/build.sh run        # запуск на окремій тестові
 
 Проєкт Xcode генерується з `apps/macos/project.yml` і в git не лежить. Ключ справжньої бібліотеки
 застосунок тримає в Keychain.
+
+## Застосунок для Linux
+
+C + GTK 4 + libadwaita (`apps/linux`), збирається разом з ядром, коли є GTK ≥ 4.16 і
+libadwaita ≥ 1.7 (Debian 13, Fedora 42, Ubuntu 25.04):
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev \
+    libqrencode-dev libspelling-1-dev libzbar-dev
+apps/linux/build.sh            # збірка: build/apps/linux/beresta-gtk
+apps/linux/build.sh test       # тести (під xvfb-run)
+apps/linux/build.sh run        # запуск на окремій тестовій бібліотеці (build/linux/testlib)
+```
+
+Ключ справжньої бібліотеки застосунок тримає в keyring (libsecret). `cmake --install build`
+ставить його разом із `.desktop`, іконками, схемами GSettings і перекладом.
 
 ## Спробувати з командного рядка
 
