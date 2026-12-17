@@ -22,6 +22,11 @@ static GtkShortcutsGroup *group(const char *title, const Item *items, gsize n) {
 	return g;
 }
 
+// two columns of at most 15 rows: one page
+static GtkShortcutsSection *section(const char *name, const char *title) {
+	return g_object_new(GTK_TYPE_SHORTCUTS_SECTION, "section-name", name, "title", title, "max-height", 15, NULL);
+}
+
 #define GROUP(section, title, items) gtk_shortcuts_section_add_group(section, group(title, items, G_N_ELEMENTS(items)))
 
 static GtkShortcutsWindow *build(void) {
@@ -58,28 +63,34 @@ static GtkShortcutsWindow *build(void) {
 			{C_("Menu", "Attach File…"),			 "editor.attach-file"	 },
 	};
 	const Item format[] = {
-			{C_("Menu", "Title"),			  "editor.format-title"	   },
-			{C_("Menu", "Heading"),			"editor.format-heading"   },
-			{C_("Menu", "Subheading"),	   "editor.format-subheading"},
-			{C_("Menu", "Body"),			 "editor.format-body"		 },
-			{C_("Menu", "Monostyle"),		  "editor.format-monostyle" },
-			{C_("Menu", "Bulleted List"),	  "editor.bulleted-list"	},
-			{C_("Menu", "Numbered List"),	  "editor.numbered-list"	},
+			{C_("Menu", "Title"),	  "editor.format-title"	   },
+			{C_("Menu", "Heading"),	"editor.format-heading"   },
+			{C_("Menu", "Subheading"), "editor.format-subheading"},
+			{C_("Menu", "Body"),		 "editor.format-body"		 },
+			{C_("Menu", "Monostyle"),  "editor.format-monostyle" },
+	};
+	const Item lists[] = {
+			{C_("Menu", "Bulleted List"),	  "editor.bulleted-list" },
+			{C_("Menu", "Numbered List"),	  "editor.numbered-list" },
 			{C_("Menu", "Checklist"),		  "editor.checklist"		},
 			{C_("Menu", "Mark as Checked"), "editor.mark-checked"	 },
 			{C_("Menu", "Quote"),			  "editor.quote"			},
-			{C_("Menu", "Bold"),			 "editor.bold"			  },
-			{C_("Menu", "Italic"),		   "editor.italic"			  },
-			{C_("Menu", "Strikethrough"),	  "editor.strikethrough"	},
-			{C_("Menu", "Add Link"),		 "editor.add-link"		  },
-			{C_("Menu", "Insert Divider"),  "editor.insert-divider"	  },
 			{C_("Menu", "Increase Indent"), "editor.indent"		   },
-			{C_("Menu", "Decrease Indent"), "editor.outdent"			},
-			{C_("Menu", "Move Item Up"),	 "editor.move-item-up"	  },
-			{C_("Menu", "Move Item Down"),  "editor.move-item-down"	  },
-			{C_("Menu", "Bigger"),		   "app.font-bigger"			},
-			{C_("Menu", "Smaller"),			"app.font-smaller"		  },
-			{C_("Menu", "Default Size"),	 "app.font-reset"			 },
+			{C_("Menu", "Decrease Indent"), "editor.outdent"		},
+			{C_("Menu", "Move Item Up"),	 "editor.move-item-up"  },
+			{C_("Menu", "Move Item Down"),  "editor.move-item-down"},
+	};
+	const Item text[] = {
+			{C_("Menu", "Bold"),			 "editor.bold"		  },
+			{C_("Menu", "Italic"),		   "editor.italic"		  },
+			{C_("Menu", "Strikethrough"),  "editor.strikethrough" },
+			{C_("Menu", "Add Link"),		 "editor.add-link"	  },
+			{C_("Menu", "Insert Divider"), "editor.insert-divider"},
+	};
+	const Item font[] = {
+			{C_("Menu", "Bigger"),	   "app.font-bigger" },
+			{C_("Menu", "Smaller"),		"app.font-smaller"},
+			{C_("Menu", "Default Size"), "app.font-reset"	 },
 	};
 	const Item table[] = {
 			{C_("Menu", "Insert Table"), "editor.insert-table"},
@@ -95,17 +106,28 @@ static GtkShortcutsWindow *build(void) {
 			{C_("Menu", "Tab Character"), NULL, "<Ctrl>Tab"},
 	};
 
-	GtkShortcutsSection *section = g_object_new(GTK_TYPE_SHORTCUTS_SECTION, "section-name", "main", "max-height", 12, NULL);
-	GROUP(section, C_("Menu", "General"), general);
-	GROUP(section, C_("Menu", "Notes"), notes);
-	GROUP(section, C_("Menu", "Edit"), edit);
-	GROUP(section, C_("Menu", "Format"), format);
-	GROUP(section, C_("Menu", "Table"), table);
+	// a section per page: GtkShortcutsSection re-flows its groups each time it is shown and then
+	// puts its pages in reverse order (GTK 4.18). The window offers the sections in its title
+	GtkShortcutsSection *main = section("general", C_("Menu", "General"));
+	GROUP(main, C_("Menu", "General"), general);
+	GROUP(main, C_("Menu", "Notes"), notes);
+	GtkShortcutsSection *editing = section("edit", C_("Menu", "Edit"));
+	GROUP(editing, C_("Menu", "Edit"), edit);
+	GROUP(editing, C_("Menu", "Table"), table);
+	// the Format menu's parts: a group is never split, and the whole menu in one would make the
+	// window taller than a laptop's screen
+	GtkShortcutsSection *formats = section("format", C_("Menu", "Format"));
+	GROUP(formats, C_("Menu", "Format"), format);
+	GROUP(formats, C_("Menu", "Text"), text);
+	GROUP(formats, C_("Menu", "Lists"), lists);
+	GROUP(formats, C_("Menu", "Font"), font);
 
 	// the help overlay of an application window: only then does it show the accelerators of its
 	// action-name items (GtkShortcutsWindow resolves them through the window it is set on)
 	GtkShortcutsWindow *window = g_object_new(GTK_TYPE_SHORTCUTS_WINDOW, NULL);
-	gtk_shortcuts_window_add_section(window, section);
+	gtk_shortcuts_window_add_section(window, main);
+	gtk_shortcuts_window_add_section(window, editing);
+	gtk_shortcuts_window_add_section(window, formats);
 	return window;
 }
 
