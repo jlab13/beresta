@@ -1525,6 +1525,120 @@ TEST(attach) {
 }
 
 
+// append ins to the text of note through an editor, as the user would type it
+static int append_edit(brs_lib_t *lib, const char *note, const char *ins) {
+	brs_editor_t *ed;
+	BRS_TRY(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	const int rc = brs_editor_replace(ed, brs_editor_length(ed), 0, ins, strlen(ins));
+	brs_editor_close(ed);
+	return rc;
+}
+
+TEST(note_dates) {
+	brs_lib_t *a = open_lib("dates_a"), *b = open_lib("dates_b");
+	CHECK(a && b);
+	char file[512];
+	snprintf(file, sizeof file, "%s/dates.png", tmp_dir);
+	FILE *f = fopen(file, "wb");
+	fputs("not quite a png", f);
+	fclose(f);
+	const int64_t c1 = 1262304000000, u1 = 1420070400000; // 2010, 2015
+
+	// the importer: a note, its text and an attachment through an editor, then its dates
+	char n1[BRS_ID_LEN + 1], n2[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(a, NULL, "Імпорт", n1));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(a, n1, BRS_UNIT_UTF16, &ed));
+	CHECK_OK(brs_editor_replace(ed, brs_editor_length(ed), 0, "\nрядок ", strlen("\nрядок ")));
+	CHECK_OK(brs_editor_attach(ed, brs_editor_length(ed), file, "dates.png", "image/png", NULL, 0, 1, 1));
+	CHECK_OK(brs_note_set_dates(a, n1, c1, u1));
+	brs_editor_close(ed);
+	const int64_t imported = (int64_t)now_ms;
+	now_ms += 1000;
+	CHECK_OK(brs_note_create(a, NULL, "Нова", n2));
+	struct brs_note_t n = {0};
+	CHECK_OK(brs_note_get(a, n1, copy_note, &n));
+	CHECK_EQ_U64((uint64_t)n.created, (uint64_t)c1);
+	CHECK_EQ_U64((uint64_t)n.updated, (uint64_t)u1);
+	CHECK_EQ_U64((uint64_t)n.changed, (uint64_t)imported); // any change: the real time
+	CHECK_EQ_INT((int)n.attachments, 1);
+	struct titles_t t;
+	const struct brs_note_query_t by_updated = {.order = BRS_ORDER_UPDATED}, by_created = {.order = BRS_ORDER_CREATED};
+	CHECK_EQ_STR(titles(a, by_updated, &t), "Нова|Імпорт");
+	CHECK_EQ_STR(titles(a, by_created, &t), "Нова|Імпорт");
+	CHECK_EQ_U64((uint64_t)t.updated, (uint64_t)u1); // the list's date
+	// created earlier, updated later than the other: the two orders part
+	CHECK_OK(brs_note_set_dates(a, n2, c1 - 1000, u1 + 1000));
+	CHECK_EQ_STR(titles(a, by_updated, &t), "Нова|Імпорт");
+	CHECK_EQ_STR(titles(a, by_created, &t), "Імпорт|Нова");
+	// an edit afterwards shows its own time; a later call wins again
+	now_ms += 1000;
+	CHECK_OK(append_edit(a, n1, "!"));
+	CHECK_OK(brs_note_get(a, n1, copy_note, &n));
+	CHECK_EQ_U64((uint64_t)n.updated, now_ms);
+	CHECK_EQ_U64((uint64_t)n.created, (uint64_t)c1);
+	CHECK_EQ_STR(titles(a, by_updated, &t), "Імпорт|Нова");
+	CHECK_OK(brs_note_set_dates(a, n1, c1, u1));
+	CHECK_EQ_STR(titles(a, by_updated, &t), "Нова|Імпорт");
+	CHECK_OK(brs_note_get(a, n1, copy_note, &n));
+	CHECK_EQ_U64((uint64_t)n.updated, (uint64_t)u1);
+
+	// arguments
+	CHECK_EQ_INT(brs_note_set_dates(a, n1, 0, u1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_note_set_dates(a, n1, -5, u1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_note_set_dates(a, n1, c1, c1 - 1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_note_set_dates(a, n1, c1, -1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_note_set_dates(a, "zz", c1, u1), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_note_set_dates(a, "00112233445566778899aabbccddeeff", c1, u1), BRS_ERR_NOTFOUND);
+	CHECK_OK(brs_note_set_dates(a, n1, c1, c1)); // the same instant is fine
+	CHECK_OK(brs_note_set_dates(a, n1, c1, u1));
+	// a trashed note (an import of "Recently Deleted") takes them too
+	CHECK_OK(brs_note_trash(a, n2));
+	CHECK_OK(brs_note_set_dates(a, n2, c1 - 2000, c1 - 2000));
+	CHECK_OK(brs_note_get(a, n2, copy_note, &n));
+	CHECK(n.trashed);
+	CHECK_EQ_U64((uint64_t)n.updated, (uint64_t)(c1 - 2000));
+	CHECK_OK(brs_note_restore(a, n2));
+	CHECK_EQ_STR(titles(a, by_updated, &t), "Імпорт|Нова");
+
+	// another device gets them
+	uint64_t ab = 0, ba = 0;
+	transfer(a, b, &ab);
+	CHECK_OK(brs_note_get(b, n1, copy_note, &n));
+	CHECK_EQ_U64((uint64_t)n.created, (uint64_t)c1);
+	CHECK_EQ_U64((uint64_t)n.updated, (uint64_t)u1);
+	CHECK_EQ_STR(titles(b, by_created, &t), "Імпорт|Нова");
+	// a sets dates while b edits: the later one shows on both, whichever comes first
+	now_ms += 1000;
+	CHECK_OK(brs_note_set_dates(a, n1, c1, u1 + 5));
+	now_ms += 1000;
+	CHECK_OK(append_edit(b, n1, " b"));
+	transfer(a, b, &ab);
+	transfer(b, a, &ba);
+	for (int k = 0; k < 2; k++) {
+		CHECK_OK(brs_note_get(k ? b : a, n1, copy_note, &n));
+		CHECK_EQ_U64((uint64_t)n.updated, now_ms);
+		CHECK_EQ_U64((uint64_t)n.created, (uint64_t)c1);
+	}
+	now_ms += 1000;
+	CHECK_OK(append_edit(b, n1, " ще"));
+	now_ms += 1000;
+	CHECK_OK(brs_note_set_dates(a, n1, c1, u1 + 6));
+	transfer(b, a, &ba);
+	transfer(a, b, &ab);
+	for (int k = 0; k < 2; k++) {
+		CHECK_OK(brs_note_get(k ? b : a, n1, copy_note, &n));
+		CHECK_EQ_U64((uint64_t)n.updated, (uint64_t)(u1 + 6));
+		CHECK_EQ_STR(titles(k ? b : a, by_updated, &t), "Імпорт|Нова");
+	}
+
+	free((char *)n.title);
+	free((char *)n.snippet);
+	brs_lib_close(a);
+	brs_lib_close(b);
+}
+
+
 /* =========================================================
  * sync
  * ========================================================= */
@@ -1884,6 +1998,7 @@ int main(void) {
 	RUN(editor_shared);
 	RUN(editor_undo_range);
 	RUN(attach);
+	RUN(note_dates);
 	RUN(sync_worker);
 	RUN(sync_restore);
 	char cmd[512];

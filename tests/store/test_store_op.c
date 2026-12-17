@@ -57,6 +57,13 @@ TEST(op_kinds_roundtrip) {
 	CHECK_OK(roundtrip(&set, &back, &enc));
 	CHECK(brs_id_eq(&back.ref, &set.ref));
 
+	struct brs_opdata_t dates =
+			{.kind = BRS_OP_NOTE_SET, .hlc = 8, .id = id_of(4), .field = BRS_NOTE_DATES, .num = 1262304000000ull, .num2 = 1420070400000ull};
+	CHECK_OK(roundtrip(&dates, &back, &enc));
+	CHECK_EQ_U64(back.num, 1262304000000ull);
+	CHECK_EQ_U64(back.num2, 1420070400000ull);
+	CHECK_EQ_INT(enc.len, 1 + 8 + 16 + 1 + 6 + 6);
+
 	struct brs_opdata_t folder =
 			{.kind = BRS_OP_FOLDER_CREATE, .hlc = 9, .id = id_of(6), .str = "Робота", .str_len = strlen("Робота"), .num = (uint64_t)-2048};
 	CHECK_OK(roundtrip(&folder, &back, &enc));
@@ -105,6 +112,29 @@ TEST(op_malformed) {
 	set.num = 2;
 	CHECK_OK(brs_op_encode(&set, &enc));
 	CHECK_EQ_INT(brs_op_decode(&back, enc.data, enc.len), BRS_ERR_CORRUPT);
+
+	// dates: none, updated before created, past what an hlc holds; refused when encoding too
+	static const uint64_t bad_dates[][2] = {
+			{0,	 5					},
+			   {10, 9				   },
+			   {5,	BRS_OP_DATE_MAX + 1}
+	   };
+	for (size_t k = 0; k < BRS_ARRAY_SIZE(bad_dates); k++) {
+		struct brs_opdata_t dates = {.kind = BRS_OP_NOTE_SET,
+				.id						   = id_of(4),
+				.field					   = BRS_NOTE_DATES,
+				.num					   = bad_dates[k][0],
+				.num2					   = bad_dates[k][1]};
+		brs_buf_reset(&enc);
+		CHECK_EQ_INT(brs_op_encode(&dates, &enc), BRS_ERR_INVALID);
+		CHECK_OK(brs_buf_put_u8(&enc, BRS_OP_NOTE_SET));
+		CHECK_OK(brs_buf_put_u64le(&enc, 1));
+		CHECK_OK(brs_buf_append(&enc, dates.id.b, 16));
+		CHECK_OK(brs_buf_put_u8(&enc, BRS_NOTE_DATES));
+		CHECK_OK(brs_buf_put_varint(&enc, dates.num));
+		CHECK_OK(brs_buf_put_varint(&enc, dates.num2));
+		CHECK_EQ_INT(brs_op_decode(&back, enc.data, enc.len), BRS_ERR_CORRUPT);
+	}
 
 	// a name that is not UTF-8
 	brs_buf_reset(&enc);

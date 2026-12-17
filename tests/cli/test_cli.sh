@@ -119,12 +119,17 @@ mkdir -p md/Робота md/.hidden
 printf '# Ідеї\nзробити #beresta\n' >md/ideas.md
 printf '# План / звіт\n- [ ] звіт\n' >"md/Робота/план.md"
 printf 'skip' >md/.hidden/x.md
+touch -t 202001021530 md/ideas.md
 BERESTA_KEY=$("$B" -l io.db init 2>/dev/null) && export BERESTA_KEY
 "$B" -l io.db import md 2>/dev/null || fail "import"
 "$B" -l io.db export out 2>/dev/null || fail "export"
 cmp -s md/ideas.md "out/Ідеї.md" || fail "export of the default folder: $(ls out)"
 cmp -s "md/Робота/план.md" "out/Робота/План - звіт.md" || fail "export of a folder: $(ls out/Робота)"
 [ "$("$B" -l io.db tags)" = "#beresta  1" ] || fail "tags of imported notes"
+case $("$B" -l io.db ls) in
+*"2020-01-02 15:30  Ідеї"*) ;;
+*) fail "import keeps the file's date: $("$B" -l io.db ls)" ;;
+esac
 unset BERESTA_KEY
 
 # a free TCP port (python3 is everywhere we test; fall back to a fixed one)

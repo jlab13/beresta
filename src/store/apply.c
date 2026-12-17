@@ -180,20 +180,83 @@ int store_note_purge_eval(brs_store_t *s, const brs_id_t *note) {
 	return store_event(s, BRS_OBJ_NOTE, note);
 }
 
-// changed: any op; updated: the content (create and text) only, so that moving or pinning a
-// note does not bring it to the top of a list sorted by it
-static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content) {
+/* =========================================================
+ * the dates a note shows
+ *
+ * Its own: created is the hlc of its NOTE_CREATE, updated the greatest hlc of its create and
+ * text ops (moving or pinning a note does not bring it to the top of a list sorted by it),
+ * changed that of any op. An import sets the dates it had elsewhere (NOTE_SET DATES, a
+ * last-writer-wins register in ms): created shows the register's, updated the register's
+ * while no text op has a later hlc than the register's stamp, the note's own after one. Both
+ * follow from the state alone, so every device shows the same whatever order the ops came in.
+ * Compared here, not in SQL: hlc values are unsigned.
+ * ========================================================= */
+
+static void note_shown(brs_hlc_t created, brs_hlc_t updated, uint64_t dates_created, uint64_t dates_updated, brs_hlc_t dates_hlc,
+		brs_hlc_t *shown_created, brs_hlc_t *shown_updated) {
+	*shown_created = dates_hlc ? brs_hlc_from_ms(dates_created) : created;
+	*shown_updated = dates_hlc && dates_hlc > updated ? brs_hlc_from_ms(dates_updated) : updated;
+}
+
+int store_note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content, bool event) {
 	sqlite3_stmt *st;
-	BRS_TRY(store_sql(s,
-			"UPDATE notes SET changed = max(changed, ?1), updated = CASE WHEN ?2 THEN max(updated, ?1) ELSE updated END WHERE id = ?3",
-			&st));
-	store_bind_u64(st, 1, hlc);
-	sqlite3_bind_int(st, 2, content);
-	store_bind_id(st, 3, note);
+	BRS_TRY(store_sql(s, "SELECT created, updated, changed, dates_created, dates_updated, dates_hlc, purged FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	if (rc != SQLITE_ROW) {
+		sqlite3_reset(st);
+		return rc == SQLITE_DONE ? BRS_ERR_NOTFOUND : BRS_ERR_DB;
+	}
+	const brs_hlc_t created = store_col_u64(st, 0);
+	brs_hlc_t updated = store_col_u64(st, 1), changed = store_col_u64(st, 2);
+	const uint64_t dates_created = store_col_u64(st, 3), dates_updated = store_col_u64(st, 4);
+	const brs_hlc_t dates_hlc = store_col_u64(st, 5);
+	const bool purged		  = sqlite3_column_int(st, 6) != 0;
+	sqlite3_reset(st);
+	if (hlc > changed)
+		changed = hlc;
+	if (content && hlc > updated)
+		updated = hlc;
+	brs_hlc_t shown_created, shown_updated;
+	note_shown(created, updated, dates_created, dates_updated, dates_hlc, &shown_created, &shown_updated);
+	BRS_TRY(store_sql(s, "UPDATE notes SET updated = ?1, changed = ?2, shown_created = ?3, shown_updated = ?4 WHERE id = ?5", &st));
+	store_bind_u64(st, 1, updated);
+	store_bind_u64(st, 2, changed);
+	store_bind_u64(st, 3, shown_created);
+	store_bind_u64(st, 4, shown_updated);
+	store_bind_id(st, 5, note);
 	BRS_TRY(store_exec_step(s, st));
-	bool exists, purged;
-	BRS_TRY(store_note_state(s, note, &exists, &purged));
-	return purged ? BRS_OK : store_event(s, BRS_OBJ_NOTE, note); // nothing to show of a purged one
+	return purged || !event ? BRS_OK : store_event(s, BRS_OBJ_NOTE, note); // nothing to show of a purged one
+}
+
+static int note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content) {
+	return store_note_touch(s, note, hlc, content, true);
+}
+
+int store_note_dates_set(brs_store_t *s, const brs_id_t *note, uint64_t created, uint64_t updated, brs_hlc_t hlc, uint64_t dev, bool *won) {
+	*won = false;
+	sqlite3_stmt *st;
+	BRS_TRY(store_sql(s, "SELECT dates_hlc, dates_dev FROM notes WHERE id = ?", &st));
+	store_bind_id(st, 1, note);
+	const int rc = sqlite3_step(st);
+	if (rc != SQLITE_ROW) {
+		sqlite3_reset(st);
+		return rc == SQLITE_DONE ? BRS_ERR_NOTFOUND : BRS_ERR_DB;
+	}
+	const brs_hlc_t cur_hlc = store_col_u64(st, 0);
+	const uint64_t cur_dev	= store_col_u64(st, 1);
+	sqlite3_reset(st);
+	if (!store_lww_wins(hlc, dev, cur_hlc, cur_dev))
+		return BRS_OK;
+	BRS_TRY(store_sql(s, "UPDATE notes SET dates_created = ?1, dates_updated = ?2, dates_hlc = ?3, dates_dev = ?4 WHERE id = ?5", &st));
+	store_bind_u64(st, 1, created);
+	store_bind_u64(st, 2, updated);
+	store_bind_u64(st, 3, hlc);
+	store_bind_u64(st, 4, dev);
+	store_bind_id(st, 5, note);
+	BRS_TRY(store_exec_step(s, st));
+	*won = true;
+	return BRS_OK;
 }
 
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created) {
@@ -225,6 +288,10 @@ static int effect_note_set(brs_store_t *s, uint64_t dev, const struct brs_opdata
 		// 1: before purges carried a stamp; it purged what came before it
 		BRS_TRY(store_note_purge_set(s, &op->id, op->num == 1 ? op->hlc : op->num, op->hlc, dev, &won));
 		return won ? store_note_purge_eval(s, &op->id) : BRS_OK;
+	}
+	if (op->field == BRS_NOTE_DATES) {
+		BRS_TRY(store_note_dates_set(s, &op->id, op->num, op->num2, op->hlc, dev, &won));
+		return won ? note_touch(s, &op->id, 0, false) : BRS_OK;
 	}
 	if (op->field >= BRS_ARRAY_SIZE(note_regs) || !note_regs[op->field].get)
 		return BRS_ERR_VERSION;

@@ -18,6 +18,7 @@ static const uint8_t KEY[BRS_KEY_BYTES] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 		27, 28, 29, 30, 31, 32};
 
 #define T0 1765000000000ull // a wall clock in December 2025
+#define DAY_MS (24ull * 3600 * 1000)
 
 // a store with its own fake clock
 struct peer_t {
@@ -287,8 +288,9 @@ static int dump_note(void *arg, const struct brs_note_info_t *n) {
 	char id[33], folder[33];
 	brs_id_hex(&n->id, id);
 	brs_id_hex(&n->folder, folder);
-	brs_buf_printf(b, "note %s folder %s pinned %d trash %d title [%s] snippet [%s] tasks %u/%u\n  text [", id, folder, n->pinned,
-			n->trashed, n->title, n->snippet, n->tasks_done, n->tasks_total);
+	brs_buf_printf(b, "note %s folder %s pinned %d trash %d title [%s] snippet [%s] tasks %u/%u\n  dates %llx %llx %llx\n  text [", id,
+			folder, n->pinned, n->trashed, n->title, n->snippet, n->tasks_done, n->tasks_total, (unsigned long long)n->created,
+			(unsigned long long)n->updated, (unsigned long long)n->changed);
 	brs_store_note_text(s, &n->id, b);
 	brs_buf_printf(b, "]\n");
 	return 0;
@@ -1052,7 +1054,7 @@ static int random_action(struct peer_t *p, struct rnd_peer_t *r, uint64_t *seed)
 	brs_id_t id, f;
 	char text[64];
 	p->now += test_rand(seed) % 3000;
-	switch (test_rand(seed) % 16) {
+	switch (test_rand(seed) % 17) {
 	case 0:
 	case 1: {
 		pick_folder(s, seed, &f);
@@ -1125,6 +1127,13 @@ static int random_action(struct peer_t *p, struct rnd_peer_t *r, uint64_t *seed)
 			return BRS_OK;
 		const int rc = brs_store_folder_rename(s, &f, FOLDER_NAMES[test_rand(seed) % BRS_ARRAY_SIZE(FOLDER_NAMES)]);
 		return rc == BRS_ERR_CONFLICT ? BRS_OK : rc;
+	}
+	case 15: {
+		// an import's dates, a year or so back
+		if (!pick_note(s, seed, &id, test_rand(seed) % 4 == 0))
+			return BRS_OK;
+		const uint64_t created = T0 - DAY_MS * (1 + test_rand(seed) % 400);
+		return brs_store_note_set_dates(s, &id, created, created + test_rand(seed) % (30 * DAY_MS));
 	}
 	default: {
 		pick_folder(s, seed, &f);
@@ -1620,7 +1629,7 @@ TEST(snapshot_version_1) {
 	CHECK_EQ_U64(i.n.changed, at + 7);
 	struct list_t l;
 	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 1);
-	b.data[0] = 3;
+	b.data[0] = 4;
 	CHECK_EQ_INT(brs_store_snapshot_import(a.s, b.data, b.len, NULL), BRS_ERR_VERSION);
 	brs_buf_free(&b);
 	peer_close(&a);
@@ -1657,6 +1666,300 @@ TEST(sort_orders) {
 	CHECK(brs_id_eq(&l.id[0], &ids[0]));
 	f.sort = (enum brs_note_sort_t)7;
 	CHECK_EQ_INT(brs_store_notes(a.s, &f, collect_note, &l), BRS_ERR_INVALID);
+	peer_close(&a);
+}
+
+// schema 3 back to 2: no dates register, the list index on updated
+#define DOWN_TO_2                                                                                                                          \
+	"DROP INDEX notes_view; ALTER TABLE notes DROP COLUMN dates_created; ALTER TABLE notes DROP COLUMN dates_updated; "                    \
+	"ALTER TABLE notes DROP COLUMN dates_hlc; ALTER TABLE notes DROP COLUMN dates_dev; "                                                   \
+	"ALTER TABLE notes DROP COLUMN shown_created; ALTER TABLE notes DROP COLUMN shown_updated; "                                           \
+	"CREATE INDEX notes_view ON notes (purged, in_trash, view_folder, updated); "
+
+/* =========================================================
+ * the dates of an import
+ * ========================================================= */
+
+// the ids of a listing in the order asked
+static bool listed(brs_store_t *s, const struct brs_note_filter_t *f, const brs_id_t *a, const brs_id_t *b, const brs_id_t *c) {
+	struct list_t l;
+	return list_notes(s, f, &l) == 3 && brs_id_eq(&l.id[0], a) && brs_id_eq(&l.id[1], b) && brs_id_eq(&l.id[2], c);
+}
+
+TEST(note_dates) {
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, NULL));
+	struct events_t e = {0};
+	brs_store_set_listener(a.s, on_event, &e);
+	brs_id_t n1, n2, n3;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "перша", strlen("перша"), &n1));
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "друга", strlen("друга"), &n2));
+	a.now += 1000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "третя", strlen("третя"), &n3));
+	// the importer finishes a note (more text, attachments), then gives it its dates: n3, the
+	// newest here, is the oldest there
+	a.now += 1000;
+	CHECK_OK(edit_doc(a.s, &n3, 0, 0, "Ще "));
+	const uint64_t c1 = T0 - 200 * DAY_MS, u1 = T0 - 100 * DAY_MS, c3 = T0 - 400 * DAY_MS, u3 = T0 - 300 * DAY_MS;
+	const int events = e.note;
+	CHECK_OK(brs_store_note_set_dates(a.s, &n3, c3, u3));
+	CHECK_EQ_INT(e.note, events + 1);
+	CHECK_OK(brs_store_note_set_dates(a.s, &n1, c1, u1));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &n3, copy_info, &i));
+	CHECK_EQ_U64(i.n.created, brs_hlc_from_ms(c3));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(u3));
+	CHECK_EQ_U64(brs_hlc_ms(i.n.changed), T0 + 3000); // the real time of the last change
+	const struct brs_note_filter_t by_updated = {.sort = BRS_SORT_UPDATED}, by_created = {.sort = BRS_SORT_CREATED};
+	CHECK(listed(a.s, &by_updated, &n2, &n1, &n3));
+	CHECK(listed(a.s, &by_created, &n2, &n1, &n3));
+	// an edit of the text afterwards shows its own time; created stays
+	a.now += 1000;
+	CHECK_OK(edit_doc(a.s, &n3, 0, 0, "!"));
+	CHECK_OK(brs_store_note_get(a.s, &n3, copy_info, &i));
+	CHECK_EQ_U64(brs_hlc_ms(i.n.updated), T0 + 4000);
+	CHECK_EQ_U64(i.n.created, brs_hlc_from_ms(c3));
+	CHECK(listed(a.s, &by_updated, &n3, &n2, &n1));
+	CHECK(listed(a.s, &by_created, &n2, &n1, &n3));
+	// moving or pinning it does not
+	a.now += 1000;
+	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(u1));
+	// dates set after the edit win again, a later call over an earlier one
+	CHECK_OK(brs_store_note_set_dates(a.s, &n3, c3, u3 + DAY_MS));
+	CHECK_OK(brs_store_note_get(a.s, &n3, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(u3 + DAY_MS));
+	CHECK(listed(a.s, &by_updated, &n2, &n1, &n3));
+	CHECK_OK(brs_store_note_set_dates(a.s, &n1, c3 - DAY_MS, c3 - DAY_MS));
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK_EQ_U64(i.n.created, brs_hlc_from_ms(c3 - DAY_MS));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(c3 - DAY_MS));
+	CHECK(listed(a.s, &by_updated, &n2, &n3, &n1));
+	CHECK(listed(a.s, &by_created, &n2, &n3, &n1));
+	// pinned first still
+	const struct brs_note_filter_t pinned = {.sort = BRS_SORT_UPDATED, .pinned_first = true};
+	CHECK(listed(a.s, &pinned, &n1, &n2, &n3));
+
+	// what makes no sense, an unknown note
+	CHECK_EQ_INT(brs_store_note_set_dates(a.s, &n1, 0, 5), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_store_note_set_dates(a.s, &n1, 10, 9), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_store_note_set_dates(a.s, &n1, 5, 1ull << 48), BRS_ERR_INVALID);
+	const brs_id_t unknown = {
+			{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
+	};
+	CHECK_EQ_INT(brs_store_note_set_dates(a.s, &unknown, c1, u1), BRS_ERR_NOTFOUND);
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK_EQ_U64(i.n.created, brs_hlc_from_ms(c3 - DAY_MS));
+
+	// a trashed note takes them ("Recently Deleted" imported), a purged one is gone
+	CHECK_OK(brs_store_note_trash(a.s, &n2));
+	CHECK_OK(brs_store_note_set_dates(a.s, &n2, c1, u1));
+	struct list_t l;
+	CHECK_EQ_INT(list_notes(a.s, &(struct brs_note_filter_t){.trash = true}, &l), 1);
+	CHECK_OK(brs_store_note_get(a.s, &n2, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(u1));
+	CHECK(i.n.trashed);
+	CHECK_OK(brs_store_note_purge(a.s, &n2));
+	CHECK_EQ_INT(brs_store_note_set_dates(a.s, &n2, c1, u1), BRS_ERR_NOTFOUND);
+
+	// a snapshot carries them
+	struct peer_t b;
+	CHECK_OK(peer_open(&b, NULL));
+	brs_buf_t snap = BRS_BUF_INIT, da = BRS_BUF_INIT, db = BRS_BUF_INIT;
+	brs_vv_t covers = BRS_VV_INIT;
+	CHECK_OK(brs_store_snapshot_export(a.s, &snap, &covers));
+	CHECK_OK(brs_store_snapshot_import(b.s, snap.data, snap.len, &covers));
+	CHECK_OK(dump(a.s, &da));
+	CHECK_OK(dump(b.s, &db));
+	CHECK_EQ_STR((char *)db.data, (char *)da.data);
+	CHECK_OK(brs_store_note_get(b.s, &n3, copy_info, &i));
+	CHECK_EQ_U64(i.n.updated, brs_hlc_from_ms(u3 + DAY_MS));
+	brs_buf_free(&snap);
+	brs_buf_free(&da);
+	brs_buf_free(&db);
+	brs_vv_free(&covers);
+	peer_close(&b);
+	peer_close(&a);
+}
+
+TEST(note_dates_snapshot_2) {
+	// a snapshot of version 2 has no dates: the same note without the 18 bytes of the register
+	struct peer_t a, b, c;
+	CHECK_OK(peer_open(&a, NULL));
+	CHECK_OK(peer_open(&b, NULL));
+	CHECK_OK(peer_open(&c, NULL));
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "нотатка", strlen("нотатка"), &n));
+	brs_buf_t snap = BRS_BUF_INIT, da = BRS_BUF_INIT, db = BRS_BUF_INIT;
+	CHECK_OK(brs_store_snapshot_export(a.s, &snap, NULL));
+	// version, no folders, one note: id, three hlcs, folder and its stamp, three registers of a
+	// one-byte value and a stamp; then the dates (0, 0 and a zero stamp)
+	const size_t at = 3 + 16 + 24 + 16 + 16 + 3 * (1 + 16);
+	CHECK(snap.len > at + 18 && snap.data[0] == 3);
+	static const uint8_t none[18] = {0};
+	CHECK(memcmp(snap.data + at, none, sizeof none) == 0);
+	CHECK_OK(brs_store_snapshot_import(b.s, snap.data, snap.len, NULL));
+	memmove(snap.data + at, snap.data + at + 18, snap.len - at - 18);
+	snap.len -= 18;
+	snap.data[0] = 2;
+	CHECK_OK(brs_store_snapshot_import(c.s, snap.data, snap.len, NULL));
+	CHECK_OK(dump(b.s, &da));
+	CHECK_OK(dump(c.s, &db));
+	CHECK_EQ_STR((char *)db.data, (char *)da.data);
+	// dates without a stamp, or a stamp with impossible dates: damaged
+	snap.data[0]  = 3;
+	brs_buf_t bad = BRS_BUF_INIT;
+	brs_buf_append(&bad, snap.data, at);
+	const uint8_t dates[] = {5, 4};
+	brs_buf_append(&bad, dates, sizeof dates);
+	brs_buf_put_u64le(&bad, 1ull << 40);
+	brs_buf_put_u64le(&bad, 7);
+	brs_buf_append(&bad, snap.data + at, snap.len - at);
+	CHECK_EQ_INT(brs_store_snapshot_import(c.s, bad.data, bad.len, NULL), BRS_ERR_CORRUPT);
+	bad.data[at]	 = 4;
+	bad.data[at + 1] = 5;
+	CHECK_OK(brs_store_snapshot_import(c.s, bad.data, bad.len, NULL));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(c.s, &n, copy_info, &i));
+	CHECK_EQ_U64(i.n.created, brs_hlc_from_ms(4));
+	CHECK(brs_hlc_ms(i.n.updated) == T0); // the text is later than the stamp
+	memset(bad.data + at + 2, 0, 8);
+	CHECK_EQ_INT(brs_store_snapshot_import(c.s, bad.data, bad.len, NULL), BRS_ERR_CORRUPT);
+	brs_buf_free(&bad);
+	brs_buf_free(&snap);
+	brs_buf_free(&da);
+	brs_buf_free(&db);
+	peer_close(&a);
+	peer_close(&b);
+	peer_close(&c);
+}
+
+// every peer shows the note with these dates (ms)
+static bool dates_are(struct peer_t *p, size_t n, const brs_id_t *note, uint64_t created, uint64_t updated) {
+	for (size_t k = 0; k < n; k++) {
+		struct info_t i;
+		if (brs_store_note_get(p[k].s, note, copy_info, &i) < 0 || brs_hlc_ms(i.n.created) != created ||
+				brs_hlc_ms(i.n.updated) != updated) {
+			fprintf(stderr, "  peer %zu: created %llu updated %llu\n", k, (unsigned long long)brs_hlc_ms(i.n.created),
+					(unsigned long long)brs_hlc_ms(i.n.updated));
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool same_dumps(struct peer_t *p, size_t n) {
+	brs_buf_t a = BRS_BUF_INIT, b = BRS_BUF_INIT;
+	bool same = dump(p[0].s, &a) >= 0;
+	for (size_t k = 1; same && k < n; k++)
+		same = dump(p[k].s, &b) >= 0 && strcmp((char *)a.data, (char *)b.data) == 0;
+	brs_buf_free(&a);
+	brs_buf_free(&b);
+	return same;
+}
+
+TEST(note_dates_sync) {
+	// a sets the dates while b edits the text: the later hlc decides, on every peer, whichever
+	// op comes first (c takes a's then b's, d the other way round)
+	enum { A, B, C, D, N };
+	struct peer_t p[N];
+	for (int k = 0; k < N; k++)
+		CHECK_OK(peer_open(&p[k], NULL));
+	struct net_t net = {.peers = p, .n_peers = N};
+	brs_id_t n;
+	CHECK_OK(brs_store_note_create(p[A].s, NULL, "спільна", strlen("спільна"), &n));
+	CHECK_OK(settle(&net));
+	const uint64_t c = T0 - 50 * DAY_MS, u = T0 - 40 * DAY_MS;
+
+	// the edit is later
+	p[A].now = T0 + 10000;
+	CHECK_OK(brs_store_note_set_dates(p[A].s, &n, c, u));
+	p[B].now = T0 + 20000;
+	CHECK_OK(edit_doc(p[B].s, &n, 0, 0, "b "));
+	CHECK_OK(publish(&net, A));
+	CHECK_OK(publish(&net, B));
+	CHECK_EQ_INT(deliver(&net, C, A), 1);
+	CHECK(dates_are(&p[C], 1, &n, c, u));
+	CHECK_EQ_INT(deliver(&net, C, B), 1);
+	CHECK_EQ_INT(deliver(&net, D, B), 1);
+	CHECK(dates_are(&p[D], 1, &n, T0, T0 + 20000));
+	CHECK_EQ_INT(deliver(&net, D, A), 1);
+	CHECK_EQ_INT(deliver(&net, A, B), 1);
+	CHECK_EQ_INT(deliver(&net, B, A), 1);
+	CHECK(dates_are(p, N, &n, c, T0 + 20000));
+	CHECK(same_dumps(p, N));
+
+	// the dates are later (a has not seen the edit)
+	p[B].now = T0 + 30000;
+	CHECK_OK(edit_doc(p[B].s, &n, 0, 0, "ще "));
+	p[A].now = T0 + 40000;
+	CHECK_OK(brs_store_note_set_dates(p[A].s, &n, c, u + 1));
+	CHECK_OK(publish(&net, A));
+	CHECK_OK(publish(&net, B));
+	CHECK_EQ_INT(deliver(&net, C, A), 1);
+	CHECK_EQ_INT(deliver(&net, C, B), 1);
+	CHECK_EQ_INT(deliver(&net, D, B), 1);
+	CHECK(dates_are(&p[D], 1, &n, c, T0 + 30000));
+	CHECK_EQ_INT(deliver(&net, D, A), 1);
+	CHECK_EQ_INT(deliver(&net, A, B), 1);
+	CHECK_EQ_INT(deliver(&net, B, A), 1);
+	CHECK(dates_are(p, N, &n, c, u + 1));
+	CHECK(same_dumps(p, N));
+
+	// two imports at once: the later one, on both
+	p[A].now = T0 + 50000;
+	CHECK_OK(brs_store_note_set_dates(p[A].s, &n, c - 1, u));
+	p[B].now = T0 + 50001;
+	CHECK_OK(brs_store_note_set_dates(p[B].s, &n, c - 2, u));
+	CHECK_OK(settle(&net));
+	CHECK(dates_are(p, N, &n, c - 2, u));
+	CHECK(same_dumps(p, N));
+	// an edit after them all, anywhere
+	p[C].now = T0 + 60000;
+	CHECK_OK(edit_doc(p[C].s, &n, 0, 0, "c "));
+	CHECK_OK(settle(&net));
+	CHECK(dates_are(p, N, &n, c - 2, T0 + 60000));
+	CHECK(same_dumps(p, N));
+
+	net_free(&net);
+	for (int k = 0; k < N; k++)
+		peer_close(&p[k]);
+}
+
+TEST(migrate_from_2) {
+	// a database of schema 2: no dates register
+	struct peer_t a;
+	CHECK_OK(peer_open(&a, "lib.db"));
+	brs_id_t n1, n2;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "Бета", strlen("Бета"), &n1));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_create(a.s, NULL, "Альфа", strlen("Альфа"), &n2));
+	a.now += 60000;
+	CHECK_OK(brs_store_note_pin(a.s, &n1, true));
+	struct info_t before;
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &before));
+	CHECK_EQ_INT(sqlite3_exec(brs_store_db(a.s), DOWN_TO_2 "PRAGMA user_version = 2", NULL, NULL, NULL), SQLITE_OK);
+	char path[300], blobs[300];
+	snprintf(path, sizeof path, "%s/lib.db", a.dir);
+	snprintf(blobs, sizeof blobs, "%s/blobs", a.dir);
+	brs_store_close(a.s);
+	const struct brs_store_cfg_t cfg = {.path = path, .master_key = KEY, .blob_dir = blobs, .wall_ms = peer_clock, .clock_arg = &a};
+	CHECK_OK(brs_store_open(&cfg, &a.s));
+	struct info_t i;
+	CHECK_OK(brs_store_note_get(a.s, &n1, copy_info, &i));
+	CHECK_EQ_U64(i.n.created, before.n.created);
+	CHECK_EQ_U64(i.n.updated, before.n.updated);
+	CHECK_EQ_U64(i.n.changed, before.n.changed);
+	struct list_t l;
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n2));
+	CHECK_EQ_INT(list_notes(a.s, &(struct brs_note_filter_t){.sort = BRS_SORT_CREATED}, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n2));
+	CHECK_OK(brs_store_note_set_dates(a.s, &n2, T0 - DAY_MS, T0 - DAY_MS));
+	CHECK_EQ_INT(list_notes(a.s, NULL, &l), 2);
+	CHECK(brs_id_eq(&l.id[0], &n1));
 	peer_close(&a);
 }
 
@@ -1762,7 +2065,7 @@ TEST(migrate_from_1) {
 						 "UPDATE notes SET updated = changed; ALTER TABLE notes DROP COLUMN changed; "
 						 "ALTER TABLE notes DROP COLUMN title_key; ALTER TABLE notes DROP COLUMN purge_base; "
 						 "ALTER TABLE notes DROP COLUMN erased; "
-						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; DROP TABLE note_base; PRAGMA user_version = 1",
+						 "ALTER TABLE notes DROP COLUMN trash_seen_ms; DROP TABLE note_base; " DOWN_TO_2 "PRAGMA user_version = 1",
 						 NULL, NULL, NULL),
 			SQLITE_OK);
 	char path[300];
@@ -1788,8 +2091,6 @@ TEST(migrate_from_1) {
 /* =========================================================
  * the trash timer and purges between devices
  * ========================================================= */
-
-#define DAY_MS (24ull * 3600 * 1000)
 
 static size_t note_rows(brs_store_t *s, const char *sql) {
 	sqlite3_stmt *st;
@@ -2436,9 +2737,13 @@ int main(void) {
 	RUN(updated_is_content);
 	RUN(snapshot_version_1);
 	RUN(sort_orders);
+	RUN(note_dates);
+	RUN(note_dates_snapshot_2);
+	RUN(note_dates_sync);
 	RUN(first_image);
 	RUN(blob_cache_trim);
 	RUN(migrate_from_1);
+	RUN(migrate_from_2);
 	RUN(trash_timer);
 	RUN(purge_and_restore);
 	RUN(merge_into_deleted_folder);

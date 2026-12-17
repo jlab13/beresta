@@ -83,6 +83,17 @@ static const char *const migrations[] = {
 		"UPDATE notes SET purge_base = purged_hlc, erased = 1 WHERE purged != 0;"
 		"UPDATE notes SET updated = (SELECT max(hlc) FROM ops WHERE obj = notes.id AND kind IN (1, 2)) "
 		"  WHERE EXISTS (SELECT 1 FROM ops WHERE obj = notes.id AND kind IN (1, 2));",
+		// 2 -> 3: the dates register of an import (NOTE_SET DATES: ms, with its stamp) and the
+		// dates a note shows from it and its own (shown_*, hlc values: lists sort by them)
+		"ALTER TABLE notes ADD COLUMN dates_created INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN dates_updated INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN dates_hlc INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN dates_dev INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN shown_created INTEGER NOT NULL DEFAULT 0;"
+		"ALTER TABLE notes ADD COLUMN shown_updated INTEGER NOT NULL DEFAULT 0;"
+		"UPDATE notes SET shown_created = created, shown_updated = updated;"
+		"DROP INDEX notes_view;"
+		"CREATE INDEX notes_view ON notes (purged, in_trash, view_folder, shown_updated);",
 };
 
 _Static_assert(BRS_ARRAY_SIZE(migrations) == STORE_SCHEMA_VERSION, "a migration per schema version");

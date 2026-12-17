@@ -362,6 +362,14 @@ int brs_note_purge(brs_lib_t *lib, const char *id) {
 	return rc;
 }
 
+int brs_note_set_dates(brs_lib_t *lib, const char *id, int64_t created, int64_t updated) {
+	brs_id_t nid;
+	BRS_TRY(api_note_id_in(id, &nid));
+	if (created <= 0 || updated < created)
+		return BRS_ERR_INVALID;
+	return brs_store_note_set_dates(lib->store, &nid, (uint64_t)created, (uint64_t)updated);
+}
+
 int brs_note_text(brs_lib_t *lib, const char *id, void (*cb)(void *arg, const char *text, size_t len), void *arg) {
 	brs_id_t nid;
 	BRS_TRY(api_note_id_in(id, &nid));

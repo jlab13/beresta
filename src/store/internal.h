@@ -11,7 +11,7 @@
  * what the files of src/store share (not for other modules)
  * ========================================================= */
 
-#define STORE_SCHEMA_VERSION 2
+#define STORE_SCHEMA_VERSION 3
 #define STORE_DAY_MS (24ull * 3600 * 1000)
 // a pause between edits that ends an undo group
 #define STORE_UNDO_PAUSE_MS 1000
@@ -157,6 +157,11 @@ int store_note_ensure(brs_store_t *s, const brs_id_t *note, bool *erased);
 int store_note_purge_eval(brs_store_t *s, const brs_id_t *note);
 // raise the purge max-register to base (the placement stamp its purge saw); *won if it grew
 int store_note_purge_set(brs_store_t *s, const brs_id_t *note, brs_hlc_t base, brs_hlc_t hlc, uint64_t dev, bool *won);
+// raise changed (and updated if content) to hlc and work out the dates the note shows from its own
+// and the dates register; an event for it if asked (unless it is purged)
+int store_note_touch(brs_store_t *s, const brs_id_t *note, brs_hlc_t hlc, bool content, bool event);
+// write the dates register (ms) if (hlc, dev) wins over its stamp; the caller then touches the note
+int store_note_dates_set(brs_store_t *s, const brs_id_t *note, uint64_t created, uint64_t updated, brs_hlc_t hlc, uint64_t dev, bool *won);
 int store_folder_ensure(brs_store_t *s, const brs_id_t *folder, brs_hlc_t created);
 // write a register if (hlc, dev) wins over its stamp
 int store_note_reg(brs_store_t *s, enum brs_note_field_t field, const brs_id_t *note, const struct store_value_t *v, brs_hlc_t hlc,

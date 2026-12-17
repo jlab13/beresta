@@ -28,7 +28,11 @@ enum brs_note_field_t {
 	BRS_NOTE_PINNED	 = 2, // 0 / 1
 	BRS_NOTE_TRASHED = 3, // non-zero (the wall clock ms) when trashed, 0 = restored
 	BRS_NOTE_PURGED	 = 4, // the note's placement stamp the purge saw (see docs/format.md §1)
+	BRS_NOTE_DATES	 = 5, // the dates it shows (an import): created, updated in ms (num, num2)
 };
+
+// the greatest date BRS_NOTE_DATES takes: a time an hlc holds (48 bits of ms)
+#define BRS_OP_DATE_MAX ((1ull << 48) - 1)
 
 enum brs_folder_field_t {
 	BRS_FOLDER_NAME		   = 1, // string
@@ -57,8 +61,10 @@ struct brs_opdata_t {
 	// NOTE_SET, FOLDER_SET
 	uint8_t field;
 	// NOTE_SET PINNED / TRASHED / PURGED, FOLDER_SET DELETED; FOLDER_CREATE and FOLDER_SET ORDER
-	// (signed, as int64)
+	// (signed, as int64); NOTE_SET DATES: created (ms)
 	uint64_t num;
+	// NOTE_SET DATES: updated (ms)
+	uint64_t num2;
 	// FOLDER_CREATE, FOLDER_SET NAME: the name; BLOB_ADD: the MIME type
 	const char *str;
 	size_t str_len;

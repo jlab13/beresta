@@ -197,6 +197,10 @@ int brs_note_trash(brs_lib_t *lib, const char *id);
 int brs_note_restore(brs_lib_t *lib, const char *id);
 // removes the note everywhere for good (from the trash)
 int brs_note_purge(brs_lib_t *lib, const char *id);
+// the dates a note shows, for an import (ms since 1970): created as given; updated as given
+// until the next edit of its text, which then shows its own time as usual. Synced like any
+// change. BRS_ERR_NOTFOUND if unknown, BRS_ERR_INVALID if a date is <= 0 or updated < created
+int brs_note_set_dates(brs_lib_t *lib, const char *id, int64_t created, int64_t updated);
 // the whole text as Markdown, appended to the caller's buffer through cb (export, share)
 int brs_note_text(brs_lib_t *lib, const char *id, void (*cb)(void *BRS_NULLABLE arg, const char *text, size_t len), void *BRS_NULLABLE arg);
 
