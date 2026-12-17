@@ -64,7 +64,8 @@ start() {
 	need openbox openbox
 	need xdotool xdotool
 	need import imagemagick
-	[ ! -f "$state/app.pid" ] || die "already running (snapshot.sh stop)"
+	need dbus-run-session dbus-daemon
+	[ ! -f "$state/app.pid" ] && [ ! -f "$state/session.pid" ] || die "already running (snapshot.sh stop)"
 	dark=0
 	size=1400x900
 	lang=uk
@@ -115,15 +116,21 @@ start() {
 	esac
 	scheme=prefer-light
 	[ "$dark" = 1 ] && scheme=prefer-dark
-	# the window fills the screen less a margin, at the top left
-	DISPLAY=":$n" GDK_BACKEND=x11 GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
-		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
-		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &
-	echo $! > "$state/app.pid"
+	# the window fills the screen less a margin, at the top left; a bus of its own and no portals:
+	# file choosers and launched links never reach the user's real session
+	DISPLAY=":$n" GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory \
+		ADW_DEBUG_COLOR_SCHEME=$scheme LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
+		dbus-run-session -- "$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" \
+		> "$state/app.log" 2>&1 &
+	echo $! > "$state/session.pid"
 	i=0
 	while [ $i -lt 50 ]; do
-		if DISPLAY=":$n" xdotool search --onlyvisible --pid "$(cat "$state/app.pid")" > /dev/null 2>&1; then
-			break
+		app=$(pgrep -P "$(cat "$state/session.pid")" -x beresta-gtk || true)
+		if [ -n "$app" ]; then
+			echo "$app" > "$state/app.pid"
+			if DISPLAY=":$n" xdotool search --onlyvisible --pid "$app" > /dev/null 2>&1; then
+				break
+			fi
 		fi
 		sleep 0.2
 		i=$((i + 1))
@@ -133,7 +140,7 @@ start() {
 }
 
 stop() {
-	for p in app openbox xvfb; do
+	for p in app session openbox xvfb; do
 		if [ -f "$state/$p.pid" ]; then
 			kill "$(cat "$state/$p.pid")" 2> /dev/null || true
 			rm -f "$state/$p.pid"
