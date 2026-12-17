@@ -643,6 +643,10 @@ TEST(test_blob_refs) {
 				   "[img]: blob:22222222222222222222222222222222\n[d]: <blob:33333333333333333333333333333333>\n"
 				   "[IMG]: blob:44444444444444444444444444444444\n"));
 	CHECK_EQ_STR(refs(), "7-52 0123 i,55-110 ffff,111-150 0000,151-159 3333,160-169 2222 i,170-175 2222");
+	// attachments side by side are words of their own in the plain text; other links are not
+	CHECK_OK(parse("![a.png](blob:0123456789abcdef0123456789abcdef)![b.png](blob:0123456789abcdef0123456789abcdef)"
+				   "[c.txt](blob:ffffffffffffffffffffffffffffffff). [x](https://a.b)[y](https://a.b)"));
+	CHECK_EQ_STR(plain(), "a.png b.png c.txt. xy");
 	// an image inside a link: both, the outer first
 	CHECK_OK(parse("[![a](blob:0123456789abcdef0123456789abcdef)](blob:ffffffffffffffffffffffffffffffff)"));
 	CHECK_EQ_STR(refs(), "0-84 ffff,1-44 0123 i");

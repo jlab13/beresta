@@ -302,7 +302,12 @@ static int link(struct ctx *c, TSNode n, bool image, bool *descend) {
 		def = label_find(c, text_a, text_b);
 	if (!paren && !def)
 		return BRS_OK;
-	BRS_TRY(blob_ref(c, a, e, paren ? (dest ? blob_hex(c, dest_a, dest_b) : UINT32_MAX) : def->blob, image));
+	const uint32_t hex = paren ? (dest ? blob_hex(c, dest_a, dest_b) : UINT32_MAX) : def->blob;
+	BRS_TRY(blob_ref(c, a, e, hex, image));
+	// attachments side by side are separate things: their names in the plain text (the list's
+	// preview, the search) get a space between them, as words
+	if (hex != UINT32_MAX && e < c->len && (c->s[e] == '[' || (c->s[e] == '!' && e + 1 < c->len && c->s[e + 1] == '[')))
+		BRS_TRY(hide(c, e - 1, e, true));
 
 	if (image)
 		BRS_TRY(span(c, a, e, BRS_MD_IMAGE, 0));
