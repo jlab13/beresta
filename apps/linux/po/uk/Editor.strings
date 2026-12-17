@@ -1,0 +1,7 @@
+/* the Linux app's own strings of the editor and note windows (editor/) */
+/* the date of the last edit above the text (GLib's g_date_time_format: %B is the month in the genitive) */
+"%B %-d, %Y at %-I:%M %p" = "%-d %B %Y р. о %H:%M";
+/* the find bar: the match among all matches */
+"%d of %d" = "%d з %d";
+"Replace" = "Замінити";
+"Replace All" = "Замінити все";

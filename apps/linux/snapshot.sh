@@ -124,7 +124,7 @@ start() {
 	# reach the user's desktop through its portals or services; the app's own windows on this
 	# display (no portals). The shell writes the app's pid (exec keeps it) for xdotool and stop
 	rm -f "$state/app.pid"
-	DISPLAY=":$n" GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
+	DISPLAY=":$n" WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
 		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
 		dbus-run-session -- sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$state/app.pid" \
 		"$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key" > "$state/app.log" 2>&1 &

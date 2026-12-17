@@ -41,6 +41,13 @@ void beresta_editor_view_focus_text(BerestaEditorView *self, BerestaFocus where)
 // the title of its note ("" if none)
 const char *beresta_editor_view_get_title(BerestaEditorView *self);
 
+// the text view of the note (for the note window and the tests)
+GtkTextView *beresta_editor_view_get_text_view(BerestaEditorView *self);
+// a typing key of docs/ui.md §5.4 (Return, Tab and their modifiers, Escape), as the text view's
+// key controller hands it over before the text view's own handling: TRUE if taken (the tests
+// call it too: GTK 4 cannot make key events)
+gboolean beresta_editor_view_key(BerestaEditorView *self, guint keyval, GdkModifierType state);
+
 G_END_DECLS
 
 #endif // BERESTA_EDITOR_EDITOR_VIEW_H
