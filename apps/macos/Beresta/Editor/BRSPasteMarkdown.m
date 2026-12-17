@@ -495,6 +495,18 @@ static NSData *_Nullable inertHTML(NSData *html) {
 	return doc.XMLData;
 }
 
+NSAttributedString *BRSAttributedStringFromHTML(NSData *html) {
+	NSData *data = inertHTML(html);
+	if (!data)
+		return nil;
+	NSDictionary *options = @{
+		NSDocumentTypeDocumentOption : NSHTMLTextDocumentType,
+		NSCharacterEncodingDocumentOption : @(NSUTF8StringEncoding),
+		NSTimeoutDocumentOption : @2,
+	};
+	return [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+}
+
 static NSAttributedString *_Nullable richText(NSPasteboard *pb) {
 	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeRTFD, NSPasteboardTypeRTF, NSPasteboardTypeHTML ]];
 	NSData *data		  = type ? [pb dataForType:type] : nil;
@@ -505,16 +517,8 @@ static NSAttributedString *_Nullable richText(NSPasteboard *pb) {
 		options = @{NSDocumentTypeDocumentOption : NSRTFDTextDocumentType};
 	else if ([type isEqualToString:NSPasteboardTypeRTF])
 		options = @{NSDocumentTypeDocumentOption : NSRTFTextDocumentType};
-	else {
-		data = inertHTML(data);
-		if (!data)
-			return nil;
-		options = @{
-			NSDocumentTypeDocumentOption : NSHTMLTextDocumentType,
-			NSCharacterEncodingDocumentOption : @(NSUTF8StringEncoding),
-			NSTimeoutDocumentOption : @2,
-		};
-	}
+	else
+		return BRSAttributedStringFromHTML(data);
 	return [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
 }
 

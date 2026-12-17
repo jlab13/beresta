@@ -1,0 +1,14 @@
+/* the import from Apple Notes */
+"Beresta could not read Notes." = "Beresta не змогла прочитати Нотатки.";
+"Beresta may not read Notes." = "Beresta не має дозволу читати Нотатки.";
+"Allow it in System Settings > Privacy & Security > Automation: Beresta > Notes, then import again." = "Дозвольте в Системних параметрах > Приватність і безпека > Автоматизація: Beresta > Нотатки, і імпортуйте знову.";
+"Importing from Notes" = "Імпорт із Нотаток";
+"Waiting for Notes…" = "Чекаю на Нотатки…";
+"Stop" = "Зупинити";
+"%lu of %lu notes" = "%lu з %lu нотаток";
+"Imported %lu notes from Notes." = "Імпортовано нотаток: %lu.";
+"%lu were imported before and were skipped." = "Імпортовані раніше пропущено: %lu.";
+"%lu locked notes were skipped: Notes does not give their text. Unlock them in Notes to import them." = "Замкнені нотатки пропущено: %lu. Нотатки не віддають їхнього тексту: зніміть замок у Нотатках, щоб імпортувати їх.";
+"%lu attachments (PDFs, scans, drawings) stayed in Notes: Notes does not give their files." = "Вкладення, що лишились у Нотатках (PDF, скани, малюнки): %lu. Нотатки не віддають їхніх файлів.";
+"%lu notes failed: %@" = "Не вдалося імпортувати нотаток: %lu. %@";
+"Image" = "Зображення";

@@ -1,0 +1,2 @@
+/* the question macOS asks before File > Import from Notes */
+"NSAppleEventsUsageDescription" = "Beresta читає ваші нотатки з Нотаток, щоб імпортувати їх. Вона їх не змінює.";

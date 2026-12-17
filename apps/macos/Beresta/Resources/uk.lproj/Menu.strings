@@ -12,6 +12,7 @@
 "Open Note in New Window" = "Відкрити нотатку в новому вікні";
 "Close" = "Закрити";
 "Attach File…" = "Вкласти файл…";
+"Import from Notes…" = "Імпортувати з Нотаток…";
 "Import Markdown…" = "Імпортувати Markdown…";
 "Export as Markdown…" = "Експортувати як Markdown…";
 "Sync Now" = "Синхронізувати зараз";

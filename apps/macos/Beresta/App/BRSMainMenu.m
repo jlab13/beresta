@@ -51,6 +51,7 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(m, T(@"Close"), @selector(performClose:), @"w", cmd);
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Attach File…"), @selector(attachFile:), @"a", cmd | shift);
+	item(m, T(@"Import from Notes…"), @selector(importAppleNotes:), @"", 0);
 	item(m, T(@"Import Markdown…"), @selector(importMarkdown:), @"", 0);
 	item(m, T(@"Export as Markdown…"), @selector(exportMarkdown:), @"", 0);
 	[m addItem:NSMenuItem.separatorItem];

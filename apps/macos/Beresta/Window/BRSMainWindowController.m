@@ -2,6 +2,7 @@
 
 #import "App/BRSActions.h"
 #import "Editor/BRSEditorViewController.h"
+#import "Import/BRSAppleNotesImportController.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
 #import "Sync/BRSSyncStatusView.h"
@@ -179,6 +180,13 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 		if (action == listActions[i])
 			return _list;
 	return [super supplementalTargetForAction:action sender:sender];
+}
+
+
+/* ==== import ==== */
+
+- (IBAction)importAppleNotes:(id)sender {
+	[BRSAppleNotesImportController importIntoLibrary:_library window:self.window];
 }
 
 

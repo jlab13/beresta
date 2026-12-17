@@ -15,6 +15,10 @@ NS_ASSUME_NONNULL_BEGIN
 // the Markdown of an attributed string; nil if it shows nothing Markdown would (paste it plain)
 NSString *_Nullable BRSMarkdownFromAttributedString(NSAttributedString *text);
 
+// HTML as an attributed string, without what the importer would load (pictures, frames, style
+// sheets, scripts); nil if it does not parse
+NSAttributedString *_Nullable BRSAttributedStringFromHTML(NSData *html);
+
 // the text to paste from a pasteboard: the Markdown of its rich text unless plain, else its
 // string, line ends as "\n"; nil when it has no text
 NSString *_Nullable BRSPasteTextFromPasteboard(NSPasteboard *pasteboard, BOOL plain);

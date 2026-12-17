@@ -30,6 +30,7 @@
 - (IBAction)newFolder:(id)sender;			// the sidebar
 - (IBAction)openNoteInNewWindow:(id)sender; // the list (the selected note)
 - (IBAction)attachFile:(id)sender;			// the editor
+- (IBAction)importAppleNotes:(id)sender;	// the main window
 - (IBAction)importMarkdown:(id)sender;		// the list
 - (IBAction)exportMarkdown:(id)sender;		// the list or the editor
 

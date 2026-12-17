@@ -58,6 +58,8 @@ targets:
         NSPrincipalClass: NSApplication
         NSSupportsAutomaticTermination: NO
         NSSupportsSuddenTermination: NO
+        # File > Import from Notes reads Apple Notes through osascript (Apple events to Notes)
+        NSAppleEventsUsageDescription: Beresta reads your notes from Notes to import them. It does not change them.
         # relay pokes over ws:// to a host on the LAN (?insecure=1, the user's explicit choice)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
