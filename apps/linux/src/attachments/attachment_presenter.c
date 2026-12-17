@@ -90,6 +90,7 @@ struct _BerestaAttachmentPresenter {
 	GtkTextTag *hidden, *guard;
 	GHashTable *boxes; // tag name -> GtkTextTag
 	guint settle_source;
+	guint place_source, caret_source;
 	gulong buffer_handlers[7];
 	gulong table_handler;
 	gulong view_handlers[N_VIEW_HANDLERS];
@@ -139,6 +140,8 @@ enum { SIGNAL_NOTE_CHANGED, N_SIGNALS };
 static guint signals[N_SIGNALS];
 
 static void place(BerestaAttachmentPresenter *self);
+static void queue_caret(BerestaAttachmentPresenter *self);
+static void queue_place(BerestaAttachmentPresenter *self);
 static void schedule_settle(BerestaAttachmentPresenter *self);
 static void update_caret(BerestaAttachmentPresenter *self);
 static void act(BerestaAttachmentPresenter *self, GtkWidget *view, Act what);
@@ -847,7 +850,7 @@ static void apply_sizes(BerestaAttachmentPresenter *self) {
 		Ref *r = self->refs->pdata[i];
 		maybe_load_full(self, r, info_for(self, r->id));
 	}
-	gtk_widget_queue_allocate(self->layer);
+	queue_place(self);
 }
 
 
@@ -872,7 +875,9 @@ static void place(BerestaAttachmentPresenter *self) {
 		gtk_widget_set_child_visible(r->view, TRUE);
 		gtk_widget_size_allocate(r->view, &r->rect, -1);
 	}
-	update_caret(self);
+	// not here: the caret may hide the text view's own, and that changes its layout in the middle
+	// of the frame (which it then validates while it draws, see queue_place())
+	queue_caret(self);
 }
 
 
@@ -1083,10 +1088,39 @@ static void on_delete_range(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIt
 	}
 }
 
+static gboolean place_later(gpointer data) {
+	BerestaAttachmentPresenter *self = data;
+	self->place_source				 = 0;
+	gtk_widget_queue_allocate(self->layer);
+	return G_SOURCE_REMOVE;
+}
+
+/* The boxes' places again, on the next turn of the main loop (still before the next frame):
+ * never from inside a frame. GTK validates the text view's lines while it draws it (the first
+ * validation, gtk_text_view_paint()) and sets its adjustments there; the layer flagged then for
+ * an allocation is skipped by that drawing ("without a current allocation") and, its draw already
+ * queued, never drawn again: the boxes vanish, their room stays. */
+static void queue_place(BerestaAttachmentPresenter *self) {
+	if (!self->place_source)
+		self->place_source = g_idle_add_full(G_PRIORITY_HIGH_IDLE + 10, place_later, self, NULL);
+}
+
+static gboolean caret_later(gpointer data) {
+	BerestaAttachmentPresenter *self = data;
+	self->caret_source				 = 0;
+	update_caret(self);
+	return G_SOURCE_REMOVE;
+}
+
+static void queue_caret(BerestaAttachmentPresenter *self) {
+	if (!self->caret_source)
+		self->caret_source = g_idle_add_full(G_PRIORITY_HIGH_IDLE + 10, caret_later, self, NULL);
+}
+
 static void on_changed(GtkTextBuffer *buffer, gpointer data) {
 	BerestaAttachmentPresenter *self = data;
 	// the text before a box on its line moved it (or the room left for it)
-	gtk_widget_queue_allocate(self->layer);
+	queue_place(self);
 	schedule_settle(self);
 }
 
@@ -1094,7 +1128,7 @@ static void on_tag_toggled(GtkTextBuffer *buffer, GtkTextTag *tag, GtkTextIter *
 	BerestaAttachmentPresenter *self = data;
 	if (is_own_tag(self, tag))
 		return;
-	gtk_widget_queue_allocate(self->layer);
+	queue_place(self);
 	schedule_settle(self);
 }
 
@@ -1102,7 +1136,7 @@ static void on_tag_changed(GtkTextTagTable *table, GtkTextTag *tag, gboolean siz
 	BerestaAttachmentPresenter *self = data;
 	if (!size_changed || is_own_tag(self, tag))
 		return;
-	gtk_widget_queue_allocate(self->layer);
+	queue_place(self);
 	schedule_settle(self);
 }
 
@@ -1137,9 +1171,8 @@ static void schedule_settle(BerestaAttachmentPresenter *self) {
 }
 
 static void on_adjustment_changed(GtkAdjustment *adj, gpointer data) {
-	// the layout's height changed: lines moved
-	BerestaAttachmentPresenter *self = data;
-	gtk_widget_queue_allocate(self->layer);
+	// the layout's height changed: lines moved (this comes while the text view draws, too)
+	queue_place(data);
 }
 
 static void on_page_size(GObject *obj, GParamSpec *pspec, gpointer data) {
@@ -1985,6 +2018,8 @@ static void beresta_attachment_presenter_dispose(GObject *obj) {
 	cancel_preview(self);
 	g_clear_handle_id(&self->blink_source, g_source_remove);
 	g_clear_handle_id(&self->settle_source, g_source_remove);
+	g_clear_handle_id(&self->place_source, g_source_remove);
+	g_clear_handle_id(&self->caret_source, g_source_remove);
 	g_clear_weak_pointer(&self->caret_view);
 	if (self->view) {
 		for (int i = 0; i < N_VIEW_HANDLERS; i++)

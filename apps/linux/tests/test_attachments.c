@@ -78,6 +78,36 @@ static char *write_rotated_jpeg(const char *dir, int w, int h) {
 
 /* ==== the harness: a minimal editor ==== */
 
+/* the text view, with a hook run once while it draws its text: GTK itself validates its lines
+ * there (gtk_text_view_paint() flushes the first validation) and so sets its adjustments in the
+ * middle of a frame's drawing */
+#define PROBE_TYPE_VIEW (probe_view_get_type())
+G_DECLARE_FINAL_TYPE(ProbeView, probe_view, PROBE, VIEW, GtkTextView)
+
+struct _ProbeView {
+	GtkTextView parent_instance;
+	void (*hook)(GtkTextView *view);
+	int drawn; // times the text was drawn
+};
+
+G_DEFINE_FINAL_TYPE(ProbeView, probe_view, GTK_TYPE_TEXT_VIEW)
+
+static void probe_view_snapshot_layer(GtkTextView *view, GtkTextViewLayer layer, GtkSnapshot *snapshot) {
+	ProbeView *self = PROBE_VIEW(view);
+	if (layer != GTK_TEXT_VIEW_LAYER_BELOW_TEXT)
+		return;
+	self->drawn++;
+	if (self->hook) {
+		void (*hook)(GtkTextView *) = self->hook;
+		self->hook					= NULL;
+		hook(view);
+	}
+}
+
+static void probe_view_class_init(ProbeViewClass *klass) { GTK_TEXT_VIEW_CLASS(klass)->snapshot_layer = probe_view_snapshot_layer; }
+
+static void probe_view_init(ProbeView *self) {}
+
 typedef struct {
 	TestLib *t;
 	char *note;
@@ -173,7 +203,7 @@ static Harness *harness_new(const char *text, int width) {
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(h->scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_widget_set_size_request(h->scroll, width, 600);
 	gtk_widget_set_halign(h->scroll, GTK_ALIGN_START);
-	h->view = GTK_TEXT_VIEW(gtk_text_view_new());
+	h->view = GTK_TEXT_VIEW(g_object_new(PROBE_TYPE_VIEW, NULL));
 	gtk_text_view_set_wrap_mode(h->view, GTK_WRAP_WORD_CHAR);
 	gtk_text_view_set_left_margin(h->view, 24);
 	gtk_text_view_set_right_margin(h->view, 24);
@@ -402,6 +432,62 @@ static void test_follow_edits(void) {
 	g_assert_cmpfloat(narrow.size.width, <, b.size.width);
 	// and the boxes stay inside the text view
 	g_assert_cmpfloat(narrow.origin.x + narrow.size.width, <=, visible.width);
+	harness_free(h);
+}
+
+// the vertical adjustment changes while the text is drawn (GTK validates its lines then)
+static void change_adjustment(GtkTextView *view) { g_signal_emit_by_name(gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(view)), "changed"); }
+
+static gboolean hook_ran(gpointer data) { return PROBE_VIEW(data)->hook == NULL; }
+
+// a pixel of the window as drawn now (as GdkTexture's native byte order: B, G, R, A)
+static guint32 pixel_at(GtkWidget *window, int x, int y) {
+	int w = gtk_widget_get_width(window), h = gtk_widget_get_height(window);
+	g_assert_true(x >= 0 && x < w && y >= 0 && y < h);
+	g_autoptr(GdkPaintable) paintable = gtk_widget_paintable_new(window);
+	GtkSnapshot *s					  = gtk_snapshot_new();
+	gdk_paintable_snapshot(paintable, s, w, h);
+	g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(s);
+	// a renderer of its own, on the CPU: Xvfb has no GPU for the window's
+	g_autoptr(GskRenderer) renderer = gsk_cairo_renderer_new();
+	g_assert_true(gsk_renderer_realize_for_display(renderer, gtk_widget_get_display(window), NULL));
+	g_autoptr(GdkTexture) texture = gsk_renderer_render_texture(renderer, node, &GRAPHENE_RECT_INIT(0, 0, w, h));
+	gsk_renderer_unrealize(renderer);
+	g_autofree guchar *data = g_malloc((gsize)w * h * 4);
+	gdk_texture_download(texture, data, (gsize)w * 4);
+	guint32 px;
+	memcpy(&px, data + ((gsize)y * w + x) * 4, 4);
+	return px;
+}
+
+/* A box stays drawn when the text view changes its adjustments while it draws: the layer must
+ * not be flagged for a new allocation in the middle of the frame (GTK then skips drawing it,
+ * "without a current allocation", and nothing draws it again: the room stays empty). */
+static void test_changed_while_drawn(void) {
+	Harness *h			   = harness_new("Photo: ", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	attach(h, 7, photo, "photo.png", "image/png");
+	settle(h);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	graphene_rect_t b = bounds(h, views->pdata[0]);
+	graphene_point_t mid;
+	g_assert_true(gtk_widget_compute_point(GTK_WIDGET(h->view), h->window,
+			&GRAPHENE_POINT_INIT(b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2), &mid));
+	guint32 before = pixel_at(h->window, (int)mid.x, (int)mid.y);
+	guint32 empty  = pixel_at(h->window, 5, 5);
+	g_assert_cmpuint(before, !=, empty);
+
+	PROBE_VIEW(h->view)->hook = change_adjustment;
+	gtk_widget_queue_draw(GTK_WIDGET(h->view));
+	g_assert_true(test_wait_until(hook_ran, h->view, 2000));
+	test_spin(200);
+	// the box is still there, drawn
+	g_assert_cmpuint(pixel_at(h->window, (int)mid.x, (int)mid.y), ==, before);
+	// and so after the text view draws again
+	gtk_widget_queue_draw(GTK_WIDGET(h->view));
+	test_spin(200);
+	g_assert_cmpuint(pixel_at(h->window, (int)mid.x, (int)mid.y), ==, before);
 	harness_free(h);
 }
 
@@ -1021,6 +1107,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/room", test_room);
 	g_test_add_func("/attachments/follow-edits", test_follow_edits);
 	g_test_add_func("/attachments/side-by-side", test_side_by_side);
+	g_test_add_func("/attachments/changed-while-drawn", test_changed_while_drawn);
 	g_test_add_func("/attachments/broken-link", test_broken_link);
 	g_test_add_func("/attachments/unknown", test_unknown);
 	g_test_add_func("/attachments/paste-files", test_paste_files);
