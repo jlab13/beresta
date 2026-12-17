@@ -24,7 +24,7 @@ static GtkShortcutsGroup *group(const char *title, const Item *items, gsize n) {
 
 #define GROUP(section, title, items) gtk_shortcuts_section_add_group(section, group(title, items, G_N_ELEMENTS(items)))
 
-void beresta_shortcuts_present(GtkWidget *parent) {
+static GtkShortcutsWindow *build(void) {
 	const Item general[] = {
 			{C_("Menu", "Preferences"), "app.preferences"},
 			{C_("Menu", "Keyboard Shortcuts"), "app.shortcuts"},
@@ -102,14 +102,21 @@ void beresta_shortcuts_present(GtkWidget *parent) {
 	GROUP(section, C_("Menu", "Format"), format);
 	GROUP(section, C_("Menu", "Table"), table);
 
-	GtkShortcutsWindow *window = g_object_new(GTK_TYPE_SHORTCUTS_WINDOW, "modal", TRUE, NULL);
+	// the help overlay of an application window: only then does it show the accelerators of its
+	// action-name items (GtkShortcutsWindow resolves them through the window it is set on)
+	GtkShortcutsWindow *window = g_object_new(GTK_TYPE_SHORTCUTS_WINDOW, NULL);
 	gtk_shortcuts_window_add_section(window, section);
+	return window;
+}
+
+void beresta_shortcuts_present(GtkWidget *parent) {
 	GtkRoot *root = parent ? gtk_widget_get_root(parent) : NULL;
-	if (GTK_IS_WINDOW(root)) {
-		gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(root));
-		gtk_window_set_application(GTK_WINDOW(window), gtk_window_get_application(GTK_WINDOW(root)));
-	}
-	gtk_window_present(GTK_WINDOW(window));
+	if (!GTK_IS_APPLICATION_WINDOW(root))
+		return;
+	GtkApplicationWindow *app_window = GTK_APPLICATION_WINDOW(root);
+	if (!gtk_application_window_get_help_overlay(app_window))
+		gtk_application_window_set_help_overlay(app_window, build());
+	gtk_window_present(GTK_WINDOW(gtk_application_window_get_help_overlay(app_window)));
 }
 
 G_GNUC_END_IGNORE_DEPRECATIONS

@@ -87,12 +87,18 @@ start() {
 	done
 	[ -x "$build/apps/linux/beresta-gtk" ] || die "no $build/apps/linux/beresta-gtk: cmake --build $build"
 
-	n=90
-	while [ -e "/tmp/.X$n-lock" ]; do n=$((n + 1)); done
-	echo ":$n" > "$state/display"
-	Xvfb ":$n" -screen 0 "${size}x24" -nolisten tcp > "$state/xvfb.log" 2>&1 &
+	# Xvfb picks a free display itself (several worktrees may take shots at once)
+	rm -f "$state/display.n"
+	Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$state/display.n" > "$state/xvfb.log" 2>&1 &
 	echo $! > "$state/xvfb.pid"
-	sleep 1
+	i=0
+	while [ ! -s "$state/display.n" ] && [ $i -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	[ -s "$state/display.n" ] || die "Xvfb did not start (see $state/xvfb.log)"
+	n=$(tr -d '[:space:]' < "$state/display.n")
+	echo ":$n" > "$state/display"
 	DISPLAY=":$n" openbox > "$state/openbox.log" 2>&1 &
 	echo $! > "$state/openbox.pid"
 	sleep 0.5
