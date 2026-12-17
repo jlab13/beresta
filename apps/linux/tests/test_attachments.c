@@ -345,9 +345,10 @@ static void test_room(void) {
 	g_assert_true(beresta_attachment_presenter_range_at(h->presenter, e - 1, NULL, NULL));
 	g_assert_false(beresta_attachment_presenter_range_at(h->presenter, e, NULL, NULL));
 	g_assert_false(beresta_attachment_presenter_range_at(h->presenter, s - 1, NULL, NULL));
-	// the link's characters: hidden but the guards and the spacer
+	// the link's characters: hidden but the guards ("![" and ")") and the spacer
 	g_assert_true(has_tag(h, s, "beresta-attachment-guard"));
-	g_assert_true(has_tag(h, s + 1, "beresta-attachment-hidden"));
+	g_assert_true(has_tag(h, s + 1, "beresta-attachment-guard"));
+	g_assert_true(has_tag(h, s + 2, "beresta-attachment-hidden"));
 	g_assert_true(has_tag(h, e - 3, "beresta-attachment-hidden"));
 	g_assert_false(has_tag(h, e - 2, "beresta-attachment-hidden"));
 	g_assert_true(has_tag(h, e - 2, "beresta-attachment-box-300x200"));
@@ -626,6 +627,34 @@ static void test_side_by_side(void) {
 	harness_free(h);
 }
 
+static void test_wrapped(void) {
+	Harness *h		   = harness_new("\n", 700);
+	g_autofree char *a = write_image(h->t->dir, "a.png", 2000, 100, FALSE, "png");
+	g_autofree char *b = write_image(h->t->dir, "b.png", 100, 80, FALSE, "png");
+	attach(h, 0, a, "a.png", "image/png");
+	attach(h, brs_editor_length(h->ed) - 1, b, "b.png", "image/png");
+	settle(h);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 2);
+	graphene_rect_t ra = bounds(h, views->pdata[0]), rb = bounds(h, views->pdata[1]);
+	// the first fills the line, the second goes to the next one at full size and starts it as the
+	// first does (Pango gives a line's first glyph half its letter spacing: not the spacer's)
+	g_assert_cmpfloat(rb.origin.y, >=, ra.origin.y + ra.size.height);
+	g_assert_cmpfloat(rb.size.width, ==, 100);
+	g_assert_cmpfloat(fabsf(rb.origin.x - ra.origin.x), <=, 2);
+	// and the text after it comes after it
+	int after = find(h, ")\n") + 1;
+	GtkTextIter at;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &at, after);
+	gtk_text_buffer_insert(h->buffer, &at, "z", 1);
+	settle(h);
+	GdkRectangle z;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &at, after);
+	gtk_text_view_get_cursor_locations(h->view, &at, &z, NULL);
+	g_assert_cmpint(z.x, >=, (int)(rb.origin.x + rb.size.width));
+	harness_free(h);
+}
+
 static void test_broken_link(void) {
 	Harness *h			   = harness_new("x  y", 700);
 	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 100, FALSE, "png");
@@ -654,7 +683,7 @@ static void test_broken_link(void) {
 	g_assert_true(beresta_attachment_presenter_range_at(h->presenter, s, NULL, NULL));
 	g_autoptr(GPtrArray) again = boxes(h);
 	g_assert_cmpuint(again->len, ==, 1);
-	g_assert_true(has_tag(h, s + 1, "beresta-attachment-hidden"));
+	g_assert_true(has_tag(h, s + 2, "beresta-attachment-hidden"));
 	harness_free(h);
 }
 
@@ -1212,6 +1241,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/room", test_room);
 	g_test_add_func("/attachments/follow-edits", test_follow_edits);
 	g_test_add_func("/attachments/side-by-side", test_side_by_side);
+	g_test_add_func("/attachments/wrapped", test_wrapped);
 	g_test_add_func("/attachments/changed-while-drawn", test_changed_while_drawn);
 	g_test_add_func("/attachments/no-size", test_no_size);
 	g_test_add_func("/attachments/caret-at-edge", test_caret_at_edge);

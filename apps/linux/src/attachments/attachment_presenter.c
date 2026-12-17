@@ -17,7 +17,9 @@
  * the box stands there: a widget of a layer added as one overlay of the text view at buffer
  * (0, 0), which places its children whenever the layout may have moved. The guards keep the
  * spacer off the line's edges (Pango drops half the letter spacing there) and stay invisible
- * when selected (a selected glyph is drawn in the selection's colour whatever its tags say). */
+ * when selected (a selected glyph is drawn in the selection's colour whatever its tags say). An
+ * image has two at its start, "![": a line may break after "!" (never before it, UAX #14), and
+ * "[" holds on to the spacer, so a box that goes to the next line starts it with a guard. */
 
 #define MAX_IMAGE_HEIGHT 640
 #define MIN_IMAGE_WIDTH 24
@@ -709,17 +711,23 @@ static void tag_one(BerestaAttachmentPresenter *self, GtkTextTag *tag, int start
 	gtk_text_buffer_apply_tag(self->buffer, tag, &s, &e);
 }
 
+// the guards at the start: "![" of an image (see the top), "[" of a file
+static int head_of(Ref *r) { return r->image && r->end - r->start >= 5 ? 2 : 1; }
+
 // the guards and the hidden middle; the spacer's tag comes with the box's size
 static void tag_ref(BerestaAttachmentPresenter *self, Ref *r) {
-	if (has_tag_at(self, r->start, self->guard) && has_tag_at(self, r->end - 1, self->guard) &&
-			(r->end - r->start <= 3 || (has_tag_at(self, r->start + 1, self->hidden) && has_tag_at(self, r->end - 3, self->hidden))) &&
+	const int head = head_of(r);
+	if (has_tag_at(self, r->start, self->guard) && has_tag_at(self, r->start + head - 1, self->guard) &&
+			has_tag_at(self, r->end - 1, self->guard) &&
+			(r->end - r->start <= head + 2 ||
+					(has_tag_at(self, r->start + head, self->hidden) && has_tag_at(self, r->end - 3, self->hidden))) &&
 			(!r->box || has_tag_at(self, r->end - 2, r->box)))
 		return;
 	untag_range(self, r->start, r->end);
-	tag_one(self, self->guard, r->start, r->start + 1);
+	tag_one(self, self->guard, r->start, r->start + head);
 	tag_one(self, self->guard, r->end - 1, r->end);
-	if (r->end - r->start > 3)
-		tag_one(self, self->hidden, r->start + 1, r->end - 2);
+	if (r->end - r->start > head + 2)
+		tag_one(self, self->hidden, r->start + head, r->end - 2);
 	if (r->box)
 		tag_one(self, r->box, r->end - 2, r->end - 1);
 }
