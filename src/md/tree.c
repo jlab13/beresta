@@ -41,13 +41,16 @@ static uint32_t trim_end(const struct ctx *c, uint32_t a, uint32_t b) {
 	return b;
 }
 
+// the text without the line break md_tree_parse() may add for the parser
+static uint32_t clip(const struct ctx *c, uint32_t x) { return MIN(x, (uint32_t)c->m->text.len); }
+
 static int span(struct ctx *c, uint32_t a, uint32_t b, enum brs_md_kind_t kind, uint16_t level) {
-	return md_raw_push(c->m, a, b, kind, level);
+	return md_raw_push(c->m, clip(c, a), clip(c, b), kind, level);
 }
 
-static int hide(struct ctx *c, uint32_t a, uint32_t b, bool sep) { return md_range_push(&c->m->hidden, a, b, sep); }
+static int hide(struct ctx *c, uint32_t a, uint32_t b, bool sep) { return md_range_push(&c->m->hidden, clip(c, a), clip(c, b), sep); }
 
-static int opaque(struct ctx *c, uint32_t a, uint32_t b) { return md_range_push(&c->m->opaque, a, b, 0); }
+static int opaque(struct ctx *c, uint32_t a, uint32_t b) { return md_range_push(&c->m->opaque, clip(c, a), clip(c, b), 0); }
 
 // syntax to dim and to leave out of plain text; sep: it separates words there (block markers)
 static int marker(struct ctx *c, uint32_t a, uint32_t b, bool sep) {
@@ -833,10 +836,20 @@ done:
 
 int md_tree_parse(brs_md_t *m) {
 	struct ctx c = {.m = m, .s = m->text.data, .len = (uint32_t)m->text.len};
+	// the block grammar wants a line break at the end: a text of just "# Title" parses as an
+	// error. The parser gets one in place of the NUL (brs_buf_cstr made room); spans are clipped
+	// to the text
+	const bool pad = c.len && m->text.data[c.len - 1] != '\n' && m->text.data[c.len - 1] != '\r';
+	if (pad) {
+		m->text.data[c.len] = '\n';
+		c.len++;
+	}
 	ts_parser_set_included_ranges(m->block, NULL, 0);
 	TSTree *tree = ts_parser_parse_string(m->block, NULL, (const char *)c.s, c.len);
-	if (!tree)
+	if (!tree) {
+		m->text.data[m->text.len] = 0;
 		return BRS_ERR_NOMEM;
+	}
 	const TSNode root = ts_tree_root_node(tree);
 	c.aux			  = ts_tree_cursor_new(root);
 	c.icur			  = ts_tree_cursor_new(root);
@@ -846,5 +859,6 @@ int md_tree_parse(brs_md_t *m) {
 	ts_tree_cursor_delete(&c.aux);
 	ts_tree_cursor_delete(&c.icur);
 	ts_tree_delete(tree);
+	m->text.data[m->text.len] = 0;
 	return rc;
 }

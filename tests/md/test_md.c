@@ -312,6 +312,20 @@ TEST(test_atx_headings) {
 	CHECK_EQ_STR(title(), "Title#");
 	CHECK_OK(parse("# Title \\#"));
 	CHECK_EQ_STR(title(), "Title #");
+	// the whole text one heading without a line break (the block grammar alone makes it an error)
+	CHECK_OK(parse("# Gone"));
+	HAS_L(BRS_MD_HEADING, "# Gone", 1);
+	HAS(BRS_MD_MARKER, "#");
+	CHECK_EQ_STR(title(), "Gone");
+	CHECK_OK(parse("## Sub *x*"));
+	HAS_L(BRS_MD_HEADING, "## Sub *x*", 2);
+	HAS(BRS_MD_EMPHASIS, "*x*");
+	CHECK_EQ_STR(title(), "Sub x");
+	CHECK_OK(parse("#"));
+	HAS_L(BRS_MD_HEADING, "#", 1);
+	CHECK_EQ_STR(title(), "");
+	CHECK_OK(parse("```\ncode"));
+	CHECK_EQ_STR(title(), "code");
 	CHECK_OK(parse("#\n"));
 	HAS_L(BRS_MD_HEADING, "#", 1);
 	CHECK_OK(parse("# #\n"));
@@ -660,23 +674,23 @@ TEST(test_tags) {
 		const char *text;
 		const char *tags;
 	} cases[] = {
-			{"#tag",																			"tag"				 },
-			{"#тег і #Тег_2 #über #日本",														"тег,Тег_2,über,日本"},
-			{"##x ###y #",																		""					 },
-			{"# x",																				""					 },
-			{"#1 #2024 #1a #a1",																"1a,a1"				 },
-			{"#a- #b/ #c/-/ #-x #/y",															"a,b,c,-x,/y"		 },
-			{"#a/b/c #a-b_c",																	"a/b/c,a-b_c"		 },
-			{"x#y a.#b",																		""					 },
-			{"(#p) [#q] \"#r\" **#s** {#t}",													"p"					 },
-			{"#x#y #z.w #v,u #m'n",																"x,z,v,m"			 },
-			{"#a #b #a #A",																		"a,b,A"				 },
-			{"line\n#first\r\n#crlf\ttab#no\t#tab",												"first,crlf,tab"	 },
-			{"`#code` ```#c``` <a href=\"#h\">#in</a> [l](#dest) <http://x/#y> https://z/ #ok", "in,ok"				 },
-			{"\xc2\xa0#nbsp \xe3\x80\x80#ideo",													"nbsp,ideo"			 },
-			{"#йо\xcc\x86га",																	"йо\xcc\x86га"		 }, // NFD й: the combining breve stays in the tag
-			{"#😀 #a😀",																		"a"					 },
-			{"#_ #__a",																			"__a"				 },
+			{"#tag",																			"tag"				  },
+			{"#тег і #Тег_2 #über #日本",													   "тег,Тег_2,über,日本"},
+			{"##x ###y #",																	  ""					 },
+			{"# x",																			 ""					  },
+			{"#1 #2024 #1a #a1",																"1a,a1"				},
+			{"#a- #b/ #c/-/ #-x #/y",														   "a,b,c,-x,/y"		   },
+			{"#a/b/c #a-b_c",																   "a/b/c,a-b_c"		   },
+			{"x#y a.#b",																		""				   },
+			{"(#p) [#q] \"#r\" **#s** {#t}",													"p"					},
+			{"#x#y #z.w #v,u #m'n",															 "x,z,v,m"			 },
+			{"#a #b #a #A",																	 "a,b,A"			   },
+			{"line\n#first\r\n#crlf\ttab#no\t#tab",												"first,crlf,tab"		},
+			{"`#code` ```#c``` <a href=\"#h\">#in</a> [l](#dest) <http://x/#y> https://z/ #ok", "in,ok"			   },
+			{"\xc2\xa0#nbsp \xe3\x80\x80#ideo",												 "nbsp,ideo"		   },
+			{"#йо\xcc\x86га",																   "йо\xcc\x86га"		}, // NFD й: the combining breve stays in the tag
+			{"#😀 #a😀",																		"a"					},
+			{"#_ #__a",																		 "__a"				 },
 	};
 	for (size_t i = 0; i < BRS_ARRAY_SIZE(cases); i++) {
 		CHECK_OK(parse(cases[i].text));
@@ -701,24 +715,24 @@ TEST(test_title) {
 		const char *text;
 		const char *title;
 	} cases[] = {
-			{"Plain first line\nsecond",							"Plain first line" },
-			{"\n\n   \t\n  Indented  \n",							"Indented"		   },
-			{"# Heading *with* `code`\nbody",						"Heading with code"},
-			{"Setext\n======\n",									"Setext"		   },
-			{"- [ ] Купити молоко\n- [x] b",						"Купити молоко"	   },
-			{"- [x]\n- [ ] second",									"second"		   },
-			{"1. **First** item",									"First item"	   },
-			{"> Quoted [link](http://x.y) text",					"Quoted link text" },
-			{"| a | b |\n|---|---|\n| 1 | 2 |",						"a b"			   },
-			{"---\n\nAfter break",									"After break"	   },
-			{"![Alt text](blob:0123456789abcdef0123456789abcdef)",	"Alt text"		   },
-			{"![](blob:0123456789abcdef0123456789abcdef)\nCaption", "Caption"		   },
-			{"<https://ex.com>",									"https://ex.com"   },
-			{"#tag1 #tag2",											"#tag1 #tag2"	   },
-			{"\r\n\r\nWindows\r\nline",								"Windows"		   },
-			{"[ref]: http://x.y\n\nText",							"Text"			   },
-			{"***bold italic***",									"bold italic"	   },
-			{"a\\\nb",												"a"				   },
+			{"Plain first line\nsecond",							 "Plain first line" },
+			{"\n\n   \t\n  Indented  \n",							  "Indented"			},
+			{"# Heading *with* `code`\nbody",						  "Heading with code"},
+			{"Setext\n======\n",									"Setext"			 },
+			{"- [ ] Купити молоко\n- [x] b",						 "Купити молоко"	},
+			{"- [x]\n- [ ] second",									"second"			},
+			{"1. **First** item",								   "First item"		  },
+			{"> Quoted [link](http://x.y) text",					 "Quoted link text" },
+			{"| a | b |\n|---|---|\n| 1 | 2 |",						"a b"				 },
+			{"---\n\nAfter break",								   "After break"		},
+			{"![Alt text](blob:0123456789abcdef0123456789abcdef)",  "Alt text"		 },
+			{"![](blob:0123456789abcdef0123456789abcdef)\nCaption", "Caption"			 },
+			{"<https://ex.com>",									"https://ex.com"	 },
+			{"#tag1 #tag2",										 "#tag1 #tag2"		 },
+			{"\r\n\r\nWindows\r\nline",								"Windows"			 },
+			{"[ref]: http://x.y\n\nText",							  "Text"				},
+			{"***bold italic***",								   "bold italic"	   },
+			{"a\\\nb",											  "a"				  },
 	};
 	for (size_t i = 0; i < BRS_ARRAY_SIZE(cases); i++) {
 		CHECK_OK(parse(cases[i].text));
