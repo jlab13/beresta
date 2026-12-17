@@ -58,6 +58,7 @@ struct _BerestaEditorView {
 	BerestaEditorStyle *style;
 	BerestaAttachmentPresenter *presenter;
 	GSimpleActionGroup *editor_actions, *note_actions;
+	GSimpleActionGroup *find_actions; // the find keys of the find bar's entry (the rest stay the entry's)
 	GdkClipboard *clipboard;
 #ifdef BERESTA_HAVE_SPELLING
 	SpellingTextBufferAdapter *spelling;
@@ -1513,7 +1514,7 @@ static const GActionEntry note_entries[] = {
 /* ==== enabling ==== */
 
 static void enable(GSimpleActionGroup *group, const char *name, gboolean enabled) {
-	GAction *a = g_action_map_lookup_action(G_ACTION_MAP(group), name);
+	GAction *a = group ? g_action_map_lookup_action(G_ACTION_MAP(group), name) : NULL;
 	if (a)
 		g_simple_action_set_enabled(G_SIMPLE_ACTION(a), enabled);
 }
@@ -1558,6 +1559,7 @@ static void update_actions(BerestaEditorView *self) {
 			break;
 		}
 		enable(self->editor_actions, editor_entries[i].entry.name, on);
+		enable(self->find_actions, editor_entries[i].entry.name, on);
 	}
 	const BerestaNote *n = self->info;
 	enable(self->note_actions, "open-in-window", note && !self->in_window);
@@ -1726,6 +1728,7 @@ static void beresta_editor_view_dispose(GObject *obj) {
 static void beresta_editor_view_finalize(GObject *obj) {
 	BerestaEditorView *self = BERESTA_EDITOR_VIEW(obj);
 	g_clear_object(&self->editor_actions);
+	g_clear_object(&self->find_actions);
 	g_clear_object(&self->note_actions);
 	g_array_unref(self->pending);
 	g_free(self->title);
@@ -1832,6 +1835,13 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	adw_header_bar_set_show_title(self->header, FALSE);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), GTK_WIDGET(self->header));
 	self->find = BERESTA_FIND_BAR(beresta_find_bar_new(self->view));
+	// the find keys work in its entry too (Find and Replace from Find); its Ctrl+Z, Ctrl+A stay
+	// the entry's
+	self->find_actions = g_simple_action_group_new();
+	for (guint i = 0; i < G_N_ELEMENTS(editor_entries); i++)
+		if (g_str_has_prefix(editor_entries[i].entry.name, "find"))
+			g_action_map_add_action_entries(G_ACTION_MAP(self->find_actions), &editor_entries[i].entry, 1, self);
+	beresta_actions_register_lookup(GTK_WIDGET(self->find), "editor", G_ACTION_GROUP(self->find_actions));
 	g_signal_connect(self->find, "closed", G_CALLBACK(on_find_closed), self);
 	g_signal_connect(self->find, "replace-begin", G_CALLBACK(on_replace_begin), self);
 	g_signal_connect(self->find, "replace-end", G_CALLBACK(on_replace_end), self);

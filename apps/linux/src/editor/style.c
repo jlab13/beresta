@@ -47,7 +47,8 @@ struct _BerestaEditorStyle {
 	GtkTextView *view; // weak: the view owns us through the editor
 	GtkTextBuffer *buffer;
 	GtkTextTag *tags[BERESTA_STYLE_N];
-	GArray *have; // guint64 per character
+	GtkTextTag *no_spelling; // libspelling's (GtkSourceView's) name: code, addresses, tags, HTML
+	GArray *have;			 // guint64 per character
 	// letter spacing of wide glyphs in tables: tag i is index i + 1 in a signature
 	GPtrArray *spacing_tags;
 	GArray *spacing_values;		// int, Pango units
@@ -240,7 +241,7 @@ static void on_manager_colors(AdwStyleManager *sm, GParamSpec *pspec, BerestaEdi
 static void on_apply_tag(GtkTextBuffer *buffer, GtkTextTag *tag, GtkTextIter *start, GtkTextIter *end, BerestaEditorStyle *self) {
 	if (self->applying)
 		return;
-	gboolean ours = FALSE;
+	gboolean ours = tag == self->no_spelling;
 	for (int i = 0; i < BERESTA_STYLE_N && !ours; i++)
 		ours = tag == self->tags[i];
 	for (guint i = 0; i < self->spacing_tags->len && !ours; i++)
@@ -272,6 +273,7 @@ BerestaEditorStyle *beresta_editor_style_new(GtkTextView *view, GCallback change
 		g_autofree char *name = g_strconcat("beresta-style-", tag_names[i], NULL);
 		self->tags[i]		  = gtk_text_buffer_create_tag(self->buffer, name, NULL);
 	}
+	self->no_spelling = gtk_text_buffer_create_tag(self->buffer, "gtksourceview:context-classes:no-spell-check", NULL);
 	read_fonts(self);
 	self->colors = compute_colors(self);
 	retune(self);
@@ -495,8 +497,18 @@ static int style_of(const struct brs_span_t *span) {
 	return -1;
 }
 
+// text the spell checker leaves alone: not words of a language
+#define SIG_NO_SPELLING                                                                                                                    \
+	((1ull << BERESTA_STYLE_CODE) | (1ull << BERESTA_STYLE_CODE_BLOCK) | (1ull << BERESTA_STYLE_LINK) | (1ull << BERESTA_STYLE_HASHTAG) |  \
+			(1ull << BERESTA_STYLE_HTML))
+
 static void change_run(BerestaEditorStyle *self, GtkTextIter *s, GtkTextIter *e, guint64 from, guint64 to) {
 	const gboolean unknown = (from & SIG_UNKNOWN) != 0;
+	const gboolean was_off = !unknown && (from & SIG_NO_SPELLING), is_off = (to & SIG_NO_SPELLING) != 0;
+	if ((unknown || was_off) && !is_off)
+		gtk_text_buffer_remove_tag(self->buffer, self->no_spelling, s, e);
+	else if (is_off && !was_off)
+		gtk_text_buffer_apply_tag(self->buffer, self->no_spelling, s, e);
 	const guint64 drop = unknown ? SIG_STYLES : (from & ~to & SIG_STYLES), add = unknown ? (to & SIG_STYLES) : (to & ~from & SIG_STYLES);
 	for (int k = 0; k < BERESTA_STYLE_N; k++)
 		if (drop & (1ull << k))
