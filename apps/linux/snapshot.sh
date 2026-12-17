@@ -15,6 +15,7 @@
 #   type <text>         type text (Unicode too)
 #   click <x> <y>       a click at window coordinates; also rclick, dclick
 #   move <x> <y>        move the pointer
+#   drag <x1> <y1> <x2> <y2>   press at the first point, move in steps, release at the second
 #   wait <seconds>      let the app settle (default between commands: 0.3)
 #   shot [name]         the window as build/linux/snap/<name>.png (default shot-N)
 #   crop <x> <y> <w> <h> [name]   a part of the window
@@ -178,6 +179,19 @@ shot() {
 			rclick) xdotool click 3 ;;
 			dclick) xdotool click --repeat 2 --delay 80 1 ;;
 			esac
+			;;
+		drag)
+			set -- $args
+			x1=$1 y1=$2 x2=$3 y2=$4
+			set -- $(geometry)
+			xdotool mousemove $(($1 + x1)) $(($2 + y1)) mousedown 1
+			sleep 0.2
+			for step in 1 2 3 4 5 6 7 8; do
+				xdotool mousemove $(($1 + x1 + (x2 - x1) * step / 8)) $(($2 + y1 + (y2 - y1) * step / 8))
+				sleep 0.08
+			done
+			sleep 0.3
+			xdotool mouseup 1
 			;;
 		wait) sleep "$args" ;;
 		shot | crop | screen)

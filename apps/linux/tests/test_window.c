@@ -3,6 +3,8 @@
 #include "app_test.h"
 
 #include "core/settings.h"
+#include "editor/editor_view.h"
+#include "notelist/note_list.h"
 #include "window/main_window.h"
 
 static GtkApplication *app;
@@ -74,6 +76,22 @@ static void test_narrow(void) {
 	test_lib_free(t);
 }
 
+// a new window shows the list's first note in the editor at once
+static void test_first_note_shown(void) {
+	TestLib *t				= test_lib_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree char *id		= beresta_library_create_note(t->library, NULL, "# First", &error);
+	g_assert_no_error(error);
+	test_spin(50);
+	GtkWidget *w	  = new_window(t, 1100, 700);
+	GtkWidget *list	  = find_type(w, BERESTA_TYPE_NOTE_LIST);
+	GtkWidget *editor = find_type(w, BERESTA_TYPE_EDITOR_VIEW);
+	g_assert_cmpstr(beresta_note_list_get_primary(BERESTA_NOTE_LIST(list)), ==, id);
+	g_assert_cmpstr(beresta_editor_view_get_note(BERESTA_EDITOR_VIEW(editor)), ==, id);
+	gtk_window_destroy(GTK_WINDOW(w));
+	test_lib_free(t);
+}
+
 static void test_actions(void) {
 	TestLib *t			= test_lib_new();
 	GtkWidget *w		= new_window(t, 1100, 700);
@@ -91,6 +109,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/window/wide", test_wide);
 	g_test_add_func("/window/narrow", test_narrow);
 	g_test_add_func("/window/actions", test_actions);
+	g_test_add_func("/window/first-note-shown", test_first_note_shown);
 	int rc = g_test_run();
 	g_object_unref(app);
 	return rc;

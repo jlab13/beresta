@@ -260,6 +260,8 @@ static void build(BerestaMainWindow *self) {
 
 	update_list_title(self);
 	beresta_note_list_set_source(self->list, beresta_sidebar_get_source(self->sidebar));
+	// the list selected its first note before these signals were connected
+	on_selection_changed(self->list, self);
 }
 
 
