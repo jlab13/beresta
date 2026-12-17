@@ -21,8 +21,9 @@
  * Signals:
  *   note-changed: the presenter changed the note (attached files): the editor asks the core for
  *     its spans and attachments again and calls beresta_attachment_presenter_update()
- *   notify::inserting: whether files are being attached (one per turn of the main loop);
- *     Attach File… waits while TRUE
+ *   notify::inserting: TRUE from a paste, drop or Attach File… (the clipboard read, the file
+ *     dialog open) until its last file is attached (one per turn of the main loop); Attach File…
+ *     waits while TRUE
  * ========================================================= */
 
 #include <adwaita.h>
