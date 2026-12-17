@@ -471,20 +471,25 @@ static void on_error_closed(AdwDialog *dialog, BerestaSidebar *self) {
 	begin_rename(self, row_for_folder(self, g_object_get_data(G_OBJECT(dialog), "rename")));
 }
 
-// rename: the folder whose rename failed, renamed again once the alert is closed
-static void show_error(BerestaSidebar *self, const GError *error, const char *rename) {
+// what went wrong (the core's message under it); rename: the folder whose rename failed, renamed
+// again once the alert is closed
+static void show_error_about(BerestaSidebar *self, const char *heading, const GError *error, const char *rename) {
 	AdwDialog *dialog;
 	if (beresta_error_code(error) == BRS_ERR_CONFLICT)
 		dialog = adw_alert_dialog_new(C_("Sidebar", "A folder with this name already exists."),
 				C_("Sidebar", "Please choose a different name."));
 	else
-		dialog = adw_alert_dialog_new(C_("Sidebar", "The folder could not be changed."), error ? error->message : NULL);
+		dialog = adw_alert_dialog_new(heading, error ? error->message : NULL);
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "ok", C_("Sidebar", "OK"));
 	if (rename) {
 		g_object_set_data_full(G_OBJECT(dialog), "rename", g_strdup(rename), g_free);
 		g_signal_connect_object(dialog, "closed", G_CALLBACK(on_error_closed), self, 0);
 	}
 	present(self, dialog);
+}
+
+static void show_error(BerestaSidebar *self, const GError *error, const char *rename) {
+	show_error_about(self, C_("Sidebar", "The folder could not be changed."), error, rename);
 }
 
 static void on_delete_response(AdwAlertDialog *dialog, const char *response, BerestaSidebar *self) {
@@ -818,6 +823,9 @@ static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, do
 		g_autoptr(BerestaSource) on = beresta_source_copy(row->source);
 		if (drop_notes(self, g_value_get_boxed(value), on, &error))
 			return TRUE;
+		if (error)
+			show_error_about(self, C_("NoteList", "The note could not be changed."), error, NULL);
+		return FALSE;
 	}
 	if (error)
 		show_error(self, error, NULL);
