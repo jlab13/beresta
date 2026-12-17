@@ -1396,13 +1396,17 @@ static NSString *separatedTable(NSString *md, NSString *note, NSRange sel) {
 		[self presentFailure:error];
 		return;
 	}
-	NSString *title			   = _note.title.length ? _note.title : T(@"New Note");
-	title					   = [[title componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:"]]
+	// the same name as the note list's export gives: no slashes or colons, at most 100 characters
+	NSString *title = _note.title.length ? _note.title : T(@"New Note");
+	title			= [[title componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:"]]
 			componentsJoinedByString:@"-"];
-	NSSavePanel *panel		   = [NSSavePanel savePanel];
-	UTType *md				   = [UTType typeWithFilenameExtension:@"md"];
-	panel.allowedContentTypes  = md ? @[ md ] : @[];
-	panel.nameFieldStringValue = [title stringByAppendingPathExtension:@"md"];
+	if (title.length > 100)
+		title = [title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:100].location];
+	NSSavePanel *panel					 = [NSSavePanel savePanel];
+	panel.canCreateDirectories			 = YES;
+	UTType *md							 = [UTType typeWithFilenameExtension:@"md"];
+	panel.allowedContentTypes			 = md ? @[ md ] : @[];
+	panel.nameFieldStringValue			 = [title stringByAppendingPathExtension:@"md"];
 	__weak BRSEditorViewController *weak = self;
 	void (^done)(NSModalResponse)		 = ^(NSModalResponse r) {
 	  if (r != NSModalResponseOK || !panel.URL)

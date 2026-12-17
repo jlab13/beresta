@@ -1140,9 +1140,17 @@ static NSMenuItem *menuItem(NSMenu *menu, NSString *title, SEL action, id target
 	if (!note.trashed)
 		menuItem(menu, note.pinned ? T(@"Unpin Note") : T(@"Pin Note"), @selector(togglePinned:), self, noteID);
 
-	NSMenu *folders = [[NSMenu alloc] initWithTitle:T(@"Move To")];
+	// a folder is left out only when every note the item moves is in it already
+	NSMenuItem *probe		  = [[NSMenuItem alloc] init];
+	probe.representedObject	  = noteID;
+	NSArray<BRSNote *> *moved = [self notesFor:probe];
+	NSMenu *folders			  = [[NSMenu alloc] initWithTitle:T(@"Move To")];
 	for (BRSFolder *f in [_library folders]) {
-		if (!note.trashed && [f.folderID isEqualToString:note.folderID])
+		BOOL allThere = YES;
+		for (BRSNote *n in moved)
+			if (n.trashed || ![f.folderID isEqualToString:n.folderID])
+				allThere = NO;
+		if (allThere)
 			continue;
 		NSMenuItem *it = menuItem(folders, f.isDefault ? T(@"Notes") : f.name, @selector(moveNoteToFolder:), self, @[ noteID, f.folderID ]);
 		it.image	   = [NSImage imageWithSystemSymbolName:@"folder" accessibilityDescription:nil];

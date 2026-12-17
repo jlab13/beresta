@@ -151,7 +151,9 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(m, T(@"Sort Notes By"), NULL, @"", 0).submenu = sort;
 	item(sort, T(@"Date Edited"), @selector(sortByUpdated:), @"", 0);
 	item(sort, T(@"Date Created"), @selector(sortByCreated:), @"", 0);
-	item(sort, T(@"Title"), @selector(sortByTitle:), @"", 0);
+	// its own key: "Title" is the Format menu's too, translated otherwise
+	item(sort, NSLocalizedStringWithDefaultValue(@"Sort by Title", @"Menu", NSBundle.mainBundle, @"Title", nil), @selector(sortByTitle:),
+			@"", 0);
 	[m addItem:NSMenuItem.separatorItem];
 	item(m, T(@"Go to Folders"), @selector(focusFolders:), @"1", cmd);
 	item(m, T(@"Go to Notes List"), @selector(focusNoteList:), @"2", cmd);
