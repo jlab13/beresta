@@ -1520,6 +1520,27 @@ TEST(attach) {
 		CHECK_EQ_INT(i, 100000);
 		fclose(in);
 	}
+	// a small image is its own thumbnail: one blob, under the file's name and size
+	const uint8_t small[] = {0x89, 'P', 'N', 'G', 9, 8, 7, 6};
+	snprintf(file, sizeof file, "%s/dot.png", tmp_dir);
+	f = fopen(file, "wb");
+	fwrite(small, 1, sizeof small, f);
+	fclose(f);
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	CHECK_OK(brs_editor_attach(ed, 0, file, "dot.png", "image/png", small, sizeof small, 1, 1));
+	CHECK_OK(brs_editor_text(ed, &text, NULL));
+	link = strstr(text, "![dot.png](blob:");
+	CHECK(link != NULL);
+	if (link)
+		memcpy(id, link + strlen("![dot.png](blob:"), BRS_ID_LEN);
+	brs_editor_close(ed);
+	CHECK_OK(brs_attachment_get(lib, id, copy_attachment, &got));
+	CHECK_EQ_STR(got.name, "dot.png");
+	CHECK_EQ_U64(got.size, sizeof small);
+	CHECK(got.has_thumb);
+	CHECK_OK(brs_id_from_hex(&bid, id));
+	CHECK_OK(brs_store_blob_get(lib->store, &bid, thumb_of, &tid));
+	CHECK(brs_id_eq(&tid, &bid));
 	brs_buf_free(&r.ui);
 	brs_lib_close(lib);
 }

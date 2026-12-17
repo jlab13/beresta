@@ -1,7 +1,9 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "api/api.h"
+#include "blob/blob.h"
 #include "md/edit.h"
 #include "md/md.h"
 #include "util/common.h"
@@ -725,6 +727,23 @@ static int add_thumb(brs_store_t *s, const void *thumb, size_t len, const char *
 	return rc;
 }
 
+// the file has exactly these bytes (a small image whose thumbnail came out the same)
+static bool file_is(const char *file, const void *data, size_t len) {
+	FILE *f = fopen(file, "rb");
+	if (!f)
+		return false;
+	bool same = true;
+	uint8_t buf[4096];
+	size_t off = 0, n;
+	while (same && (n = fread(buf, 1, sizeof buf, f)) > 0) {
+		same = off + n <= len && !memcmp(buf, (const uint8_t *)data + off, n);
+		off += n;
+	}
+	same = same && !ferror(f) && off == len;
+	fclose(f);
+	return same;
+}
+
 int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char *name, const char *mime, const void *thumb,
 		size_t thumb_len, uint32_t width, uint32_t height) {
 	if (!file || !name || !mime || (!thumb && thumb_len))
@@ -734,7 +753,12 @@ int brs_editor_attach(brs_editor_t *ed, size_t pos, const char *file, const char
 	BRS_TRY(unit_to_cp(ed, pos, &cp));
 	brs_store_t *s = ed->doc->lib->store;
 	brs_id_t thumb_id, id;
-	if (thumb_len)
+	// blobs are named by their content: a thumbnail that is the file byte for byte would be the
+	// file's blob, added first under the thumbnail's name and without the size. Such a file is its
+	// own thumbnail
+	if (thumb_len && file_is(file, thumb, thumb_len))
+		BRS_TRY(brs_blob_id(ed->doc->lib->key, thumb, thumb_len, &thumb_id));
+	else if (thumb_len)
 		BRS_TRY(add_thumb(s, thumb, thumb_len, name, &thumb_id));
 	BRS_TRY(brs_store_blob_add(s, file, mime, name, thumb_len ? &thumb_id : NULL, width, height, &id));
 	brs_buf_t link		  = BRS_BUF_INIT;
