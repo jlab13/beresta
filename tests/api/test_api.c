@@ -1534,6 +1534,35 @@ static int append_edit(brs_lib_t *lib, const char *note, const char *ins) {
 	return rc;
 }
 
+// rich text: the Markdown once through cb; BRS_DONE and nothing, or the plain text when asked
+static void html_text(void *arg, const char *md, size_t len) {
+	brs_buf_t *b = arg;
+	brs_buf_append(b, md, len);
+	brs_buf_cstr(b);
+}
+
+static int html_image(void *arg, const struct brs_html_image_t *im) {
+	int *n = arg;
+	(*n)++;
+	return im->len == 3 && !strcmp(im->mime, "image/png") && strstr(im->placeholder, "END") ? BRS_OK : BRS_ERR_INVALID;
+}
+
+TEST(md_from_html) {
+	brs_buf_t b		 = BRS_BUF_INIT;
+	const char *html = "<p>a <b>b</b></p><img src=\"data:image/png;base64,QUJD\">";
+	int n			 = 0;
+	CHECK_EQ_INT(brs_md_from_html(html, strlen(html), 0, html_image, &n, html_text, &b), BRS_OK);
+	CHECK_EQ_STR((const char *)b.data, "a **b**\nBRSIMAGE0END\n");
+	CHECK_EQ_INT(n, 1);
+	brs_buf_reset(&b);
+	CHECK_EQ_INT(brs_md_from_html("<p>x</p>", 8, 0, NULL, NULL, html_text, &b), BRS_DONE);
+	CHECK_EQ_INT(b.len, 0);
+	CHECK_EQ_INT(brs_md_from_html("<p>x</p>", 8, BRS_HTML_PLAIN, NULL, NULL, html_text, &b), BRS_DONE);
+	CHECK_EQ_STR((const char *)b.data, "x\n");
+	CHECK_EQ_INT(brs_md_from_html("", 0, 4, NULL, NULL, html_text, &b), BRS_ERR_INVALID);
+	brs_buf_free(&b);
+}
+
 TEST(note_dates) {
 	brs_lib_t *a = open_lib("dates_a"), *b = open_lib("dates_b");
 	CHECK(a && b);
@@ -1998,6 +2027,7 @@ int main(void) {
 	RUN(editor_shared);
 	RUN(editor_undo_range);
 	RUN(attach);
+	RUN(md_from_html);
 	RUN(note_dates);
 	RUN(sync_worker);
 	RUN(sync_restore);

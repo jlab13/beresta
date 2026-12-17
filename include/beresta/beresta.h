@@ -480,6 +480,44 @@ int brs_lib_cache_trim(brs_lib_t *lib, uint64_t max_bytes);
 
 
 /* =========================================================
+ * rich text: HTML -> Markdown
+ *
+ * Paste (the pasteboard's HTML, or RTF the platform made HTML of) and import (the bodies of Apple
+ * Notes) read the same on every platform: the core makes the Markdown. A pure function, no
+ * library needed; any thread. Headings h1 "# ", h2 "## ", h3..h6 "### "; bold, italic, strike
+ * and code from tags and from CSS (font-weight, font-style, line-through, a monospaced
+ * font-family: what Google Docs and Word write); pre or a line all in code a fenced block; links
+ * http(s) and mailto; lists nested at the parent's content column, checkboxes as tasks;
+ * blockquote; hr; tables aligned as brs_editor_table() aligns them. Scripts, styles, svg, forms
+ * and pictures from addresses are dropped; nothing is fetched.
+ * ========================================================= */
+
+// a picture an HTML holds as a data: URL, in place of which brs_md_from_html wrote a placeholder
+struct brs_html_image_t {
+	const char *mime;		 // "image/png", lower case
+	const void *data;		 // decoded bytes
+	size_t len;				 // > 0
+	const char *placeholder; // the exact text in the Markdown that stands for it (on a line of its own)
+};
+// a non-zero return stops the conversion: brs_md_from_html returns it
+typedef int (*brs_html_image_cb)(void *BRS_NULLABLE arg, const struct brs_html_image_t *image);
+
+// flags of brs_md_from_html: when it shows nothing Markdown would (BRS_DONE), still hand over its
+// text: the lines as they show, without Markdown or escapes (an import has nothing else to use)
+#define BRS_HTML_PLAIN 1u
+
+// the Markdown of an HTML fragment or document (UTF-8; a BOM or another charset is the caller's
+// to convert; bytes that are not UTF-8 become U+FFFD), handed to cb once: no blank lines at
+// either end, a line break after the last line. BRS_DONE if it shows nothing Markdown would, or
+// all its text is code (paste the plain text instead): cb is not called then, unless flags has
+// BRS_HTML_PLAIN. images may be NULL (pictures dropped); with images, a picture makes it
+// Markdown. Malformed HTML is read as browsers would, best effort. BRS_ERR_RANGE over 64 MiB,
+// BRS_ERR_INVALID for unknown flags
+int brs_md_from_html(const char *html, size_t len, unsigned flags, brs_html_image_cb BRS_NULLABLE images, void *BRS_NULLABLE arg,
+		void (*cb)(void *BRS_NULLABLE arg, const char *md, size_t md_len), void *BRS_NULLABLE out_arg);
+
+
+/* =========================================================
  * sync
  *
  * The sync engine reads and writes encrypted objects on a storage (docs/design.md §8, §10). It

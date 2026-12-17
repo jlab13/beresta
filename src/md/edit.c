@@ -1883,6 +1883,8 @@ static uint32_t text_width(const uint8_t *s, uint32_t a, uint32_t b) {
 	return w + cw;
 }
 
+uint32_t brs_md_text_width(const char *s, size_t len) { return len > UINT32_MAX ? 0 : text_width((const uint8_t *)s, 0, (uint32_t)len); }
+
 // the cells of line L into t->tmp; whether it has a pipe
 static int split_row(const struct ed *e, const struct line *L, struct table *t, bool *pipe) {
 	const uint8_t *s = e->s;
