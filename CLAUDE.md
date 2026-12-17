@@ -8,6 +8,8 @@ to the user in Ukrainian; docs/ and README.md are in Ukrainian, code and comment
 - `docs/design.md`: the architecture and every decision (the user's marked **(К)**: don't
   change those unless asked). `docs/format.md`: the binary formats (ops, CRDT, storage objects,
   blobs, the local database). `docs/relay.md`: the relay protocol.
+- `docs/ui.md`: the UI contract (behaviour, keys for macOS and Linux, menus, strings, sizes) that
+  both the macOS app and the future GTK app follow; update it with every UI change.
 - The user put Claude in charge of everything (2026-12-16; the UI too, in its absence). Decisions
   made on the way go into docs/design.md §11 with the reason; the app's architecture is §13.
 
