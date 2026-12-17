@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- the sync of one library (docs/design.md §14): relocatable, at
+     /net/jlab13/beresta/sync/<the library's namespace> (core/settings.h), so a test library
+     (its key in a file) never syncs with the storage of the real one. The secrets (the S3 secret key,
+     the WebDAV password) are in the keyring, never here (core/keyring.h) -->
+<schemalist gettext-domain="beresta">
+  <enum id="net.jlab13.beresta.StorageKind">
+    <value nick="none" value="0"/>
+    <value nick="folder" value="1"/>
+    <value nick="s3" value="2"/>
+    <value nick="webdav" value="3"/>
+    <value nick="relay" value="4"/>
+  </enum>
+  <schema id="net.jlab13.beresta.sync">
+    <key name="kind" enum="net.jlab13.beresta.StorageKind">
+      <default>'none'</default>
+      <summary>The kind of storage that the library syncs through (none: sync is off)</summary>
+    </key>
+    <key name="folder-path" type="s">
+      <default>''</default>
+      <summary>The folder that the devices share (dir:)</summary>
+    </key>
+    <key name="s3-bucket" type="s">
+      <default>''</default>
+      <summary>The S3 bucket</summary>
+    </key>
+    <key name="s3-prefix" type="s">
+      <default>''</default>
+      <summary>The folder inside the S3 bucket</summary>
+    </key>
+    <key name="s3-endpoint" type="s">
+      <default>''</default>
+      <summary>The S3 endpoint (empty: AWS itself)</summary>
+    </key>
+    <key name="s3-region" type="s">
+      <default>''</default>
+      <summary>The S3 region (empty: us-east-1)</summary>
+    </key>
+    <key name="s3-access-key" type="s">
+      <default>''</default>
+      <summary>The S3 access key ID (its secret is in the keyring)</summary>
+    </key>
+    <key name="webdav-url" type="s">
+      <default>''</default>
+      <summary>The address of the WebDAV folder, as the user typed it</summary>
+    </key>
+    <key name="webdav-user" type="s">
+      <default>''</default>
+      <summary>The WebDAV user (the password is in the keyring)</summary>
+    </key>
+    <key name="relay-host" type="s">
+      <default>''</default>
+      <summary>The address of the Beresta relay</summary>
+    </key>
+    <key name="allow-insecure" type="b">
+      <default>false</default>
+      <summary>Whether WebDAV and the relay may use plain http to a host that is not this computer</summary>
+    </key>
+    <key name="last-sync" type="x">
+      <default>0</default>
+      <summary>When a round last went well (ms since 1970, 0: never)</summary>
+    </key>
+    <key name="last-compact" type="x">
+      <default>0</default>
+      <summary>When a round last compacted the storage (ms since 1970, 0: never)</summary>
+    </key>
+  </schema>
+</schemalist>

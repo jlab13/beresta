@@ -1,0 +1,38 @@
+/* the Linux app's own strings of sync (sync/): "this computer" and "keyring" for the macOS texts that name the Mac and its Keychain (docs/ui.md §8.3), the titles of the form's rows, the relative dates */
+"Start fresh on this computer. You will get a recovery key to keep." = "Почати з чистого аркуша на цьому комп’ютері. Ви отримаєте ключ відновлення, який треба зберегти.";
+"This key unlocks your notes. Save it now: it adds a device when this computer is not at hand, and it brings your notes back if this computer is lost. Beresta has no copy and cannot restore it." = "Цей ключ відмикає ваші нотатки. Збережіть його зараз: з ним можна додати пристрій, коли цього комп’ютера немає під рукою, і повернути нотатки, якщо комп’ютер загубиться. У Beresta немає копії ключа, і відновити його вона не зможе.";
+"Choose where your devices meet. Every device gets the same storage; it keeps only encrypted data. You can do this later in Preferences too." = "Оберіть, де зустрічатимуться ваші пристрої. Усі пристрої під’єднуються до одного сховища, і воно зберігає лише зашифровані дані. Це можна зробити й пізніше в Параметрах.";
+"Not Now: This Computer Only" = "Не зараз: лише цей комп’ютер";
+"On a device that has your notes, choose “Add Another Device…” in Beresta's menu, then drop a screenshot of its QR code here or paste its text. You can also type your recovery key." = "На пристрої з вашими нотатками оберіть «Додати інший пристрій…» у меню Beresta, а тоді перетягніть сюди знімок екрана з його QR-кодом або вставте його текст. Можна також ввести ключ відновлення.";
+"On a device that has your notes, choose “Add Another Device…” in Beresta's menu, then copy its text and paste it here. You can also type your recovery key." = "На пристрої з вашими нотатками оберіть «Додати інший пристрій…» у меню Beresta, а тоді скопіюйте його текст і вставте сюди. Можна також ввести ключ відновлення.";
+"This code was made by a newer version of Beresta. Update the app on this computer." = "Цей код створила новіша версія Beresta. Оновіть застосунок на цьому комп’ютері.";
+"The storage refused the credentials. Check them in Preferences." = "Сховище не прийняло облікові дані. Перевірте їх у Параметрах.";
+"The history of this computer forked while syncing. Beresta will try again later." = "Під час синхронізації історія цього комп’ютера розійшлася. Beresta спробує пізніше.";
+"%d min ago" = "%d хв тому";
+"%d hr ago" = "%d год тому";
+"%lu day ago|%lu days ago" = "%lu день тому|%lu дні тому|%lu днів тому";
+"Sync is off: the notes are on this computer only." = "Синхронізацію вимкнено: нотатки є лише на цьому комп’ютері.";
+"Beresta encrypts the notes on this computer and keeps them in a storage that your devices share. You choose the storage; it never sees what your notes say." = "Beresta шифрує нотатки на цьому комп’ютері і зберігає їх у сховищі, спільному для ваших пристроїв. Сховище обираєте ви, і воно ніколи не бачить, що написано в нотатках.";
+"With this key your notes open on a new device, or on this computer again if it is lost or replaced. Beresta has no copy of it and cannot restore it for you." = "З цим ключем ваші нотатки відкриються на новому пристрої або знову на цьому комп’ютері, якщо його загублено чи замінено. У Beresta немає копії ключа, і відновити його вона не зможе.";
+"On the new device, open Beresta and choose “Join an Existing Library”. Drop a screenshot of this code there, or copy the text below and paste it." = "На новому пристрої відкрийте Beresta й оберіть «Приєднатися до наявної бібліотеки». Перетягніть туди знімок екрана з цим кодом або скопіюйте текст нижче й вставте його.";
+
+/* the folder storage: services that Linux has (no iCloud Drive) */
+"Folder: Syncthing, Dropbox, Nextcloud" = "Тека: Syncthing, Dropbox, Nextcloud";
+"A folder that another service keeps in sync: Syncthing, Dropbox, Nextcloud. Every device picks the same folder. Everything Beresta puts there is encrypted." = "Тека, яку синхронізує інша служба: Syncthing, Dropbox, Nextcloud. Кожен пристрій обирає ту саму теку. Усе, що Beresta туди кладе, зашифровано.";
+"The new device needs the same folder, kept in sync by Syncthing, Dropbox or another service. If its path there differs, choose it when joining." = "Новому пристрою потрібна та сама тека, яку синхронізує Syncthing, Dropbox чи інша служба. Якщо шлях до неї там інший, оберіть її під час приєднання.";
+"Cloudflare R2, Backblaze B2, MinIO or Amazon S3. Leave Endpoint empty for Amazon. The keys stay in this computer's keyring; the storage sees only encrypted data." = "Cloudflare R2, Backblaze B2, MinIO чи Amazon S3. Для Amazon залиште Endpoint порожнім. Ключі зберігаються у в’язці ключів цього комп’ютера; сховище бачить лише зашифровані дані.";
+"Nextcloud, Synology, Koofr or another WebDAV server. The password stays in this computer's keyring; the server sees only encrypted data." = "Nextcloud, Synology, Koofr чи інший сервер WebDAV. Пароль зберігається у в’язці ключів цього комп’ютера; сервер бачить лише зашифровані дані.";
+"Without a storage, the notes stay on this computer only." = "Без сховища нотатки лишаються тільки на цьому комп’ютері.";
+
+/* the titles of the form's rows (AdwEntryRow: no colon) */
+"Folder" = "Тека";
+"Bucket" = "Бакет";
+"Prefix" = "Префікс";
+"Endpoint" = "Endpoint";
+"Region" = "Регіон";
+"Access Key ID" = "Ключ доступу (ID)";
+"Secret Access Key" = "Секретний ключ";
+"Server" = "Сервер";
+"User" = "Користувач";
+"Password" = "Пароль";
+"Address" = "Адреса";
