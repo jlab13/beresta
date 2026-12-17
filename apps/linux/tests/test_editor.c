@@ -6,6 +6,10 @@
 
 #include <string.h>
 
+#ifdef BERESTA_HAVE_SPELLING
+#include <libspelling.h>
+#endif
+
 #include "app/actions.h"
 #include "editor/editor_view.h"
 #include "editor/find_bar.h"
@@ -725,6 +729,63 @@ static void test_paste_flow(void) {
 }
 
 
+#ifdef BERESTA_HAVE_SPELLING
+// whether the character at offset has libspelling's underline
+static gboolean misspelled_at(Fixture *f, int offset) {
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_offset(gtk_text_view_get_buffer(f->view), &it, offset);
+	GSList *tags		= gtk_text_iter_get_tags(&it);
+	gboolean misspelled = FALSE;
+	for (GSList *l = tags; l; l = l->next) {
+		PangoUnderline underline;
+		gboolean set;
+		g_object_get(l->data, "underline", &underline, "underline-set", &set, NULL);
+		misspelled |= set && (underline == PANGO_UNDERLINE_ERROR || underline == PANGO_UNDERLINE_ERROR_LINE);
+	}
+	g_slist_free(tags);
+	return misspelled;
+}
+
+typedef struct {
+	Fixture *f;
+	int at;
+} SpellAt;
+
+static gboolean is_misspelled(gpointer data) {
+	SpellAt *s = data;
+	return misspelled_at(s->f, s->at);
+}
+#endif
+
+// code, tags and addresses are not words of a language: the spell checker skips them
+static void test_spelling_skips_markup(void) {
+#ifdef BERESTA_HAVE_SPELLING
+	spelling_init();
+	SpellingChecker *checker = spelling_checker_get_default();
+	if (!spelling_provider_supports_language(spelling_provider_get_default(), "en_US")) {
+		g_test_skip("no en_US dictionary");
+		return;
+	}
+	g_autofree char *was = g_strdup(spelling_checker_get_language(checker));
+	spelling_checker_set_language(checker, "en_US");
+	//                       0         1         2         3         4
+	//                       01234567890123456789012345678901234567890123456789
+	Fixture *f = fixture_new("Text `wrongg` #wrongg https://x.com/wrongg wrongg end");
+	// the plain word is checked (the checker runs at a low priority, in a while; never the word
+	// at the caret, which a new text leaves at its end)
+	SpellAt last = {f, 44};
+	g_assert_true(test_wait_until(is_misspelled, &last, 3000));
+	g_assert_false(misspelled_at(f, 7));
+	g_assert_false(misspelled_at(f, 16));
+	g_assert_false(misspelled_at(f, 37));
+	fixture_free(f);
+	if (was)
+		spelling_checker_set_language(checker, was);
+#else
+	g_test_skip("built without libspelling");
+#endif
+}
+
 int main(int argc, char **argv) {
 	test_init(&argc, &argv);
 	g_test_add_func("/editor/mirror-random", test_mirror_random);
@@ -744,5 +805,6 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/separated-table", test_separated_table);
 	g_test_add_func("/editor/paste-text", test_paste_text);
 	g_test_add_func("/editor/paste-flow", test_paste_flow);
+	g_test_add_func("/editor/spelling-skips-markup", test_spelling_skips_markup);
 	return g_test_run();
 }

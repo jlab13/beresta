@@ -1798,6 +1798,14 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	gtk_text_view_set_top_margin(self->view, BERESTA_EDITOR_MARGIN_TOP);
 	gtk_text_view_set_bottom_margin(self->view, BERESTA_EDITOR_MARGIN_TOP);
 	gtk_text_view_set_input_hints(self->view, GTK_INPUT_HINT_SPELLCHECK);
+	// the spell checker before the styles: it learns the no-spell-check tag only from the tag
+	// table's tag-added, so a tag made before it would leave code, tags and addresses checked
+#ifdef BERESTA_HAVE_SPELLING
+	self->spelling = spelling_text_buffer_adapter_new(buffer, spelling_checker_get_default());
+	gtk_text_view_set_extra_menu(self->view, spelling_text_buffer_adapter_get_menu_model(self->spelling));
+	gtk_widget_insert_action_group(GTK_WIDGET(self->view), "spelling", G_ACTION_GROUP(self->spelling));
+	spelling_text_buffer_adapter_set_enabled(self->spelling, FALSE);
+#endif
 	self->style = beresta_editor_style_new(self->view, G_CALLBACK(style_changed), self);
 	beresta_text_view_set_style(BERESTA_TEXT_VIEW(self->view), self->style);
 	gtk_text_view_set_pixels_below_lines(self->view, (int)round(0.15 * beresta_editor_style_font_size(self->style)));
@@ -1821,13 +1829,6 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
 	g_signal_connect(click, "pressed", G_CALLBACK(on_click_pressed), self);
 	gtk_widget_add_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(click));
-
-#ifdef BERESTA_HAVE_SPELLING
-	self->spelling = spelling_text_buffer_adapter_new(buffer, spelling_checker_get_default());
-	gtk_text_view_set_extra_menu(self->view, spelling_text_buffer_adapter_get_menu_model(self->spelling));
-	gtk_widget_insert_action_group(GTK_WIDGET(self->view), "spelling", G_ACTION_GROUP(self->spelling));
-	spelling_text_buffer_adapter_set_enabled(self->spelling, FALSE);
-#endif
 
 	self->clipboard			= gtk_widget_get_clipboard(GTK_WIDGET(self->view));
 	self->clipboard_handler = g_signal_connect(self->clipboard, "changed", G_CALLBACK(on_clipboard_changed), self);

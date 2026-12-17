@@ -59,6 +59,9 @@ apps/linux/build.sh test       # тести (кожен на власному Xv
 apps/linux/build.sh run        # запуск на окремій тестовій бібліотеці (build/linux/testlib)
 ```
 
+Правопис перевіряє libspelling словниками enchant: українською — `sudo apt install hunspell-uk`,
+мова — з локалі або з контекстного меню поля.
+
 Ключ справжньої бібліотеки застосунок тримає в keyring (libsecret). `cmake --install build`
 ставить його разом із `.desktop`, іконками, схемами GSettings і перекладом.
 
