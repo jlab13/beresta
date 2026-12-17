@@ -63,10 +63,10 @@ static NSString *notesBody(void) {
 	NSMutableArray<BRSNotesImage *> *images = [NSMutableArray array];
 	NSString *md							= BRSMarkdownFromNotesHTML(notesBody(), images);
 	XCTAssertTrue([md hasPrefix:@"# Покупки\nмолоко **2** л\n\n- хліб\n- сир\n"], @"%@", md);
-	NSString *line = [NSString stringWithFormat:@"\n%@\n", BRSNotesImagePlaceholder(0)];
+	XCTAssertEqual(images.count, 1u);
+	NSString *line = [NSString stringWithFormat:@"\n%@\n", images.firstObject.placeholder];
 	XCTAssertTrue([md containsString:line], @"%@", md);
 	XCTAssertTrue([md hasSuffix:@"```\nmake test\n```"], @"%@", md);
-	XCTAssertEqual(images.count, 1u);
 	XCTAssertEqualObjects(images[0].mime, @"image/png");
 	XCTAssertTrue(images[0].data.length > 8);
 	// no formatting: the plain text

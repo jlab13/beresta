@@ -1,5 +1,7 @@
 #import "Editor/BRSPasteMarkdown.h"
 
+#include <beresta/beresta.h>
+
 typedef NS_OPTIONS(unsigned, BRSRunStyle) {
 	BRSRunBold	 = 1 << 0,
 	BRSRunItalic = 1 << 1,
@@ -464,10 +466,8 @@ NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
 
 /* ==== the pasteboard ==== */
 
-// HTML without what the importer would load: pictures, frames, style sheets, scripts. nil if it
-// does not parse
-static NSData *_Nullable inertHTML(NSData *html) {
-	// browsers write UTF-8 (UTF-16 with a byte order mark): tidy would guess Latin-1 from bytes
+// HTML as UTF-8 without a byte order mark: browsers write UTF-8 (UTF-16 with a byte order mark)
+static NSData *_Nullable utf8HTML(NSData *html) {
 	NSString *text	 = nil;
 	const uint8_t *b = html.bytes;
 	if (html.length >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)))
@@ -476,50 +476,51 @@ static NSData *_Nullable inertHTML(NSData *html) {
 		text = [[NSString alloc] initWithData:html encoding:NSUTF8StringEncoding];
 	if (!text)
 		text = [[NSString alloc] initWithData:html encoding:NSWindowsCP1252StringEncoding];
-	NSXMLDocument *doc = text ? [[NSXMLDocument alloc] initWithXMLString:text options:NSXMLDocumentTidyHTML error:NULL] : nil;
-	if (!doc)
-		return nil;
-	NSString *elements = @"//*[local-name()='img' or local-name()='picture' or local-name()='source' or local-name()='video' or "
-						 @"local-name()='audio' or local-name()='iframe' or local-name()='frame' or local-name()='frameset' or "
-						 @"local-name()='object' or local-name()='embed' or local-name()='link' or local-name()='script' or "
-						 @"local-name()='style' or local-name()='meta' or local-name()='base' or local-name()='svg' or "
-						 @"local-name()='input' or local-name()='form' or local-name()='button' or local-name()='select' or "
-						 @"local-name()='textarea' or local-name()='canvas' or local-name()='template']";
-	for (NSXMLNode *n in [doc nodesForXPath:elements error:NULL] ?: @[])
-		[n detach];
-	NSString *attributes = @"//@*[local-name()='src' or local-name()='srcset' or local-name()='background' or local-name()='poster' or "
-						   @"local-name()='data' or contains(., 'url(') or starts-with(local-name(), 'on')]";
-	for (NSXMLNode *n in [doc nodesForXPath:attributes error:NULL] ?: @[])
-		[n detach];
-	doc.characterEncoding = @"UTF-8";
-	return doc.XMLData;
+	if ([text hasPrefix:@"\uFEFF"])
+		text = [text substringFromIndex:1];
+	return [text dataUsingEncoding:NSUTF8StringEncoding];
 }
 
-NSAttributedString *BRSAttributedStringFromHTML(NSData *html) {
-	NSData *data = inertHTML(html);
-	if (!data)
-		return nil;
-	NSDictionary *options = @{
-		NSDocumentTypeDocumentOption : NSHTMLTextDocumentType,
-		NSCharacterEncodingDocumentOption : @(NSUTF8StringEncoding),
-		NSTimeoutDocumentOption : @2,
-	};
-	return [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+static void collect(void *arg, const char *md, size_t len) {
+	NSString *s = [[NSString alloc] initWithBytes:md length:len encoding:NSUTF8StringEncoding];
+	if (s)
+		[(__bridge NSMutableString *)arg appendString:s];
 }
 
-static NSAttributedString *_Nullable richText(NSPasteboard *pb) {
-	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeRTFD, NSPasteboardTypeRTF, NSPasteboardTypeHTML ]];
+NSString *BRSMarkdownFromHTML(NSData *html, unsigned flags, brs_html_image_cb images, void *arg, int *status) {
+	NSData *utf8		 = utf8HTML(html);
+	NSMutableString *out = [NSMutableString string];
+	int rc = utf8 ? brs_md_from_html(utf8.bytes, utf8.length, flags, images, arg, collect, (__bridge void *)out) : BRS_ERR_CORRUPT;
+	if (status)
+		*status = rc;
+	if (rc < 0 || (rc == BRS_DONE && !(flags & BRS_HTML_PLAIN)))
+		return nil;
+	return out;
+}
+
+// the Markdown of the pasteboard's rich text: HTML through the core (as on every platform), RTF
+// through AppKit's reader. nil if it shows nothing Markdown would
+static NSString *_Nullable richMarkdown(NSPasteboard *pb) {
+	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeHTML, NSPasteboardTypeRTFD, NSPasteboardTypeRTF ]];
 	NSData *data		  = type ? [pb dataForType:type] : nil;
 	if (!data)
 		return nil;
-	NSDictionary *options = nil;
-	if ([type isEqualToString:NSPasteboardTypeRTFD])
-		options = @{NSDocumentTypeDocumentOption : NSRTFDTextDocumentType};
-	else if ([type isEqualToString:NSPasteboardTypeRTF])
-		options = @{NSDocumentTypeDocumentOption : NSRTFTextDocumentType};
-	else
-		return BRSAttributedStringFromHTML(data);
-	return [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+	if ([type isEqualToString:NSPasteboardTypeHTML])
+		return BRSMarkdownFromHTML(data, 0, NULL, NULL, NULL);
+	NSDictionary *options =
+			@{NSDocumentTypeDocumentOption : [type isEqualToString:NSPasteboardTypeRTFD] ? NSRTFDTextDocumentType : NSRTFTextDocumentType};
+	NSAttributedString *rich = [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+	return rich ? BRSMarkdownFromAttributedString(rich) : nil;
+}
+
+// the text of the pasteboard's rich text, for a pasteboard without a plain string
+static NSString *_Nullable richString(NSPasteboard *pb) {
+	NSData *html = [pb dataForType:NSPasteboardTypeHTML];
+	if (html)
+		return BRSMarkdownFromHTML(html, BRS_HTML_PLAIN, NULL, NULL, NULL);
+	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeRTFD, NSPasteboardTypeRTF ]];
+	NSData *data		  = type ? [pb dataForType:type] : nil;
+	return data ? [[NSAttributedString alloc] initWithData:data options:@{} documentAttributes:NULL error:NULL].string : nil;
 }
 
 static NSString *unixLines(NSString *s) {
@@ -531,17 +532,14 @@ NSString *BRSPasteTextFromPasteboard(NSPasteboard *pb, BOOL plain) {
 	NSString *string = [pb stringForType:NSPasteboardTypeString];
 	NSString *md	 = nil;
 	if (!plain) {
-		NSAttributedString *rich = richText(pb);
-		md						 = rich ? BRSMarkdownFromAttributedString(rich) : nil;
+		md = richMarkdown(pb);
 		// the importers end the last paragraph: the copied text may not have
 		if (md && ![string hasSuffix:@"\n"] && ![string hasSuffix:@"\r"])
 			while ([md hasSuffix:@"\n"] && ![md hasSuffix:@"```\n"])
 				md = [md substringToIndex:md.length - 1];
 	}
-	if (!md && !string) {
-		NSAttributedString *rich = richText(pb);
-		string					 = rich.string;
-	}
+	if (!md && !string)
+		string = richString(pb);
 	NSString *text = md ?: string;
 	return text.length ? unixLines(text) : nil;
 }

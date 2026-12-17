@@ -47,46 +47,23 @@ static int64_t msOf(id v) { return [v isKindOfClass:NSNumber.class] ? (int64_t)[
 
 /* ==== the body ==== */
 
-NSString *BRSNotesImagePlaceholder(NSUInteger i) { return [NSString stringWithFormat:@"BRSNOTESIMAGE%luEND", (unsigned long)i]; }
+static int addImage(void *arg, const struct brs_html_image_t *image) {
+	NSMutableArray<BRSNotesImage *> *images = (__bridge NSMutableArray *)arg;
+	BRSNotesImage *it						= [[BRSNotesImage alloc] init];
+	it.data									= [NSData dataWithBytes:image->data length:image->len];
+	it.mime									= @(image->mime);
+	it.placeholder							= @(image->placeholder);
+	[images addObject:it];
+	return BRS_OK;
+}
 
 NSString *BRSMarkdownFromNotesHTML(NSString *html, NSMutableArray<BRSNotesImage *> *images) {
-	// the pictures Notes puts in the body as data: URLs become placeholders (the HTML importer
-	// would drop them), each a paragraph of its own
-	static NSRegularExpression *img;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-	  img = [NSRegularExpression
-			  regularExpressionWithPattern:@"<img\\b[^>]*?\\bsrc\\s*=\\s*[\"']data:([a-z0-9.+/-]+);base64,([^\"']*)[\"'][^>]*>"
-								   options:NSRegularExpressionCaseInsensitive
-									 error:NULL];
-	});
-	NSMutableString *body = [NSMutableString string];
-	__block NSUInteger at = 0, n = 0;
-	[img enumerateMatchesInString:html
-						  options:0
-							range:NSMakeRange(0, html.length)
-					   usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
-						 [body appendString:[html substringWithRange:NSMakeRange(at, m.range.location - at)]];
-						 at			  = NSMaxRange(m.range);
-						 NSData *data = [[NSData alloc] initWithBase64EncodedString:[html substringWithRange:[m rangeAtIndex:2]]
-																			options:NSDataBase64DecodingIgnoreUnknownCharacters];
-						 if (!data.length)
-							 return;
-						 BRSNotesImage *image = [[BRSNotesImage alloc] init];
-						 image.data			  = data;
-						 image.mime			  = [html substringWithRange:[m rangeAtIndex:1]].lowercaseString;
-						 [images addObject:image];
-						 [body appendFormat:@"<div>%@</div>", BRSNotesImagePlaceholder(n++)];
-					   }];
-	[body appendString:[html substringFromIndex:at]];
-
-	NSAttributedString *text = BRSAttributedStringFromHTML([body dataUsingEncoding:NSUTF8StringEncoding]);
-	if (!text)
-		return @"";
-	NSString *md = BRSMarkdownFromAttributedString(text);
-	if (!md)
-		md = [text.string stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\n"];
-	md = [md stringByReplacingOccurrencesOfString:@"\u00A0" withString:@" "];
+	// the core turns the pictures Notes puts in the body as data: URLs into placeholders, each on
+	// a line of its own; with nothing formatted, the plain text
+	NSString *md = BRSMarkdownFromHTML([html dataUsingEncoding:NSUTF8StringEncoding], BRS_HTML_PLAIN, images ? addImage : NULL,
+						   (__bridge void *)images, NULL)
+						   ?: @"";
+	md			 = [md stringByReplacingOccurrencesOfString:@"\u00A0" withString:@" "];
 	return [md stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
@@ -163,7 +140,7 @@ static NSString *extensionFor(NSString *mime) {
 			break;
 		}
 		NSString *text		= [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
-		const NSRange place = [text rangeOfString:BRSNotesImagePlaceholder(i)];
+		const NSRange place = [text rangeOfString:images[i].placeholder];
 		if (place.location == NSNotFound)
 			continue;
 		BRSNotesImage *image = images[i];

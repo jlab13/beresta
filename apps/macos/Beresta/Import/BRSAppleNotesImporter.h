@@ -33,13 +33,12 @@ NS_ASSUME_NONNULL_BEGIN
 @interface BRSNotesImage : NSObject
 @property(copy) NSData *data;
 @property(copy) NSString *mime;
+@property(copy) NSString *placeholder; // the text in the Markdown that stands for it, on a line of its own
 @end
 
 // the Markdown of a body; its pictures are placeholders on lines of their own, given back in
 // images (in order) and replaced by BRSAppleNotesImporter with the attachments
 NSString *BRSMarkdownFromNotesHTML(NSString *html, NSMutableArray<BRSNotesImage *> *_Nullable images);
-// the placeholder of picture i in that Markdown
-NSString *BRSNotesImagePlaceholder(NSUInteger i);
 
 @interface BRSAppleNotesImporter : NSObject
 // what was imported is kept in the standard defaults, per library
