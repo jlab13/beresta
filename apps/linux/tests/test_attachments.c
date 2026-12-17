@@ -461,6 +461,14 @@ static guint32 pixel_at(GtkWidget *window, int x, int y) {
 	return px;
 }
 
+// the pixel of the window at the middle of a box (mid: where)
+static guint32 box_pixel(Harness *h, GtkWidget *box, graphene_point_t *mid) {
+	graphene_rect_t b = bounds(h, box);
+	g_assert_true(gtk_widget_compute_point(GTK_WIDGET(h->view), h->window,
+			&GRAPHENE_POINT_INIT(b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2), mid));
+	return pixel_at(h->window, (int)mid->x, (int)mid->y);
+}
+
 /* A box stays drawn when the text view changes its adjustments while it draws: the layer must
  * not be flagged for a new allocation in the middle of the frame (GTK then skips drawing it,
  * "without a current allocation", and nothing draws it again: the room stays empty). */
@@ -489,6 +497,119 @@ static void test_changed_while_drawn(void) {
 	gtk_widget_queue_draw(GTK_WIDGET(h->view));
 	test_spin(200);
 	g_assert_cmpuint(pixel_at(h->window, (int)mid.x, (int)mid.y), ==, before);
+	harness_free(h);
+}
+
+/* Whatever flags the layer or a box for an allocation while the text view draws (GTK then
+ * skips it, "without a current allocation", and keeps drawing its parent without it), the box
+ * is drawn again by the next frame at worst. */
+static GtkWidget *lost_widget;
+
+static void lose_allocation(GtkTextView *view) { gtk_widget_queue_allocate(lost_widget); }
+
+static void lose_size(GtkTextView *view) { gtk_widget_queue_resize(lost_widget); }
+
+static void check_lost(gboolean layer, void (*hook)(GtkTextView *)) {
+	Harness *h			   = harness_new("Photo: ", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	attach(h, 7, photo, "photo.png", "image/png");
+	settle(h);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	graphene_point_t mid;
+	guint32 before = box_pixel(h, views->pdata[0], &mid);
+	g_assert_cmpuint(before, !=, pixel_at(h->window, 5, 5));
+
+	lost_widget				  = layer ? gtk_widget_get_parent(views->pdata[0]) : views->pdata[0];
+	test_expected_warning	  = "without a current allocation";
+	test_expected_warnings	  = 0;
+	PROBE_VIEW(h->view)->hook = hook;
+	gtk_widget_queue_draw(GTK_WIDGET(h->view));
+	g_assert_true(test_wait_until(hook_ran, h->view, 2000));
+	test_spin(200);
+	// GTK did skip it (else the test proves nothing)
+	g_assert_cmpint(test_expected_warnings, >=, 1);
+	test_expected_warning = NULL;
+	g_assert_cmpuint(pixel_at(h->window, (int)mid.x, (int)mid.y), ==, before);
+	// and it stays: the text view drawn again, the caret's blink
+	gtk_widget_queue_draw(GTK_WIDGET(h->view));
+	test_spin(200);
+	g_assert_cmpuint(pixel_at(h->window, (int)mid.x, (int)mid.y), ==, before);
+	lost_widget = NULL;
+	harness_free(h);
+}
+
+static void test_lost_allocation(void) {
+	check_lost(TRUE, lose_allocation);
+	check_lost(TRUE, lose_size);
+	check_lost(FALSE, lose_allocation);
+	check_lost(FALSE, lose_size);
+}
+
+static gboolean caret_gone(gpointer box) { return beresta_attachment_view_get_caret(box) == BERESTA_ATTACHMENT_CARET_NONE; }
+
+// typed at the caret, as a key does; a box at offset's edge has the caret first (if focused)
+static void type_at(Harness *h, int offset, const char *text) {
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_offset(h->buffer, &it, offset);
+	gtk_text_buffer_place_cursor(h->buffer, &it);
+	test_spin(100);
+	if (gtk_widget_has_focus(GTK_WIDGET(h->view))) {
+		g_autoptr(GPtrArray) views = boxes(h);
+		g_assert_false(caret_gone(views->pdata[0]));
+	}
+	g_signal_emit_by_name(h->view, "insert-at-cursor", text);
+}
+
+// the image is drawn at the middle of its box, now and frames later (the caret's blink)
+static void check_drawn(Harness *h, guint32 image) {
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	graphene_point_t mid;
+	for (int i = 0; i < 3; i++) {
+		test_spin(i ? 700 : 50);
+		g_assert_cmpuint(box_pixel(h, views->pdata[0], &mid), ==, image);
+	}
+}
+
+/* A letter typed right after an image that ends the text, and right before one that starts it:
+ * the caret moves to the box's edge and away, the text's own caret is hidden and shown, the
+ * room moves; the image stays drawn. */
+static void test_typed_at_edges(void) {
+	Harness *h			   = harness_new("Photo: ", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	attach(h, 7, photo, "photo.png", "image/png");
+	settle(h);
+	gtk_widget_grab_focus(GTK_WIDGET(h->view));
+	g_autoptr(GPtrArray) views = boxes(h);
+	graphene_point_t mid;
+	guint32 image = box_pixel(h, views->pdata[0], &mid);
+	g_assert_cmpuint(image, !=, pixel_at(h->window, 5, 5));
+	int end = (int)brs_editor_length(h->ed);
+	g_assert_cmpint(find(h, ")"), ==, end - 1);
+	type_at(h, end, "a");
+	// the caret was the box's (when the window has the focus), and is the text's again
+	if (gtk_widget_has_focus(GTK_WIDGET(h->view)))
+		g_assert_true(test_wait_until(caret_gone, views->pdata[0], 2000));
+	check_drawn(h, image);
+	type_at(h, end, "b");
+	check_drawn(h, image);
+	g_assert_cmpint(find(h, ")ba"), ==, end - 1);
+	harness_free(h);
+
+	h						= harness_new("\nnext", 700);
+	g_autofree char *photo2 = write_image(h->t->dir, "photo.png", 200, 120, FALSE, "png");
+	attach(h, 0, photo2, "photo.png", "image/png");
+	settle(h);
+	gtk_widget_grab_focus(GTK_WIDGET(h->view));
+	type_at(h, 0, "a");
+	settle(h);
+	check_drawn(h, image);
+	g_assert_cmpint(find(h, "a![photo"), ==, 0);
+	type_at(h, 1, "b");
+	settle(h);
+	check_drawn(h, image);
+	g_assert_cmpint(find(h, "ab![photo"), ==, 0);
 	harness_free(h);
 }
 
@@ -1266,6 +1387,8 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/wrapped", test_wrapped);
 	g_test_add_func("/attachments/words-before", test_words_before);
 	g_test_add_func("/attachments/changed-while-drawn", test_changed_while_drawn);
+	g_test_add_func("/attachments/lost-allocation", test_lost_allocation);
+	g_test_add_func("/attachments/typed-at-edges", test_typed_at_edges);
 	g_test_add_func("/attachments/no-size", test_no_size);
 	g_test_add_func("/attachments/caret-at-edge", test_caret_at_edge);
 	g_test_add_func("/attachments/broken-link", test_broken_link);

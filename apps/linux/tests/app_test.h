@@ -19,12 +19,24 @@ typedef struct {
 	BerestaLibrary *library;
 } TestLib;
 
+// a warning a test provokes on purpose (a state GTK is pushed into to see the app recover):
+// counted instead of fatal (g_test_expect_message misses GTK's structured log)
+static const char *test_expected_warning;
+static int test_expected_warnings;
+
 // libadwaita 1.7 measures a wrapping AdwAlertDialog heading too narrow and warns ("Trying to
 // measure GtkLabel ... for width of 324, but it needs at least 358"); GTest makes warnings fatal
 static inline GLogWriterOutput test_log_writer(GLogLevelFlags level, const GLogField *fields, gsize n, gpointer data) {
-	for (gsize i = 0; i < n; i++)
-		if (strcmp(fields[i].key, "MESSAGE") == 0 && fields[i].length < 0 && strstr(fields[i].value, "Trying to measure GtkLabel"))
+	for (gsize i = 0; i < n; i++) {
+		if (strcmp(fields[i].key, "MESSAGE") != 0 || fields[i].length >= 0)
+			continue;
+		if (strstr(fields[i].value, "Trying to measure GtkLabel"))
 			return G_LOG_WRITER_HANDLED;
+		if (test_expected_warning && strstr(fields[i].value, test_expected_warning)) {
+			test_expected_warnings++;
+			return G_LOG_WRITER_HANDLED;
+		}
+	}
 	return g_log_writer_default(level, fields, n, data);
 }
 
