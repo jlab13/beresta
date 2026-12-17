@@ -30,7 +30,7 @@
 #define PLACEHOLDER_HEIGHT 160
 #define GAP_ABOVE 4
 #define MARGIN 3		   // the room beside a box, each side
-#define SAFETY 3		   // what the guards and rounding take of a line
+#define SAFETY 6		   // what the guards ("![", the spacer and ")": about a pixel each) and rounding take of a line
 #define FALLBACK_WIDTH 480 // before the text view has a width
 #define LARGE_FILE (16 * 1024 * 1024)
 #define FULL_IMAGE 2048
@@ -637,10 +637,11 @@ static gboolean is_own_tag(BerestaAttachmentPresenter *self, GtkTextTag *tag) {
 /* 1 pt, transparent, no decoration: what the editor's styles might add is overridden (a
  * background would fill the whole room). Not quite transparent: to Pango an alpha of 0 means
  * "none set", and GTK then draws the colour opaque. */
+// breaks allowed: Pango takes them away inside a run that forbids them, and "![" is one run
 static void set_tiny(GtkTextTag *tag) {
 	const GdkRGBA clear = {0, 0, 0, 2.0 / 65535};
 	g_object_set(tag, "size", PANGO_SCALE, "scale", 1.0, "foreground-rgba", &clear, "background-rgba", &clear, "underline",
-			PANGO_UNDERLINE_NONE, "strikethrough", FALSE, "allow-breaks", FALSE, "letter-spacing", 0, "rise", 0, "invisible", FALSE, NULL);
+			PANGO_UNDERLINE_NONE, "strikethrough", FALSE, "allow-breaks", TRUE, "letter-spacing", 0, "rise", 0, "invisible", FALSE, NULL);
 }
 
 static void make_tags(BerestaAttachmentPresenter *self) {

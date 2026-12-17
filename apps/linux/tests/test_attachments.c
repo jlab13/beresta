@@ -655,6 +655,28 @@ static void test_wrapped(void) {
 	harness_free(h);
 }
 
+static void test_words_before(void) {
+	// three images after two words on a narrow line: the last one narrower, the words together (a
+	// line may break after an image's "!" only: never inside the words' "Три поруч: !")
+	Harness *h		   = harness_new("Три поруч: \n", 455);
+	g_autofree char *a = write_image(h->t->dir, "a.png", 120, 80, FALSE, "png");
+	g_autofree char *b = write_image(h->t->dir, "b.png", 100, 80, FALSE, "png");
+	g_autofree char *c = write_image(h->t->dir, "c.png", 140, 80, FALSE, "png");
+	attach(h, 11, a, "a.png", "image/png");
+	attach(h, brs_editor_length(h->ed) - 1, b, "b.png", "image/png");
+	attach(h, brs_editor_length(h->ed) - 1, c, "c.png", "image/png");
+	settle(h);
+	test_spin(300);
+	GdkRectangle first = char_at(h, 0), second = char_at(h, 4);
+	g_assert_cmpint(first.y, ==, second.y);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 3);
+	graphene_rect_t ra = bounds(h, views->pdata[0]), rc = bounds(h, views->pdata[2]);
+	g_assert_cmpfloat(rc.size.width, <, 140);
+	g_assert_cmpfloat(ra.origin.y + ra.size.height, ==, rc.origin.y + rc.size.height);
+	harness_free(h);
+}
+
 static void test_broken_link(void) {
 	Harness *h			   = harness_new("x  y", 700);
 	g_autofree char *photo = write_image(h->t->dir, "photo.png", 200, 100, FALSE, "png");
@@ -1242,6 +1264,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/follow-edits", test_follow_edits);
 	g_test_add_func("/attachments/side-by-side", test_side_by_side);
 	g_test_add_func("/attachments/wrapped", test_wrapped);
+	g_test_add_func("/attachments/words-before", test_words_before);
 	g_test_add_func("/attachments/changed-while-drawn", test_changed_while_drawn);
 	g_test_add_func("/attachments/no-size", test_no_size);
 	g_test_add_func("/attachments/caret-at-edge", test_caret_at_edge);
