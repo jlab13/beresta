@@ -2,12 +2,13 @@
 #define BERESTA_TESTS_APP_TEST_H
 
 /* =========================================================
- * helpers of the app's tests (GTest, run by ctest under xvfb-run with GSETTINGS_BACKEND=memory):
+ * helpers of the app's tests (GTest, run by ctest on an Xvfb of their own (tests/xvfb.sh) with GSETTINGS_BACKEND=memory):
  * a fresh library in a temporary directory, the main loop spun until something holds
  * ========================================================= */
 
 #include <adwaita.h>
 #include <glib/gstdio.h>
+#include <string.h>
 
 #include "core/i18n.h"
 #include "core/keyring.h"
@@ -18,8 +19,18 @@ typedef struct {
 	BerestaLibrary *library;
 } TestLib;
 
+// libadwaita 1.7 measures a wrapping AdwAlertDialog heading too narrow and warns ("Trying to
+// measure GtkLabel ... for width of 324, but it needs at least 358"); GTest makes warnings fatal
+static inline GLogWriterOutput test_log_writer(GLogLevelFlags level, const GLogField *fields, gsize n, gpointer data) {
+	for (gsize i = 0; i < n; i++)
+		if (strcmp(fields[i].key, "MESSAGE") == 0 && fields[i].length < 0 && strstr(fields[i].value, "Trying to measure GtkLabel"))
+			return G_LOG_WRITER_HANDLED;
+	return g_log_writer_default(level, fields, n, data);
+}
+
 // GTest and GTK; call first in main()
 static inline void test_init(int *argc, char ***argv) {
+	g_log_set_writer_func(test_log_writer, NULL, NULL);
 	g_test_init(argc, argv, NULL);
 	beresta_i18n_init();
 	gtk_init();

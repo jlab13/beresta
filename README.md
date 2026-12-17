@@ -55,7 +55,7 @@ libadwaita ≥ 1.7 (Debian 13, Fedora 42, Ubuntu 25.04):
 sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev \
     libqrencode-dev libspelling-1-dev libzbar-dev
 apps/linux/build.sh            # збірка: build/apps/linux/beresta-gtk
-apps/linux/build.sh test       # тести (під xvfb-run)
+apps/linux/build.sh test       # тести (кожен на власному Xvfb)
 apps/linux/build.sh run        # запуск на окремій тестовій бібліотеці (build/linux/testlib)
 ```
 

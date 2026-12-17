@@ -26,31 +26,9 @@ G_DEFINE_FINAL_TYPE(BerestaMainWindow, beresta_main_window, ADW_TYPE_APPLICATION
 
 /* ==== the columns talk to each other ==== */
 
-static char *source_title(BerestaMainWindow *self, const BerestaSource *src) {
-	switch (src->kind) {
-	case BERESTA_SOURCE_ALL:
-		return g_strdup(C_("Sidebar", "All Notes"));
-	case BERESTA_SOURCE_TRASH:
-		return g_strdup(C_("Sidebar", "Recently Deleted"));
-	case BERESTA_SOURCE_TAG:
-		return g_strconcat("#", src->value, NULL);
-	case BERESTA_SOURCE_FOLDER:
-		break;
-	}
-	if (!*src->value)
-		return g_strdup(C_("Sidebar", "Notes"));
-	g_autoptr(GPtrArray) folders = beresta_library_folders(self->library);
-	for (guint i = 0; i < folders->len; i++) {
-		BerestaFolder *f = folders->pdata[i];
-		if (g_strcmp0(f->id, src->value) == 0)
-			return g_strdup(f->name);
-	}
-	return g_strdup("");
-}
-
 static void update_list_title(BerestaMainWindow *self) {
-	g_autofree char *title = source_title(self, beresta_sidebar_get_source(self->sidebar));
-	adw_navigation_page_set_title(self->list_page, title);
+	const char *title = beresta_sidebar_get_title(self->sidebar, beresta_sidebar_get_source(self->sidebar));
+	adw_navigation_page_set_title(self->list_page, title ? title : "");
 }
 
 static void update_note_title(BerestaMainWindow *self) {

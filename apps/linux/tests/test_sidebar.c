@@ -575,15 +575,7 @@ static void test_drops_on_rows(Fixture *f, gconstpointer data) {
 
 // libadwaita 1.7 warns about the measure of an AdwAlertDialog whose heading wraps ("A folder with
 // this name already exists."): its bug, not the test's failure
-static GLogWriterOutput log_writer(GLogLevelFlags level, const GLogField *fields, gsize n, gpointer data) {
-	for (gsize i = 0; i < n; i++)
-		if (strcmp(fields[i].key, "MESSAGE") == 0 && fields[i].length < 0 && strstr(fields[i].value, "Trying to measure GtkLabel"))
-			return G_LOG_WRITER_HANDLED;
-	return g_log_writer_default(level, fields, n, data);
-}
-
 int main(int argc, char **argv) {
-	g_log_set_writer_func(log_writer, NULL, NULL);
 	test_init(&argc, &argv);
 #define ADD(name, fn) g_test_add("/sidebar/" name, Fixture, NULL, setup, fn, teardown)
 	ADD("rows-and-counts", test_rows_and_counts);

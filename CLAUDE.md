@@ -66,7 +66,7 @@ UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, the
 The Linux app builds with the core when GTK ≥ 4.16 and libadwaita ≥ 1.7 are found (Debian 13
 here: `sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
 libqrencode-dev libspelling-1-dev libzbar-dev`); binary `build/apps/linux/beresta-gtk`, tests
-`ctest -R app_` (under `xvfb-run`). `apps/linux/build.sh [build|test|run]` (`run`: on the test
+`ctest -R app_` (each on its own Xvfb). `apps/linux/build.sh [build|test|run]` (`run`: on the test
 library build/linux/testlib, its key in a file, never the real keyring). To see its UI:
 `apps/linux/snapshot.sh start --seed`, then `snapshot.sh shot "key ctrl+n" "type text" "shot"`
 prints PNG paths to Read, `snapshot.sh stop` (Xvfb + openbox + xdotool + ImageMagick).

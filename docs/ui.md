@@ -1262,7 +1262,7 @@ apps/linux/snapshot.sh stop
 Команди `shot`: `key <клавіші xdotool>` (`ctrl+n`, `Return`, `shift+Tab`), `type <текст>`,
 `click|rclick|dclick|move <x> <y>` (у координатах вікна), `wait <с>`, `shot [назва]`,
 `crop <x> <y> <w> <h> [назва]`, `screen [назва]` (увесь екран: окремі вікна), `log` (stderr
-застосунку). Поведінку перевіряють тести `apps/linux/build.sh test` (GTest під `xvfb-run`).
+застосунку). Поведінку перевіряють тести `apps/linux/build.sh test` (GTest на власному Xvfb).
 
 ## 11. Розбіжності й питання
 

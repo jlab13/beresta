@@ -117,17 +117,19 @@ if(ZBAR_FOUND)
 endif()
 add_dependencies(beresta_app beresta_data)
 
-# the resources register themselves (a constructor): in the program, as the linker would leave
-# them out of a static library that nothing calls into
-add_executable(beresta-gtk src/main.c ${APP_DATA}/resources.c)
+# the resources register themselves (a constructor): an object library linked into the program
+# and every test, as the linker would leave them out of a static library nothing calls into
+add_library(beresta_resources OBJECT ${APP_DATA}/resources.c)
+target_link_libraries(beresta_resources PRIVATE PkgConfig::GTKAPP)
+add_executable(beresta-gtk src/main.c $<TARGET_OBJECTS:beresta_resources>)
 target_compile_options(beresta-gtk PRIVATE ${APP_WARNINGS})
 target_link_libraries(beresta-gtk PRIVATE beresta_app)
 
 
-# ==== tests: GTest programs under Xvfb (docs/design.md §14) ====
+# ==== tests: GTest programs under Xvfb (tests/xvfb.sh; docs/design.md §14) ====
 
 if(BRS_TESTS)
-  find_program(XVFB_RUN xvfb-run)
+  find_program(XVFB Xvfb)
   # GTK leaks by design at exit (caches, the display): LeakSanitizer would only list those
   set(APP_TEST_ENV
     "GSETTINGS_BACKEND=memory" "GSETTINGS_SCHEMA_DIR=${APP_DATA}" "BERESTA_LOCALEDIR=${APP_LOCALE}"
@@ -135,12 +137,12 @@ if(BRS_TESTS)
   file(GLOB APP_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.c)
   foreach(test ${APP_TESTS})
     get_filename_component(name ${test} NAME_WE)
-    add_executable(app_${name} ${test})
+    add_executable(app_${name} ${test} $<TARGET_OBJECTS:beresta_resources>)
     target_compile_options(app_${name} PRIVATE ${APP_WARNINGS} -Wno-missing-prototypes)
     target_include_directories(app_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(app_${name} PRIVATE beresta_app)
-    if(XVFB_RUN)
-      add_test(NAME app_${name} COMMAND ${XVFB_RUN} -a -s "-screen 0 1400x900x24" $<TARGET_FILE:app_${name}>)
+    if(XVFB)
+      add_test(NAME app_${name} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/xvfb.sh $<TARGET_FILE:app_${name}>)
     else()
       add_test(NAME app_${name} COMMAND app_${name})
     endif()

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the GTK app with the core (build.sh [build|test|run]) in the repository's build/ (ASan +
-# UBSan, as the core's checks). `test` runs the app's tests (ctest -R app_, under xvfb-run); `run`
+# UBSan, as the core's checks). `test` runs the app's tests (ctest -R app_, each on its own Xvfb); `run`
 # starts it on a test library of its own (build/linux/testlib, its key in a file beside it), never
 # the user's library or keyring.
 set -eu
