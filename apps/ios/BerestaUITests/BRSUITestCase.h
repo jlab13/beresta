@@ -24,6 +24,9 @@ NS_ASSUME_NONNULL_BEGIN
 // waits for it to exist (fails the test if it does not within 5 s)
 - (XCUIElement *)waitFor:(NSString *)name;
 
+// a tap at the middle of the element: a text view focuses only so
+- (void)tapIn:(XCUIElement *)e;
+
 // a screenshot of the whole screen in the result, under this name (snapshot.sh exports them)
 - (void)shot:(NSString *)name;
 

@@ -1,6 +1,8 @@
 #import "Sidebar/BRSSidebarViewController.h"
 
 #import "App/BRSActions.h"
+#import "Sync/BRSSettingsViewController.h"
+#import "Sync/BRSSyncStatusItem.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"Sidebar", nil)
 
@@ -76,7 +78,8 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 	NSDictionary<BRSSource *, BRSSidebarRow *> *_rows;
 	NSUInteger _allCount, _trashCount;
 	BOOL _tagsCollapsed; // for as long as the app runs (docs/ui.md §3.1)
-	UIBarButtonItem *_newFolder, *_compose;
+	UIBarButtonItem *_newFolder, *_compose, *_settings;
+	BRSSyncStatusItem *_syncStatus;
 	__weak UIAlertAction *_saveAction; // the alert's Save: only with a name
 }
 
@@ -160,7 +163,18 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 																				  action:@selector(compose:)];
 	_compose.accessibilityLabel					= T(@"New Note");
 	_compose.accessibilityIdentifier			= @"sidebarNewNote";
-	self.navigationItem.rightBarButtonItem		= self.editButtonItem;
+	_settings									= [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+																				   style:UIBarButtonItemStylePlain
+																				  target:self
+																				  action:@selector(showSettings:)];
+	_settings.accessibilityLabel				= NSLocalizedStringFromTable(@"Settings", @"Sync", nil);
+	_settings.accessibilityIdentifier			= @"settings";
+	__weak typeof(self) weakSelf				= self;
+	_syncStatus									= [[BRSSyncStatusItem alloc] initWithSync:_syncController
+																				   action:^{
+													 [weakSelf showSettings:nil];
+																				   }];
+	self.navigationItem.rightBarButtonItems		= @[ self.editButtonItem, _settings ];
 	self.editButtonItem.accessibilityIdentifier = @"editFolders";
 	[self updateToolbar];
 	[self applySnapshot];
@@ -213,9 +227,22 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 - (void)updateToolbar {
 	if (!_newFolder)
 		return;
-	// collapsed, the folders are a screen of their own: New Note there too, as in Notes
-	self.toolbarItems =
-			_compact ? @[ _newFolder, UIBarButtonItem.flexibleSpaceItem, _compose ] : @[ _newFolder, UIBarButtonItem.flexibleSpaceItem ];
+	// collapsed, the folders are a screen of their own: New Note there too, as in Notes; the state
+	// of sync between, as Mail's "Updated Just Now"
+	UIBarButtonItem *flex = UIBarButtonItem.flexibleSpaceItem;
+	self.toolbarItems	  = _compact ? @[ _newFolder, flex, _syncStatus, UIBarButtonItem.flexibleSpaceItem, _compose ]
+									 : @[ _newFolder, flex, _syncStatus, UIBarButtonItem.flexibleSpaceItem ];
+}
+
+- (void)setSyncController:(BRSSyncController *)sync {
+	_syncController	 = sync;
+	_syncStatus.sync = sync;
+}
+
+- (IBAction)showSettings:(id)sender {
+	if (self.isEditing)
+		[self setEditing:NO animated:YES];
+	[BRSSettingsViewController showFrom:self.splitViewController ?: self library:_library sync:_syncController page:BRSSettingsPageMain];
 }
 
 

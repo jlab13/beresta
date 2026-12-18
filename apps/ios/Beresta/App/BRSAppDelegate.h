@@ -2,15 +2,22 @@
 #define BRS_APP_BRSAPPDELEGATE_H
 
 /* =========================================================
- * the app: opens the one library that every window (scene) shows, and keeps house
- * (docs/api.md §14) as the app goes to the background and comes back
+ * the app: opens the one library that every window (scene) shows, with its sync, and keeps
+ * house (docs/api.md §14) as the app goes to the background and comes back. Without a key (the
+ * first run) the windows show the welcome pages (Sync/BRSOnboardingViewController) until one of
+ * them gives the key.
  * ========================================================= */
 
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Sync/BRSSyncController.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+// the first run is over: the library is open (or failed to open: libraryError); object: the app's
+// delegate
+extern NSNotificationName const BRSLibraryDidOpenNotification;
 
 @interface BRSAppDelegate : UIResponder <UIApplicationDelegate>
 
@@ -20,6 +27,13 @@ NS_ASSUME_NONNULL_BEGIN
 // the library of every window; nil until it is opened, or if it failed to open (libraryError)
 @property(readonly, nullable) BRSLibrary *library;
 @property(readonly, nullable) NSError *libraryError;
+// the sync of the library; nil until it is opened
+@property(readonly, nullable) BRSSyncController *syncController;
+
+// no key yet (or -BRSOnboarding YES): the windows show the first run's pages
+@property(readonly) BOOL needsOnboarding;
+// the first run gave the key (saved already): the library opens and every window shows it
+- (void)finishOnboardingWithKey:(NSData *)key;
 
 @end
 

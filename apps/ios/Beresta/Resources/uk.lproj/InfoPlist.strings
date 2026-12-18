@@ -1,5 +1,5 @@
-/* the questions iOS asks before the camera and before saving to Photos */
-"NSCameraUsageDescription" = "Beresta знімає фото й сканує документи для ваших нотаток.";
+/* the questions iOS asks before the camera (photos, documents, the QR code of Join) and before saving to Photos */
+"NSCameraUsageDescription" = "Beresta знімає фото й сканує документи для ваших нотаток, а також читає QR-код вашого іншого пристрою.";
 "NSPhotoLibraryAddUsageDescription" = "Beresta зберігає зображення з нотаток у вашу медіатеку.";
 
 /* the quick actions of the app's icon (UIApplicationShortcutItems) */

@@ -83,9 +83,10 @@ targets:
             UIApplicationShortcutItemIconSymbolName: magnifyingglass
         # the system background while launching: no storyboard
         UILaunchScreen: {}
-        # Attach File: the camera and the document scanner; Save Image to Photos (adding only).
-        # The photo picker asks for nothing. Ukrainian: Resources/uk.lproj/InfoPlist.strings
-        NSCameraUsageDescription: Beresta takes photos and scans documents for your notes.
+        # Attach File: the camera and the document scanner; Join an Existing Library: the QR code of
+        # another device; Save Image to Photos (adding only). The photo picker asks for nothing.
+        # Ukrainian: Resources/uk.lproj/InfoPlist.strings
+        NSCameraUsageDescription: Beresta takes photos and scans documents for your notes, and reads the QR code of your other device.
         NSPhotoLibraryAddUsageDescription: Beresta saves images from your notes to your photo library.
         UISupportedInterfaceOrientations:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
