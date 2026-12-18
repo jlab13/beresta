@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Recently Deleted: how long a note stays before it is purged -->
+	<key>%ld days left</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@days@</string>
+		<key>days</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Залишився %ld день</string>
+			<key>few</key>
+			<string>Залишилося %ld дні</string>
+			<key>many</key>
+			<string>Залишилося %ld днів</string>
+			<key>other</key>
+			<string>Залишилося %ld дня</string>
+		</dict>
+	</dict>
+	<!-- several notes in Recently Deleted -->
+	<key>Delete %lu notes permanently?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@notes@</string>
+		<key>notes</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lu</string>
+			<key>one</key>
+			<string>Видалити %lu нотатку назавжди?</string>
+			<key>few</key>
+			<string>Видалити %lu нотатки назавжди?</string>
+			<key>many</key>
+			<string>Видалити %lu нотаток назавжди?</string>
+			<key>other</key>
+			<string>Видалити %lu нотатки назавжди?</string>
+		</dict>
+	</dict>
+	<!-- the note count under the list (iPhone: the bottom toolbar; iPad: the subtitle) -->
+	<key>%lu notes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@notes@</string>
+		<key>notes</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lu</string>
+			<key>zero</key>
+			<string>Немає нотаток</string>
+			<key>one</key>
+			<string>%lu нотатка</string>
+			<key>few</key>
+			<string>%lu нотатки</string>
+			<key>many</key>
+			<string>%lu нотаток</string>
+			<key>other</key>
+			<string>%lu нотатки</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

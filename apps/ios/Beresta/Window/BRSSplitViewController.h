@@ -6,8 +6,15 @@
  *
  * A UISplitViewController of three columns. In a regular width (iPad) it shows two or three of
  * them side by side; in a compact one (iPhone, a narrow window on iPad) it collapses into one
- * navigation stack: sources, then notes, then the note. It wires the parts together: a source
- * picked in the sidebar fills the list, a note picked in the list opens in the editor.
+ * navigation stack: sources, then notes, then the note. It wires the parts together (they know
+ * nothing of each other): a source picked in the sidebar fills the list, a note picked in the
+ * list opens in the editor, a note that leaves the list leaves the editor. The note stays open
+ * across collapsing and expanding (rotation, Split View, Stage Manager).
+ *
+ * Actions (App/BRSActions.h) that the responder chain from the focus does not handle go to the
+ * part they belong to, wherever the focus is: New Folder to the sidebar; pin, delete, recover,
+ * sort, import and export to the list (-targetForAction:withSender:). New Note and the search are
+ * the window's own.
  * ========================================================= */
 
 #import <UIKit/UIKit.h>

@@ -46,9 +46,9 @@
 
 	if ([verb isEqualToString:@"launch"]) {
 		NSMutableArray *args = [NSMutableArray array];
-		if ([words containsObject:@"dark"])
-			[args addObjectsFromArray:@[ @"-UIUserInterfaceStyle", @"Dark" ]];
-		NSString *lang = [words containsObject:@"en"] ? @"en" : @"uk";
+		// the simulator's own appearance: the app has no setting that would override it
+		XCUIDevice.sharedDevice.appearance = [words containsObject:@"dark"] ? XCUIDeviceAppearanceDark : XCUIDeviceAppearanceLight;
+		NSString *lang					   = [words containsObject:@"en"] ? @"en" : @"uk";
 		[args addObjectsFromArray:@[ @"-AppleLanguages", [NSString stringWithFormat:@"(%@)", lang], @"-AppleLocale", lang ]];
 		XCUIDevice.sharedDevice.orientation =
 				[words containsObject:@"landscape"] ? UIDeviceOrientationLandscapeLeft : UIDeviceOrientationPortrait;

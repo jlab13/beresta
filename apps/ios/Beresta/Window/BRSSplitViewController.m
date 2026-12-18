@@ -1,11 +1,12 @@
 #import "Window/BRSSplitViewController.h"
 
+#import "App/BRSActions.h"
 #import "Editor/BRSEditorViewController.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
 
 
-@interface BRSSplitViewController () <UISplitViewControllerDelegate, BRSSidebarDelegate, BRSNoteListDelegate>
+@interface BRSSplitViewController () <UISplitViewControllerDelegate, BRSSidebarDelegate, BRSNoteListDelegate, BRSActions>
 @end
 
 @implementation BRSSplitViewController
@@ -31,30 +32,141 @@
 	[self setViewController:_sidebar forColumn:UISplitViewControllerColumnPrimary];
 	[self setViewController:_noteList forColumn:UISplitViewControllerColumnSupplementary];
 	[self setViewController:_editor forColumn:UISplitViewControllerColumnSecondary];
+	// large titles over the folders and the notes, as in Notes
+	_sidebar.navigationController.navigationBar.prefersLargeTitles	= YES;
+	_noteList.navigationController.navigationBar.prefersLargeTitles = YES;
 	return self;
+}
+
+- (void)viewIsAppearing:(BOOL)animated {
+	[super viewIsAppearing:animated];
+	[self updateMode];
+}
+
+// the parts follow the window: side by side (a sidebar, a list that keeps a note selected) or one
+// stack (an inset list of folders, a list that only opens notes)
+- (void)updateMode {
+	// before its first layout a split view in a compact width is not collapsed yet, but will be
+	const BOOL collapsed	 = self.isCollapsed || self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
+	_sidebar.compact		 = collapsed;
+	_noteList.keepsSelection = !collapsed;
 }
 
 
 /* ==== the parts ==== */
 
 - (void)sidebar:(BRSSidebarViewController *)sidebar didSelectSource:(BRSSource *)source {
-	_noteList.source = source;
+	// the same source again (a tap on its row, the way back on iPhone) keeps the list and its note;
+	// a search still ends (docs/ui.md §3.2)
+	if (![source isEqual:_noteList.source] || _noteList.searchQuery)
+		_noteList.source = source;
 	[self showColumn:UISplitViewControllerColumnSupplementary];
 }
 
-- (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID {
-	_editor.noteID = noteID;
-	if (noteID)
-		[self showColumn:UISplitViewControllerColumnSecondary];
+- (void)noteList:(BRSNoteListViewController *)list didSelectNote:(NSString *)noteID open:(BOOL)open {
+	// setting the editor's note closes the one it had: not for the same note
+	if (!(noteID == _editor.noteID || [noteID isEqualToString:_editor.noteID]))
+		_editor.noteID = noteID;
+	if (noteID && open)
+		[self showNote];
+	else if (!noteID && self.isCollapsed && _editor.viewIfLoaded.window)
+		// the note left the list (deleted, moved, gone on another device): back to the list, as in Notes
+		[self showColumn:UISplitViewControllerColumnSupplementary];
+}
+
+- (void)showNote {
+	if (self.isCollapsed && !_noteList.viewIfLoaded.window && !_editor.viewIfLoaded.window)
+		// from the folders (iPhone): the list goes under the note, so Back leads to it
+		[self showColumn:UISplitViewControllerColumnSupplementary];
+	[self showColumn:UISplitViewControllerColumnSecondary];
 }
 
 
-/* ==== collapsing (compact width) ==== */
+/* ==== collapsing (compact width) and expanding ==== */
 
-// the list of the source chosen last, or the note if one is open: where the person was
+// the note if one is open, else the list of the source chosen last: where the person was
 - (UISplitViewControllerColumn)splitViewController:(UISplitViewController *)svc
 		 topColumnForCollapsingToProposedTopColumn:(UISplitViewControllerColumn)proposed {
-	return _editor.noteID ? UISplitViewControllerColumnSecondary : UISplitViewControllerColumnSupplementary;
+	return _noteList.selectedNoteID ? UISplitViewControllerColumnSecondary : UISplitViewControllerColumnSupplementary;
+}
+
+- (void)splitViewControllerDidCollapse:(UISplitViewController *)svc {
+	[self updateMode];
+}
+
+- (void)splitViewControllerDidExpand:(UISplitViewController *)svc {
+	[self updateMode];
+}
+
+
+/* ==== actions ==== */
+
+- (IBAction)newNote:(id)sender {
+	// a search ends first (docs/ui.md §4.4); New Note works in it even in Recently Deleted
+	const BOOL can = _noteList.canCreateNote;
+	[_noteList endSearch];
+	if (!can || ![_noteList createNote])
+		return;
+	// the text takes the keyboard once the editor is on screen
+	UITextView *text = _editor.textView;
+	dispatch_async(dispatch_get_main_queue(), ^{
+	  if (text.isEditable && text.window)
+		  [text becomeFirstResponder];
+	});
+}
+
+- (IBAction)focusSearch:(id)sender {
+	[self showColumn:UISplitViewControllerColumnSupplementary];
+	[_noteList beginSearch];
+}
+
+- (IBAction)focusFolders:(id)sender {
+	[self showColumn:UISplitViewControllerColumnPrimary];
+}
+
+- (IBAction)focusNoteList:(id)sender {
+	[self showColumn:UISplitViewControllerColumnSupplementary];
+}
+
+- (IBAction)focusNote:(id)sender {
+	if (!_editor.noteID)
+		return;
+	[self showNote];
+	[_editor.textView becomeFirstResponder];
+}
+
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+	if (action == @selector(newNote:))
+		return _noteList.canCreateNote;
+	if (action == @selector(focusNote:))
+		return _editor.noteID != nil;
+	if (action == @selector(focusSearch:) || action == @selector(focusFolders:) || action == @selector(focusNoteList:))
+		return YES;
+	return [super canPerformAction:action withSender:sender];
+}
+
+// what the chain from the focus does not handle (New Folder, the sort, a note action the editor
+// does not take) goes to the sidebar or the list, wherever the focus is (docs/ui.md §7.1)
+- (id)targetForAction:(SEL)action withSender:(id)sender {
+	if ([self canPerformAction:action withSender:sender])
+		return self;
+	if (action == @selector(newFolder:) && [_sidebar canPerformAction:action withSender:sender])
+		return _sidebar;
+	const SEL listActions[] = {
+			@selector(togglePinned:),
+			@selector(trashNote:),
+			@selector(restoreNote:),
+			@selector(purgeNote:),
+			@selector(sortByUpdated:),
+			@selector(sortByCreated:),
+			@selector(sortByTitle:),
+			@selector(importMarkdown:),
+			@selector(exportMarkdown:),
+	};
+	for (size_t i = 0; i < sizeof listActions / sizeof listActions[0]; i++)
+		if (action == listActions[i])
+			return [_noteList canPerformAction:action withSender:sender] ? _noteList : nil;
+	return [super targetForAction:action withSender:sender];
 }
 
 @end

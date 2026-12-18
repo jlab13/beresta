@@ -19,6 +19,9 @@
 	] mutableCopy];
 	if (seeded)
 		[a addObjectsFromArray:@[ @"-BRSSeed", @"YES" ]];
+	// a new library starts on All Notes sorted by date edited, whatever an earlier run left in the
+	// app's defaults (the argument domain hides them)
+	[a addObjectsFromArray:@[ @"-BRSSidebarSource", @"{kind = 0; value = \"\";}", @"-BRSNoteListOrder", @"0" ]];
 	[a addObjectsFromArray:arguments];
 	_app.launchArguments = a;
 	[_app launch];
