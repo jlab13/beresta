@@ -90,6 +90,10 @@ static const NSUInteger kFullImagePixels = 2048;	 // a picture drawn sharper tha
 	BOOL _placing, _placeAgain;
 
 	NSArray<BRSPreviewItem *> *_previewItems;
+
+	// pictures decrypted to be drawn sharper than their thumbnails, one per turn
+	NSMutableArray<NSString *> *_toDecrypt;
+	BOOL _decrypting;
 }
 
 // where the named copies for other apps go: decrypted files, so they never outlive the app for long
@@ -506,6 +510,14 @@ static BOOL sameAttachment(BRSAttachment *a, BRSAttachment *b) {
 	BOOL page		 = [a.mime isEqualToString:@"application/pdf"];
 	// an image no larger than its thumbnail has nothing sharper to give
 	BOOL enough = pixels >= wanted || (!page && a.width && pixels >= a.width);
+	if (!path && !info.full && !info.loadingFull && width > 0 && !enough && a.local && a.size < kLargeFile) {
+		// not decrypted yet: on a phone's screen the thumbnail is blurry across the width, so a
+		// picture that is here and not large is decrypted to be drawn (docs/ui.md §5.10, iOS)
+		[self decryptForDisplay:a.attachmentID];
+		if (then)
+			then();
+		return;
+	}
 	if (info.full || info.loadingFull || !path || width <= 0 || enough) {
 		if (then)
 			then();
@@ -533,6 +545,48 @@ static BOOL sameAttachment(BRSAttachment *a, BRSAttachment *b) {
 			then();
 	  });
 	});
+}
+
+
+- (void)decryptForDisplay:(NSString *)aid {
+	if (!_toDecrypt)
+		_toDecrypt = [NSMutableArray array];
+	if ([_toDecrypt containsObject:aid])
+		return;
+	[_toDecrypt addObject:aid];
+	[self decryptNextForDisplay];
+}
+
+// one file per turn of the run loop, so a note of many pictures does not hold the typing
+- (void)decryptNextForDisplay {
+	if (_decrypting || !_toDecrypt.count)
+		return;
+	_decrypting							= YES;
+	__weak BRSAttachmentPresenter *weak = self;
+	dispatch_async(dispatch_get_main_queue(), ^{
+	  BRSAttachmentPresenter *strong = weak;
+	  if (!strong)
+		  return;
+	  strong->_decrypting = NO;
+	  NSString *aid		  = strong->_toDecrypt.firstObject;
+	  [strong->_toDecrypt removeObjectAtIndex:0];
+	  [strong sharpenAttachment:aid];
+	  [strong decryptNextForDisplay];
+	});
+}
+
+- (void)sharpenAttachment:(NSString *)aid {
+	BRSAttachmentInfo *info = _infos[aid];
+	BRSAttachmentRef *ref	= nil;
+	for (BRSAttachmentRef *r in _refs)
+		if ([r->aid isEqualToString:aid] && r->view.kind != BRSAttachmentViewChip)
+			ref = r;
+	// gone from the note, or sharp already
+	if (!info.attachment || !ref || info.full || info.loadingFull)
+		return;
+	NSString *path = [_library openAttachment:aid error:NULL];
+	if (path)
+		[self loadFullImage:info forWidth:ref->size.width from:path then:nil];
 }
 
 

@@ -218,6 +218,37 @@
 	XCTAssertEqualObjects(v.accessibilityIdentifier, @"attachment");
 }
 
+// a picture that is here but not decrypted (the cache trimmed, the app started again) is drawn
+// sharper than its thumbnail once the note shows: a phone's width wants more than 400 pixels
+- (void)testPictureIsDecryptedToBeDrawnSharp {
+	UITextView *tv	 = [self open:@"# Фото\n"];
+	UIPasteboard *pb = [UIPasteboard pasteboardWithUniqueName];
+	pb.items		 = @[ @{UTTypePNG.identifier : [self pngOfSize:CGSizeMake(1600, 1000)]} ];
+	tv.selectedRange = NSMakeRange(tv.text.length, 0);
+	XCTAssertTrue([_vc textView:(BRSEditorTextView *)tv paste:pb plain:NO]);
+	XCTAssertTrue([self waitUntil:^BOOL {
+	  return !self->_presenter.inserting && [tv.text containsString:@"blob:"];
+	}]);
+	NSString *note = _vc.noteID;
+	_vc.noteID	   = nil;
+	[_lib trimCacheToBytes:0];
+
+	// another editor and presenter, as after a new start of the app
+	_vc						   = [[BRSEditorViewController alloc] initWithLibrary:_lib];
+	_presenter				   = [[BRSAttachmentPresenter alloc] initWithLibrary:_lib];
+	_vc.attachmentPresenter	   = _presenter;
+	_window.rootViewController = [[UINavigationController alloc] initWithRootViewController:_vc];
+	_vc.noteID				   = note;
+	[_window layoutIfNeeded];
+	tv = _vc.textView;
+	[self layOut:tv];
+	XCTAssertTrue([self waitUntil:^BOOL {
+	  UIImage *p = [self viewIn:tv].picture;
+	  return p && p.size.width * p.scale > 500;
+	}],
+			@"still the thumbnail: %@", NSStringFromCGSize([self viewIn:tv].picture.size));
+}
+
 // a PDF shows its first page, as wide as the text and as tall as the page's aspect wants
 - (void)testPDFShowsItsFirstPage {
 	UITextView *tv			 = [self open:@"звіт\n"];
