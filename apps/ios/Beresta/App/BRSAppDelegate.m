@@ -6,9 +6,12 @@
 #import "App/BRSSeed.h"
 #import "App/BRSWindows.h"
 #import "Core/BRSKeychain.h"
+#import "Sync/BRSSettingsViewController.h"
 #import "Sync/BRSSyncController+iOS.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"App", nil)
+
+NSNotificationName const BRSLibraryDidOpenNotification = @"BRSLibraryDidOpen";
 
 // decrypted attachments kept in the cache (docs/api.md §8)
 static const uint64_t cacheLimit = 1ull << 30;
@@ -33,12 +36,6 @@ static const uint64_t cacheLimit = 1ull << 30;
 		return YES;
 	BRSInstallMainMenu();
 	[self openLibrary];
-	if (_library) {
-		[BRSSeed seedIfRequested:_library];
-		[_library trimCacheToBytes:cacheLimit];
-		[self maintainIfDue];
-		[self startSync];
-	}
 
 	NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
 	[nc addObserver:self selector:@selector(didEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -47,26 +44,55 @@ static const uint64_t cacheLimit = 1ull << 30;
 }
 
 - (void)openLibrary {
-	NSError *error = nil;
-	NSData *key	   = [BRSKeychain loadKeyWithError:&error];
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSError *error			 = nil;
+	// UI tests: the first run's pages on a new library of their own
+	if ([defaults boolForKey:@"BRSOnboarding"]) {
+		_needsOnboarding = YES;
+		return;
+	}
+	NSData *key = [BRSKeychain loadKeyWithError:&error];
 	if (!key && !error) {
-		// the first run makes a library of this device; the welcome screens (recovery key, joining a
-		// library of another device) come with sync (docs/design.md §15)
+		if (![defaults stringForKey:@"BRSKeyFile"].length) {
+			// the first run: the welcome pages make the key or take one of another device
+			_needsOnboarding = YES;
+			return;
+		}
+		// a test library (-BRSKeyFile) gets a key of its own at once
 		NSMutableData *fresh = [NSMutableData dataWithLength:BRS_KEY_LEN];
 		brs_key_generate(fresh.mutableBytes);
 		if ([BRSKeychain saveKey:fresh error:&error])
 			key = fresh;
 	}
+	[self openLibraryWithKey:key error:error];
+}
+
+- (void)openLibraryWithKey:(NSData *)key error:(NSError *)error {
 	if (key)
 		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:UIDevice.currentDevice.name error:&error];
-	if (!_library)
+	if (!_library) {
 		_libraryError = error ?: BRSErrorMake(BRS_ERR_STATE);
+		return;
+	}
+	[BRSSeed seedIfRequested:_library];
+	[_library trimCacheToBytes:cacheLimit];
+	[self maintainIfDue];
+	[self startSync];
+}
+
+- (void)finishOnboardingWithKey:(NSData *)key {
+	if (!_needsOnboarding)
+		return;
+	_needsOnboarding = NO;
+	[self openLibraryWithKey:key error:nil];
+	[NSNotificationCenter.defaultCenter postNotificationName:BRSLibraryDidOpenNotification object:self];
 }
 
 /* ==== sync (Sync/BRSSyncController) ==== */
 
-// once the library is open: the controller plans rounds with the storage of the settings (none:
-// it waits, Off, for applySettings:error:)
+// once the library is open: the controller reads the settings (the first run saved them before the
+// library opened) and plans the rounds, the first of them at once (a joined library's notes); no
+// storage: it waits, Off, for applySettings:error:
 - (void)startSync {
 	if (_syncController || !_library)
 		return;
@@ -93,9 +119,44 @@ static const uint64_t cacheLimit = 1ull << 30;
 	[BRSWindows openMainWindowFrom:from];
 }
 
+// the window of a menu's command: the one in front
+- (nullable UIViewController *)frontController {
+	UIWindowScene *front = nil;
+	for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+		if ([s isKindOfClass:UIWindowScene.class] && (!front || s.activationState == UISceneActivationStateForegroundActive))
+			front = (UIWindowScene *)s;
+	return front.keyWindow.rootViewController ?: front.windows.firstObject.rootViewController;
+}
+
+- (void)showSettingsPage:(BRSSettingsPage)page {
+	UIViewController *vc = [self frontController];
+	if (vc && _library)
+		[BRSSettingsViewController showFrom:vc library:_library sync:_syncController page:page];
+}
+
+- (IBAction)showSettings:(id)sender {
+	[self showSettingsPage:BRSSettingsPageMain];
+}
+
+- (IBAction)showRecoveryKey:(id)sender {
+	[self showSettingsPage:BRSSettingsPageRecoveryKey];
+}
+
+- (IBAction)showPairing:(id)sender {
+	[self showSettingsPage:BRSSettingsPagePairing];
+}
+
+- (IBAction)syncNow:(id)sender {
+	[_syncController syncNow];
+}
+
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
 	if (action == @selector(newWindow:))
 		return BRSWindows.canOpenWindows && _library;
+	if (action == @selector(showSettings:) || action == @selector(showRecoveryKey:) || action == @selector(showPairing:))
+		return _library != nil;
+	if (action == @selector(syncNow:))
+		return _syncController && _syncController.status != BRSSyncStatusOff && _syncController.status != BRSSyncStatusRunning;
 	return [super canPerformAction:action withSender:sender];
 }
 

@@ -9,12 +9,14 @@
  * grouped list, with disclosure chevrons, when the split view is collapsed (iPhone), as Notes
  * does. Folders are created and renamed in an alert with a text field, deleted after a
  * confirmation (swipe actions, context menus) and reordered in edit mode. The selected source is
- * remembered in the user defaults.
+ * remembered in the user defaults. Its toolbar shows the state of sync (Sync/BRSSyncStatusItem),
+ * its navigation bar a button for Settings.
  * ========================================================= */
 
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Sync/BRSSyncController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -36,6 +38,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property(readonly, copy) BRSSource *selectedSource;
 // selects it without telling the delegate
 - (void)selectSource:(BRSSource *)source;
+
+// the sync of the library: its state in the toolbar, Settings over it; the window sets it
+@property(nonatomic, nullable) BRSSyncController *syncController;
+// Settings (the sheet of Sync/), on a page of its own
+- (IBAction)showSettings:(nullable id)sender;
 
 // NO: a sidebar (the split view shows its columns side by side); YES: an inset grouped list with
 // disclosure chevrons and New Note in the toolbar (collapsed, iPhone). The window sets it

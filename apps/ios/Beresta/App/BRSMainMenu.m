@@ -58,6 +58,11 @@ void BRSBuildMainMenu(id<UIMenuBuilder> builder) {
 		command(T(@"Import Markdown…"), @selector(importMarkdown:)),
 		command(T(@"Export as Markdown…"), @selector(exportMarkdown:)),
 	];
+	NSArray *sync = @[
+		key(T(@"Sync Now"), @"r", cmd, @selector(syncNow:)),
+		command(T(@"Show Recovery Key…"), @selector(showRecoveryKey:)),
+		command(T(@"Add Another Device…"), @selector(showPairing:)),
+	];
 	[builder replaceChildrenOfMenuForIdentifier:UIMenuFile
 							  fromChildrenBlock:^NSArray<UIMenuElement *> *(NSArray<UIMenuElement *> *system) {
 								NSMutableArray *out = [NSMutableArray arrayWithObject:group(UIMenuNewItem, make)];
@@ -65,8 +70,18 @@ void BRSBuildMainMenu(id<UIMenuBuilder> builder) {
 								if (close)
 									[out addObject:close];
 								[out addObject:group(nil, files)];
+								[out addObject:group(nil, sync)];
 								return out;
 							  }];
+
+	/* the app's menu: Settings… (⌘,), as on the Mac */
+	UIMenu *settings = group(UIMenuPreferences, @[ key(T(@"Settings…"), @",", cmd, @selector(showSettings:)) ]);
+	if ([builder menuForIdentifier:UIMenuPreferences])
+		[builder replaceMenuForIdentifier:UIMenuPreferences withMenu:settings];
+	else if ([builder menuForIdentifier:UIMenuAbout])
+		[builder insertSiblingMenu:settings afterMenuForIdentifier:UIMenuAbout];
+	else
+		[builder insertChildMenu:settings atStartOfMenuForIdentifier:UIMenuApplication];
 
 	/* edit: Search Notes atop the system's Find (⌘F, ⌥⌘F Find and Replace, ⌘G, ⇧⌘G, ⌘E): a
 	   text view takes ⌥⌘F for its Find and Replace before any menu, so Search Notes is ⇧⌘F here */

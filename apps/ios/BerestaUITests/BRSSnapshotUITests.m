@@ -2,7 +2,8 @@
 // The steps come in the environment (BRS_STEPS, one per line; xcodebuild passes
 // TEST_RUNNER_BRS_STEPS on); without them the test is skipped.
 //
-//   launch [seed] [dark] [uk|en] [landscape]   the app on a new library (seed: sample notes)
+//   launch [seed] [dark] [uk|en] [landscape] [onboarding]   the app on a new library (seed: sample
+//                              notes; onboarding: the first run's pages instead)
 //   tap <id or label>          press <id or label>     (a long press: context menus)
 //   tapat <x> <y>              a point of the screen in fractions of its size (outside a popover)
 //   type <text>                key <key> [cmd] [shift] [alt] [ctrl]   (return, tab, escape, delete, up, down, left, right, or a character)
@@ -51,12 +52,18 @@
 		XCUIDevice.sharedDevice.appearance = [words containsObject:@"dark"] ? XCUIDeviceAppearanceDark : XCUIDeviceAppearanceLight;
 		NSString *lang					   = [words containsObject:@"en"] ? @"en" : @"uk";
 		[args addObjectsFromArray:@[ @"-AppleLanguages", [NSString stringWithFormat:@"(%@)", lang], @"-AppleLocale", lang ]];
+		if ([words containsObject:@"onboarding"])
+			[args addObjectsFromArray:@[ @"-BRSOnboarding", @"YES" ]];
 		XCUIDevice.sharedDevice.orientation =
 				[words containsObject:@"landscape"] ? UIDeviceOrientationLandscapeLeft : UIDeviceOrientationPortrait;
 		[self launchSeeded:[words containsObject:@"seed"] arguments:args];
-	} else if ([verb isEqualToString:@"tap"])
-		[[self waitFor:rest] tap];
-	else if ([verb isEqualToString:@"tapat"] && words.count == 2)
+	} else if ([verb isEqualToString:@"tap"]) {
+		XCUIElement *e = [self waitFor:rest];
+		if (e.elementType == XCUIElementTypeTextView)
+			[self tapIn:e];
+		else
+			[e tap];
+	} else if ([verb isEqualToString:@"tapat"] && words.count == 2)
 		// a point of the screen, as fractions of its width and height ("tapat 0.5 0.9")
 		[[self.app coordinateWithNormalizedOffset:CGVectorMake(words[0].doubleValue, words[1].doubleValue)] tap];
 	else if ([verb isEqualToString:@"press"])

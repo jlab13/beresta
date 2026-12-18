@@ -5,6 +5,7 @@
 #import "App/BRSWindows.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
+#import "Sync/BRSOnboardingViewController.h"
 #import "Window/BRSNoteWindowController.h"
 #import "Window/BRSSplitViewController.h"
 
@@ -23,6 +24,7 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 	BRSSplitViewController *_split;			// a main window
 	BRSNoteWindowController *_noteWindow;	// a note window
 	NSDictionary<NSString *, id> *_pending; // what to do once the window is on screen
+	UISceneSession *_session;
 }
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
@@ -32,6 +34,21 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 	self.window				   = [[UIWindow alloc] initWithWindowScene:windowScene];
 	BRSAppDelegate *app		   = BRSAppDelegate.shared;
 	_library				   = app.library;
+	_session				   = session;
+	if (!_library && app.needsOnboarding) {
+		// the first run: the welcome pages in place of the notes, in every window, until one of them
+		// gives the key
+		BRSOnboardingViewController *welcome = [[BRSOnboardingViewController alloc] initWithCompletion:^(NSData *key) {
+		  [BRSAppDelegate.shared finishOnboardingWithKey:key];
+		}];
+		self.window.rootViewController		 = welcome;
+		[NSNotificationCenter.defaultCenter addObserver:self
+											   selector:@selector(libraryDidOpen:)
+												   name:BRSLibraryDidOpenNotification
+												 object:app];
+		[self.window makeKeyAndVisible];
+		return;
+	}
 	if (!_library) {
 		self.window.rootViewController =
 				app.libraryError ? [self failureWithError:app.libraryError] : [[UIViewController alloc] init]; // unit tests: no library
@@ -54,9 +71,7 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 		return;
 	}
 
-	_split						   = [[BRSSplitViewController alloc] initWithLibrary:_library];
-	self.window.rootViewController = _split;
-	[BRSWindows session:session showsNote:nil library:_library];
+	[self showMainWindow];
 	NSDictionary *state = [BRSWindows stateOfMainWindowActivity:activity library:_library];
 	if (state[BRSWindowActionKey])
 		_pending = state;
@@ -65,6 +80,30 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 	if (options.shortcutItem)
 		_pending = [self stateForShortcut:options.shortcutItem];
 	[self.window makeKeyAndVisible];
+}
+
+- (void)showMainWindow {
+	_split						   = [[BRSSplitViewController alloc] initWithLibrary:_library];
+	_split.sidebar.syncController  = BRSAppDelegate.shared.syncController;
+	self.window.rootViewController = _split;
+	[BRSWindows session:_session showsNote:nil library:_library];
+}
+
+// the first run is over (here or in another window): the notes in place of the welcome pages
+- (void)libraryDidOpen:(NSNotification *)note {
+	[NSNotificationCenter.defaultCenter removeObserver:self name:BRSLibraryDidOpenNotification object:nil];
+	BRSAppDelegate *app = BRSAppDelegate.shared;
+	_library			= app.library;
+	[UIView transitionWithView:self.window
+					  duration:0.3
+					   options:UIViewAnimationOptionTransitionCrossDissolve
+					animations:^{
+					  if (self->_library)
+						  [self showMainWindow];
+					  else
+						  self.window.rootViewController = [self failureWithError:app.libraryError];
+					}
+					completion:nil];
 }
 
 // the note was purged: its window goes; in front, a main window takes its place first

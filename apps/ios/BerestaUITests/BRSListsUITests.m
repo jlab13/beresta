@@ -66,7 +66,7 @@
 		if (!back.exists)
 			break;
 		[back tap];
-		[all waitForExistenceWithTimeout:2];
+		(void)[all waitForExistenceWithTimeout:2];
 	}
 	XCTAssertTrue(all.exists && all.hittable, @"no folders");
 }
