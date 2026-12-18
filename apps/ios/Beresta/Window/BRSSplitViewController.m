@@ -6,7 +6,8 @@
 #import "Sidebar/BRSSidebarViewController.h"
 
 
-@interface BRSSplitViewController () <UISplitViewControllerDelegate, BRSSidebarDelegate, BRSNoteListDelegate, BRSActions>
+@interface BRSSplitViewController () <UISplitViewControllerDelegate, BRSSidebarDelegate, BRSNoteListDelegate,
+		BRSEditorViewControllerDelegate, BRSActions>
 @end
 
 @implementation BRSSplitViewController
@@ -24,6 +25,7 @@
 	_editor						  = [[BRSEditorViewController alloc] initWithLibrary:library];
 	_sidebar.delegate			  = self;
 	_noteList.delegate			  = self;
+	_editor.delegate			  = self;
 	_noteList.source			  = _sidebar.selectedSource;
 	self.delegate				  = self;
 	self.primaryBackgroundStyle	  = UISplitViewControllerBackgroundStyleSidebar;
@@ -82,6 +84,14 @@
 }
 
 
+// the note was purged (here or on another device) while the list may not know yet: on iPhone the
+// stack goes back to the list, as when the list lets the note go
+- (void)editorViewControllerNoteDidGoAway:(BRSEditorViewController *)editor {
+	if (self.isCollapsed && _editor.viewIfLoaded.window)
+		[self showColumn:UISplitViewControllerColumnSupplementary];
+}
+
+
 /* ==== collapsing (compact width) and expanding ==== */
 
 // the note if one is open, else the list of the source chosen last: where the person was
@@ -107,11 +117,11 @@
 	[_noteList endSearch];
 	if (!can || ![_noteList createNote])
 		return;
-	// the text takes the keyboard once the editor is on screen
-	UITextView *text = _editor.textView;
+	// the text takes the keyboard once the editor is on screen, the caret before a tag's "#tag"
+	BRSEditorViewController *editor = _editor;
 	dispatch_async(dispatch_get_main_queue(), ^{
-	  if (text.isEditable && text.window)
-		  [text becomeFirstResponder];
+	  if (editor.textView.isEditable && editor.textView.window)
+		  [editor focusText];
 	});
 }
 
@@ -132,7 +142,8 @@
 	if (!_editor.noteID)
 		return;
 	[self showNote];
-	[_editor.textView becomeFirstResponder];
+	// the caret where it was in this note, at its end the first time (docs/ui.md §7.1)
+	[_editor enterText];
 }
 
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {

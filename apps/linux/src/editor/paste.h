@@ -3,7 +3,7 @@
 
 /* =========================================================
  * what Paste puts into a note (docs/ui.md §5.8), from what the clipboard gave: pure functions,
- * the same rules as the macOS app (Editor/BRSPasteMarkdown.m, BRSEditorViewController.m)
+ * the same rules as the Apple apps (apps/apple/Editor/BRSPasteMarkdown.m)
  * ========================================================= */
 
 #include <glib.h>

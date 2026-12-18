@@ -1,2 +1,58 @@
 /* the editor (Editor/) */
 "No Note Selected" = "Нотатку не вибрано";
+"OK" = "OK";
+
+/* its bars */
+"Format" = "Формат";
+"Checklist" = "Чекліст";
+"Table" = "Таблиця";
+"Attach File" = "Вкласти файл";
+"Undo" = "Відмінити";
+"Redo" = "Повторити";
+"Done" = "Готово";
+"Hide Keyboard" = "Сховати клавіатуру";
+"New Note" = "Нова нотатка";
+"More" = "Більше";
+"Close" = "Закрити";
+
+/* the note's menu */
+"Find in Note" = "Знайти в нотатці";
+"Find and Replace" = "Знайти й замінити";
+"Pin Note" = "Закріпити нотатку";
+"Unpin Note" = "Відкріпити нотатку";
+"Delete Note" = "Видалити нотатку";
+"Recover Note" = "Відновити нотатку";
+
+/* the Format panel and menu (the names of the macOS Format menu) */
+"Title" = "Назва";
+"Heading" = "Заголовок";
+"Subheading" = "Підзаголовок";
+"Body" = "Основний текст";
+"Monostyle" = "Моностиль";
+"Bold" = "Жирний";
+"Italic" = "Курсив";
+"Strikethrough" = "Закреслений";
+"Bulleted List" = "Маркований список";
+"Dashed List" = "Список з тире";
+"Numbered List" = "Нумерований список";
+"Mark as Checked" = "Позначити виконаним";
+"Quote" = "Цитата";
+"Increase Indent" = "Збільшити відступ";
+"Decrease Indent" = "Зменшити відступ";
+"Add Link" = "Додати посилання";
+"Open Link" = "Відкрити посилання";
+"Insert Divider" = "Вставити роздільну лінію";
+"Insert Table" = "Вставити таблицю";
+"Add Row Above" = "Додати рядок вище";
+"Add Row Below" = "Додати рядок нижче";
+"Add Column Before" = "Додати стовпчик ліворуч";
+"Add Column After" = "Додати стовпчик праворуч";
+"Delete Row" = "Видалити рядок";
+"Delete Column" = "Видалити стовпчик";
+"Align Columns" = "Вирівняти стовпчики";
+"Move Item Up" = "Перемістити елемент угору";
+"Move Item Down" = "Перемістити елемент униз";
+"Font" = "Шрифт";
+"Bigger" = "Більший";
+"Smaller" = "Менший";
+"Default Size" = "Звичайний розмір";

@@ -7,6 +7,8 @@
 #   run      the app on the iPhone simulator, on a test library of its own (never the real one)
 # The simulators: $BRS_IPHONE and $BRS_IPAD (names from `xcrun simctl list devices`).
 set -eu
+# a failed build or test fails the script, though its output goes through the filter
+set -o pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -20,10 +22,10 @@ export PATH="/opt/homebrew/bin:$PATH"
 cd "$here"
 xcodegen generate --quiet
 
-# the lines worth reading of xcodebuild's output
+# the lines worth reading of xcodebuild's output (none is no failure of its own)
 filter() {
-	grep -E "(error|warning):|Test [Cc]ase .*(passed|failed|skipped)|Testing (passed|failed) on|\*\* (BUILD|TEST)|Executed|Testing failed|Failing tests|^\s+-\[" |
-		grep -v -e "^ld: warning" -e "\[Connection\]" | sort -u
+	{ grep -E "(error|warning):|Test [Cc]ase .*(passed|failed|skipped)|Testing (passed|failed) on|\*\* (BUILD|TEST)|Executed|Testing failed|Failing tests|^\s+-\[" |
+		grep -v -e "^ld: warning" -e "\[Connection\]" | sort -u; } || true
 }
 
 xcb() {

@@ -2,6 +2,21 @@
 
 #include <beresta/beresta.h>
 
+#if TARGET_OS_OSX
+@compatibility_alias BRSFont NSFont;
+static const NSFontDescriptorSymbolicTraits boldTrait = NSFontDescriptorTraitBold, italicTrait = NSFontDescriptorTraitItalic,
+											monoTrait = NSFontDescriptorTraitMonoSpace;
+static BOOL fixedPitch(NSFont *f) { return f.isFixedPitch; }
+#else
+@compatibility_alias BRSFont UIFont;
+static const UIFontDescriptorSymbolicTraits boldTrait = UIFontDescriptorTraitBold, italicTrait = UIFontDescriptorTraitItalic,
+											monoTrait = UIFontDescriptorTraitMonoSpace;
+static BOOL fixedPitch(UIFont *f) { return NO; }
+#endif
+
+// the types of rich text a pasteboard may hold, in the order they are taken
+static NSString *const htmlType = @"public.html", *const rtfdType = @"com.apple.flat-rtfd", *const rtfType = @"public.rtf";
+
 typedef NS_OPTIONS(unsigned, BRSRunStyle) {
 	BRSRunBold	 = 1 << 0,
 	BRSRunItalic = 1 << 1,
@@ -16,14 +31,14 @@ static BOOL isSpace(unichar c) { return [NSCharacterSet.whitespaceAndNewlineChar
 
 static BRSRunStyle styleOf(NSDictionary<NSAttributedStringKey, id> *attrs) {
 	BRSRunStyle s = 0;
-	NSFont *font  = attrs[NSFontAttributeName];
+	BRSFont *font = attrs[NSFontAttributeName];
 	if (font) {
-		const NSFontDescriptorSymbolicTraits t = font.fontDescriptor.symbolicTraits;
-		if (t & NSFontDescriptorTraitBold)
+		const uint32_t t = font.fontDescriptor.symbolicTraits;
+		if (t & boldTrait)
 			s |= BRSRunBold;
-		if (t & NSFontDescriptorTraitItalic)
+		if (t & italicTrait)
 			s |= BRSRunItalic;
-		if (font.isFixedPitch || (t & NSFontDescriptorTraitMonoSpace))
+		if (fixedPitch(font) || (t & monoTrait))
 			s |= BRSRunCode;
 	}
 	if ([attrs[NSObliquenessAttributeName] doubleValue] > 0)
@@ -191,7 +206,7 @@ static CGFloat bodySize(NSAttributedString *text) {
 	[text enumerateAttribute:NSFontAttributeName
 					 inRange:NSMakeRange(0, text.length)
 					 options:0
-				  usingBlock:^(NSFont *font, NSRange r, BOOL *stop) {
+				  usingBlock:^(BRSFont *font, NSRange r, BOOL *stop) {
 					NSUInteger n = 0;
 					for (NSUInteger i = r.location; i < NSMaxRange(r); i++)
 						n += !isSpace([text.string characterAtIndex:i]);
@@ -224,13 +239,36 @@ static CGFloat smallestSize(NSAttributedString *text, NSRange range) {
 	[text enumerateAttribute:NSFontAttributeName
 					 inRange:range
 					 options:0
-				  usingBlock:^(NSFont *font, NSRange r, BOOL *stop) {
+				  usingBlock:^(BRSFont *font, NSRange r, BOOL *stop) {
 					NSString *s = [[text.string substringWithRange:r]
 							stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 					if (s.length)
 						min = MIN(min, font ? font.pointSize : 12);
 				  }];
 	return min;
+}
+
+// the number of a list item: AppKit counts it; elsewhere the items of the list before it
+static NSInteger itemNumber(NSAttributedString *text, NSTextList *list, NSUInteger at) {
+#if TARGET_OS_OSX
+	return [text itemNumberInTextList:list atIndex:at];
+#else
+	NSString *s	 = text.string;
+	NSInteger n	 = list.startingItemNumber;
+	NSUInteger i = [s paragraphRangeForRange:NSMakeRange(at, 0)].location;
+	while (i > 0) {
+		const NSRange prev = [s paragraphRangeForRange:NSMakeRange(i - 1, 0)];
+		NSParagraphStyle *para =
+				prev.length ? [text attribute:NSParagraphStyleAttributeName atIndex:prev.location effectiveRange:NULL] : nil;
+		NSArray<NSTextList *> *ls = para.textLists;
+		if (![ls containsObject:list])
+			break;
+		if (ls.lastObject == list)
+			n++;
+		i = prev.location;
+	}
+	return n;
+#endif
 }
 
 static BOOL isOrdered(NSTextList *list) {
@@ -423,7 +461,7 @@ NSString *BRSMarkdownFromAttributedString(NSAttributedString *text) {
 			if ([list.markerFormat containsString:@"check"])
 				marker = @"- [ ] ";
 			else if (isOrdered(list)) {
-				NSInteger n = [text itemNumberInTextList:list atIndex:start];
+				NSInteger n = itemNumber(text, list, start);
 				marker		= [NSString stringWithFormat:@"%ld. ", (long)MAX(n, 1)];
 			}
 			// an item sits at the content column of its parent, where Tab puts it
@@ -499,28 +537,28 @@ NSString *BRSMarkdownFromHTML(NSData *html, unsigned flags, brs_html_image_cb im
 }
 
 // the Markdown of the pasteboard's rich text: HTML through the core (as on every platform), RTF
-// through AppKit's reader. nil if it shows nothing Markdown would
-static NSString *_Nullable richMarkdown(NSPasteboard *pb) {
-	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeHTML, NSPasteboardTypeRTFD, NSPasteboardTypeRTF ]];
-	NSData *data		  = type ? [pb dataForType:type] : nil;
-	if (!data)
+// through the system's reader. nil if it shows nothing Markdown would
+static NSString *_Nullable richMarkdown(BOOL (^has)(NSString *), NSData * (^data)(NSString *)) {
+	NSString *type = has(htmlType) ? htmlType : has(rtfdType) ? rtfdType : has(rtfType) ? rtfType : nil;
+	NSData *bytes  = type ? data(type) : nil;
+	if (!bytes)
 		return nil;
-	if ([type isEqualToString:NSPasteboardTypeHTML])
-		return BRSMarkdownFromHTML(data, 0, NULL, NULL, NULL);
+	if ([type isEqualToString:htmlType])
+		return BRSMarkdownFromHTML(bytes, 0, NULL, NULL, NULL);
 	NSDictionary *options =
-			@{NSDocumentTypeDocumentOption : [type isEqualToString:NSPasteboardTypeRTFD] ? NSRTFDTextDocumentType : NSRTFTextDocumentType};
-	NSAttributedString *rich = [[NSAttributedString alloc] initWithData:data options:options documentAttributes:NULL error:NULL];
+			@{NSDocumentTypeDocumentOption : [type isEqualToString:rtfdType] ? NSRTFDTextDocumentType : NSRTFTextDocumentType};
+	NSAttributedString *rich = [[NSAttributedString alloc] initWithData:bytes options:options documentAttributes:NULL error:NULL];
 	return rich ? BRSMarkdownFromAttributedString(rich) : nil;
 }
 
 // the text of the pasteboard's rich text, for a pasteboard without a plain string
-static NSString *_Nullable richString(NSPasteboard *pb) {
-	NSData *html = [pb dataForType:NSPasteboardTypeHTML];
+static NSString *_Nullable richString(BOOL (^has)(NSString *), NSData * (^data)(NSString *)) {
+	NSData *html = has(htmlType) ? data(htmlType) : nil;
 	if (html)
 		return BRSMarkdownFromHTML(html, BRS_HTML_PLAIN, NULL, NULL, NULL);
-	NSPasteboardType type = [pb availableTypeFromArray:@[ NSPasteboardTypeRTFD, NSPasteboardTypeRTF ]];
-	NSData *data		  = type ? [pb dataForType:type] : nil;
-	return data ? [[NSAttributedString alloc] initWithData:data options:@{} documentAttributes:NULL error:NULL].string : nil;
+	NSString *type = has(rtfdType) ? rtfdType : has(rtfType) ? rtfType : nil;
+	NSData *bytes  = type ? data(type) : nil;
+	return bytes ? [[NSAttributedString alloc] initWithData:bytes options:@{} documentAttributes:NULL error:NULL].string : nil;
 }
 
 static NSString *unixLines(NSString *s) {
@@ -528,18 +566,85 @@ static NSString *unixLines(NSString *s) {
 	return [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
 }
 
-NSString *BRSPasteTextFromPasteboard(NSPasteboard *pb, BOOL plain) {
-	NSString *string = [pb stringForType:NSPasteboardTypeString];
-	NSString *md	 = nil;
+NSString *BRSPasteText(NSString *string, BOOL (^has)(NSString *), NSData * (^data)(NSString *), BOOL plain) {
+	NSString *md = nil;
 	if (!plain) {
-		md = richMarkdown(pb);
+		md = richMarkdown(has, data);
 		// the importers end the last paragraph: the copied text may not have
 		if (md && ![string hasSuffix:@"\n"] && ![string hasSuffix:@"\r"])
 			while ([md hasSuffix:@"\n"] && ![md hasSuffix:@"```\n"])
 				md = [md substringToIndex:md.length - 1];
 	}
 	if (!md && !string)
-		string = richString(pb);
+		string = richString(has, data);
 	NSString *text = md ?: string;
 	return text.length ? unixLines(text) : nil;
+}
+
+#if TARGET_OS_OSX
+NSString *BRSPasteTextFromPasteboard(NSPasteboard *pb, BOOL plain) {
+	return BRSPasteText(
+			[pb stringForType:NSPasteboardTypeString],
+			^BOOL(NSString *type) {
+			  return [pb availableTypeFromArray:@[ type ]] != nil;
+			},
+			^NSData *(NSString *type) {
+			  return [pb dataForType:type];
+			},
+			plain);
+}
+#else
+NSString *BRSPasteTextFromPasteboard(UIPasteboard *pb, BOOL plain) {
+	return BRSPasteText(
+			pb.hasStrings ? pb.string : nil,
+			^BOOL(NSString *type) {
+			  return [pb containsPasteboardTypes:@[ type ]];
+			},
+			^NSData *(NSString *type) {
+			  return [pb dataForPasteboardType:type];
+			},
+			plain);
+}
+
+BOOL BRSPasteboardHasText(UIPasteboard *pb) { return pb.hasStrings || [pb containsPasteboardTypes:@[ htmlType, rtfdType, rtfType ]]; }
+#endif
+
+
+/* ==== a pasted table ==== */
+
+static BOOL lineHasText(NSString *note, NSUInteger index) {
+	NSUInteger s, e, ce;
+	[note getLineStart:&s end:&e contentsEnd:&ce forRange:NSMakeRange(index, 0)];
+	return [[note substringWithRange:NSMakeRange(s, ce - s)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length >
+		   0;
+}
+
+NSString *BRSSeparatedTable(NSString *md, NSString *note, NSRange sel) {
+	if (!md.length || NSMaxRange(sel) > note.length)
+		return md;
+	NSCharacterSet *ws = NSCharacterSet.whitespaceCharacterSet;
+	NSString *lines	   = [md stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+	NSString *first = [lines componentsSeparatedByString:@"\n"].firstObject, *last = [lines componentsSeparatedByString:@"\n"].lastObject;
+	NSUInteger ls, le, lce;
+	if ([first hasPrefix:@"|"]) {
+		[note getLineStart:&ls end:&le contentsEnd:&lce forRange:NSMakeRange(sel.location, 0)];
+		NSString *before	= [note substringWithRange:NSMakeRange(ls, sel.location - ls)];
+		const BOOL prevText = ls > 0 && lineHasText(note, ls - 1);
+		if ([before stringByTrimmingCharactersInSet:ws].length)
+			md = [@"\n\n" stringByAppendingString:md];
+		else if (!before.length && prevText)
+			md = [@"\n" stringByAppendingString:md];
+	}
+	if ([last hasPrefix:@"|"]) {
+		const NSUInteger end = NSMaxRange(sel);
+		[note getLineStart:&ls end:&le contentsEnd:&lce forRange:NSMakeRange(end, 0)];
+		NSString *after		= [note substringWithRange:NSMakeRange(end, lce - end)];
+		const BOOL nextText = le < note.length && lineHasText(note, le);
+		const BOOL nl		= [md hasSuffix:@"\n"];
+		if ([after stringByTrimmingCharactersInSet:ws].length)
+			md = [md stringByAppendingString:nl ? @"\n" : @"\n\n"];
+		else if (!after.length && nextText)
+			md = [md stringByAppendingString:nl ? @"" : @"\n"];
+	}
+	return md;
 }

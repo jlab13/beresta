@@ -60,6 +60,9 @@
 - (IBAction)indentLines:(id)sender;
 - (IBAction)outdentLines:(id)sender;
 - (IBAction)toggleTaskAtCaret:(id)sender;
+// the editor's text size, for every note: ⌘+ and ⌘− are UIKit's increaseSize: and decreaseSize:
+// (UIResponderStandardEditActions), handed on by the text view
+- (IBAction)makeTextStandardSize:(id)sender; // ⌘0
 
 /* note (the list, or the editor for its note) */
 - (IBAction)togglePinned:(id)sender;

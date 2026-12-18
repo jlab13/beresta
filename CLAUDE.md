@@ -37,7 +37,8 @@ apps/macos/        the macOS app: project.yml (xcodegen), Beresta/<part>/ (ObjC)
 apps/ios/          the iOS/iPadOS app: project.yml, Beresta/<part>/ (ObjC, UIKit), BerestaTests/,
                    BerestaUITests/ (XCUIAutomation)
 apps/apple/        ObjC shared by both Apple apps: Core/ (BRSLibrary, BRSKeychain, BRSModel), parts
-                   of Sync/ (settings, relay listener, QR), Resources/ (the Core table)
+                   of Sync/ (settings, relay listener, QR), Editor/BRSPasteMarkdown (rich paste
+                   as Markdown), Resources/ (the Core table)
 apps/linux/        the Linux app: src/<part>/ (C, GTK 4 + libadwaita), tests/, data/, po/
 tests/<module>/    one test directory per module; tests/test.h is the harness
 third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
