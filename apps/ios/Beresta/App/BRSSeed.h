@@ -4,6 +4,7 @@
 /* =========================================================
  * sample notes for UI tests and snapshots: `-BRSSeed YES` fills an empty library with the
  * notes of apps/linux/seed.sh (folders, a checklist, a table, tags, a pinned and a deleted note)
+ * and a note with a picture in "Подорожі"
  * ========================================================= */
 
 #import <Foundation/Foundation.h>

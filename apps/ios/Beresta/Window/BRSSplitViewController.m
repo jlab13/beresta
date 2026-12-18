@@ -1,6 +1,7 @@
 #import "Window/BRSSplitViewController.h"
 
 #import "App/BRSActions.h"
+#import "Attachments/BRSAttachmentPresenter.h"
 #import "Editor/BRSEditorViewController.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
@@ -23,6 +24,7 @@
 	_sidebar					  = [[BRSSidebarViewController alloc] initWithLibrary:library defaults:defaults];
 	_noteList					  = [[BRSNoteListViewController alloc] initWithLibrary:library defaults:defaults];
 	_editor						  = [[BRSEditorViewController alloc] initWithLibrary:library];
+	_editor.attachmentPresenter	  = [[BRSAttachmentPresenter alloc] initWithLibrary:library];
 	_sidebar.delegate			  = self;
 	_noteList.delegate			  = self;
 	_editor.delegate			  = self;

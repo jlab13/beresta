@@ -50,6 +50,16 @@ NS_ASSUME_NONNULL_BEGIN
 // later, which came to the view through the remote-edit callback), so it restyles
 @property(copy, nullable) void (^noteDidChange)(void);
 
+@optional
+// the text view's selection changed (by the user or not): an attachment inside it looks selected
+- (void)selectionDidChange;
+// the menu of the Attach File buttons (the photo library, the camera, the scanner, Files), whose
+// items insert at the caret; without it a tap calls chooseFilesAndInsertAtPosition:sender:
+- (nullable UIMenu *)attachMenu;
+// the attachments shown, for VoiceOver and UI tests: they follow the text among the editor's
+// accessibility elements (the text view is one element, its subviews are not seen)
+- (NSArray *)attachmentAccessibilityElements;
+
 @end
 
 NS_ASSUME_NONNULL_END

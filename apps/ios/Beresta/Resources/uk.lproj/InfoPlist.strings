@@ -1,0 +1,3 @@
+/* the questions iOS asks before the camera and before saving to Photos */
+"NSCameraUsageDescription" = "Beresta знімає фото й сканує документи для ваших нотаток.";
+"NSPhotoLibraryAddUsageDescription" = "Beresta зберігає зображення з нотаток у вашу медіатеку.";

@@ -1,27 +1,11 @@
 #import "Attachments/BRSAttachmentImport.h"
 
-#import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSPasteboardType const BRSAttachmentLinkPasteboardType = @"net.jlab13.beresta.attachment-link";
 
-const NSUInteger BRSThumbnailMaxPixels = 400;
-
-@implementation BRSAttachmentFile
-@end
-
-@implementation BRSImageInfo
-@end
-
 
 /* ==== types ==== */
-
-NSString *BRSMimeTypeForFileName(NSString *name) {
-	NSString *ext  = name.pathExtension;
-	UTType *type   = ext.length ? [UTType typeWithFilenameExtension:ext] : nil;
-	NSString *mime = type.preferredMIMEType;
-	return mime.length ? mime.lowercaseString : @"application/octet-stream";
-}
 
 NSImage *BRSIconForFile(NSString *name, NSString *mime) {
 	NSString *ext = name.pathExtension;
@@ -34,60 +18,6 @@ NSImage *BRSIconForFile(NSString *name, NSString *mime) {
 
 
 /* ==== images ==== */
-
-// the encoded thumbnail: PNG keeps transparency, JPEG is smaller for photos
-static NSData *encode(CGImageRef image, BOOL alpha) {
-	NSMutableData *data		   = [NSMutableData data];
-	CFStringRef type		   = (__bridge CFStringRef)(alpha ? UTTypePNG : UTTypeJPEG).identifier;
-	CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, type, 1, NULL);
-	if (!dest)
-		return nil;
-	NSDictionary *props = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality : @0.8};
-	CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)props);
-	BOOL ok = CGImageDestinationFinalize(dest);
-	CFRelease(dest);
-	return ok && data.length ? data : nil;
-}
-
-static BRSImageInfo *imageSourceInfo(NSString *path) {
-	CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
-	if (!src)
-		return nil;
-	BRSImageInfo *info = nil;
-	if (CGImageSourceGetCount(src) > 0) {
-		NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
-		NSUInteger w		= [props[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
-		NSUInteger h		= [props[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
-		// orientations 5..8 turn the picture a quarter: the upright image is h x w
-		NSInteger orientation = [props[(__bridge NSString *)kCGImagePropertyOrientation] integerValue];
-		if (orientation >= 5 && orientation <= 8) {
-			NSUInteger t = w;
-			w			 = h;
-			h			 = t;
-		}
-		if (w && h) {
-			info			   = [BRSImageInfo new];
-			info.width		   = w;
-			info.height		   = h;
-			NSDictionary *opts = @{
-				(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
-				(__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform : @YES,
-				(__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize : @(BRSThumbnailMaxPixels),
-				(__bridge NSString *)kCGImageSourceShouldCacheImmediately : @YES,
-			};
-			CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-			if (thumb) {
-				CGImageAlphaInfo a = CGImageGetAlphaInfo(thumb);
-				BOOL alpha		   = [props[(__bridge NSString *)kCGImagePropertyHasAlpha] boolValue] && a != kCGImageAlphaNone &&
-									 a != kCGImageAlphaNoneSkipFirst && a != kCGImageAlphaNoneSkipLast;
-				info.thumbnail	   = encode(thumb, alpha);
-				CGImageRelease(thumb);
-			}
-		}
-	}
-	CFRelease(src);
-	return info;
-}
 
 // what ImageIO cannot read but NSImage can (SVG, PDF): drawn into a bitmap
 static BRSImageInfo *drawnInfo(NSString *path) {
@@ -121,7 +51,7 @@ static BRSImageInfo *drawnInfo(NSString *path) {
 	return info;
 }
 
-BRSImageInfo *BRSImageInfoForFile(NSString *path) { return imageSourceInfo(path) ?: drawnInfo(path); }
+BRSImageInfo *BRSImageInfoForFile(NSString *path) { return BRSImageInfoFromImageIO(path) ?: drawnInfo(path); }
 
 
 /* ==== pasteboard ==== */
@@ -140,14 +70,6 @@ static NSPasteboardType imageType(NSPasteboard *pb) {
 
 BOOL BRSPasteboardHasAttachments(NSPasteboard *pb) {
 	return [pb availableTypeFromArray:@[ BRSAttachmentLinkPasteboardType ]] || fileURLs(pb).count || imageType(pb);
-}
-
-// a new empty directory for pasted data, so the file keeps its plain name
-NSString *BRSPastedFilesDirectory(void) { return [NSTemporaryDirectory() stringByAppendingPathComponent:@"Beresta Paste"]; }
-
-static NSString *tempDirectory(NSError **error) {
-	NSString *dir = [BRSPastedFilesDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-	return [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:error] ? dir : nil;
 }
 
 NSArray<BRSAttachmentFile *> *BRSAttachmentFilesFromPasteboard(NSPasteboard *pb, NSUInteger *skipped, NSError **error) {
@@ -184,7 +106,7 @@ NSArray<BRSAttachmentFile *> *BRSAttachmentFilesFromPasteboard(NSPasteboard *pb,
 		if (!data)
 			return files;
 	}
-	NSString *dir = tempDirectory(error);
+	NSString *dir = BRSNewPastedFilesFolder(error);
 	if (!dir)
 		return files;
 	BRSAttachmentFile *f = [BRSAttachmentFile new];

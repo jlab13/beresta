@@ -1,0 +1,33 @@
+/* attachments in the editor (Attachments/): the keys and Ukrainian of the Mac's where they match */
+"Image" = "Зображення";
+"Photo" = "Фото";
+"Scanned Document" = "Відсканований документ";
+"Attachment" = "Вкладення";
+"Waiting for sync" = "Чекає на синхронізацію";
+"Not downloaded yet" = "Ще не завантажено";
+
+/* the context menu of an attachment */
+"Quick Look" = "Швидкий перегляд";
+"Share" = "Поширити";
+"Copy" = "Скопіювати";
+"Save Image" = "Зберегти зображення";
+"Save to Files" = "Зберегти у Файли";
+"Delete" = "Видалити";
+
+/* Attach File */
+"Choose Photo or Video" = "Вибрати фото чи відео";
+"Take Photo" = "Зробити фото";
+"Scan Documents" = "Сканувати документи";
+"Choose File" = "Вибрати файл";
+"Attaching “%@”…" = "Вкладаю «%@»…";
+
+/* errors */
+"The file could not be attached." = "Не вдалося вкласти файл.";
+"“%@” could not be attached." = "Не вдалося вкласти «%@».";
+"Some files could not be attached." = "Деякі файли не вдалося вкласти.";
+"Folders cannot be attached." = "Папки не можна вкладати.";
+"The attachment could not be opened." = "Не вдалося відкрити вкладення.";
+"The attachment could not be saved." = "Не вдалося зберегти вкладення.";
+"The attachment could not be copied." = "Не вдалося скопіювати вкладення.";
+"The image could not be saved." = "Не вдалося зберегти зображення.";
+"Allow Beresta to add to your photos in Settings." = "Дозвольте Beresta додавати фото в Параметрах.";

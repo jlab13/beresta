@@ -529,6 +529,14 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	[self updateBarItems];
 }
 
+// Attach File: a tap shows the presenter's menu of sources, if it has one
+- (void)setUpAttachItem:(UIBarButtonItem *)b {
+	UIMenu *menu = [_attachmentPresenter respondsToSelector:@selector(attachMenu)] ? [_attachmentPresenter attachMenu] : nil;
+	b.menu		 = menu;
+	b.target	 = menu ? nil : self;
+	b.action	 = menu ? NULL : @selector(attachFile:);
+}
+
 - (void)setAttachmentPresenter:(id<BRSEditorAttachmentPresenter>)presenter {
 	_attachmentPresenter.editor		   = NULL;
 	_attachmentPresenter.noteDidChange = nil;
@@ -540,6 +548,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	presenter.noteDidChange				 = ^{
 	  [weak libraryDidApplyRemoteChanges:nil];
 	};
+	for (UIBarButtonItem *b in _items[@"attach"])
+		[self setUpAttachItem:b];
 	if (_ed)
 		[self refreshStyles];
 	[self updateBarItems];
@@ -855,6 +865,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 - (void)textViewDidChangeSelection:(UITextView *)tv {
+	if ([_attachmentPresenter respondsToSelector:@selector(selectionDidChange)])
+		[_attachmentPresenter selectionDidChange];
 	// only the user's moves: those of remote edits and commands are put right by the anchors
 	if (!_ed || _applyingRemote || _inReplace || _inCommand || _pending.count || _needsReload)
 		return;
@@ -1920,9 +1932,10 @@ static void collectKeys(NSArray<UIMenuElement *> *elements, NSMutableArray<UIKey
 		b = [self symbolItem:@"checklist" label:T(@"Checklist") action:@selector(checklistButton:)];
 	else if ([kind isEqualToString:@"table"])
 		b = [self symbolItem:@"tablecells" label:T(@"Table") action:@selector(tableButton:)];
-	else if ([kind isEqualToString:@"attach"])
+	else if ([kind isEqualToString:@"attach"]) {
 		b = [self symbolItem:@"paperclip" label:T(@"Attach File") action:@selector(attachFile:)];
-	else if ([kind isEqualToString:@"compose"])
+		[self setUpAttachItem:b];
+	} else if ([kind isEqualToString:@"compose"])
 		// the window makes the note (App/BRSActions.h): the identifier is the list's New Note's
 		b = [self symbolItem:@"square.and.pencil" label:T(@"New Note") action:@selector(composeButton:)];
 	else if ([kind isEqualToString:@"undo"])
@@ -2348,6 +2361,8 @@ static void collectKeys(NSArray<UIMenuElement *> *elements, NSMutableArray<UIKey
 		[all addObject:_dateLabel];
 	[all addObject:_textView];
 	[all addObjectsFromArray:_checkboxElements];
+	if ([_attachmentPresenter respondsToSelector:@selector(attachmentAccessibilityElements)])
+		[all addObjectsFromArray:[_attachmentPresenter attachmentAccessibilityElements]];
 	return all;
 }
 
