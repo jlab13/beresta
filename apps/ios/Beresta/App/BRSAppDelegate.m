@@ -6,6 +6,7 @@
 #import "App/BRSSeed.h"
 #import "App/BRSWindows.h"
 #import "Core/BRSKeychain.h"
+#import "Sync/BRSSyncController+iOS.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"App", nil)
 
@@ -36,6 +37,7 @@ static const uint64_t cacheLimit = 1ull << 30;
 		[BRSSeed seedIfRequested:_library];
 		[_library trimCacheToBytes:cacheLimit];
 		[self maintainIfDue];
+		[self startSync];
 	}
 
 	NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -59,6 +61,26 @@ static const uint64_t cacheLimit = 1ull << 30;
 		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:UIDevice.currentDevice.name error:&error];
 	if (!_library)
 		_libraryError = error ?: BRSErrorMake(BRS_ERR_STATE);
+}
+
+/* ==== sync (Sync/BRSSyncController) ==== */
+
+// once the library is open: the controller plans rounds with the storage of the settings (none:
+// it waits, Off, for applySettings:error:)
+- (void)startSync {
+	if (_syncController || !_library)
+		return;
+	_syncController						= [[BRSSyncController alloc] initWithLibrary:_library];
+	_syncController.backgroundTransfers = YES;
+	[_syncController start];
+}
+
+// the system woke or relaunched the app for the transfers of sync's background session
+- (void)application:(UIApplication *)app
+		handleEventsForBackgroundURLSession:(NSString *)identifier
+						  completionHandler:(void (^)(void))completionHandler {
+	if (![BRSSyncController handleEventsForBackgroundURLSession:identifier completionHandler:completionHandler])
+		completionHandler();
 }
 
 /* ==== actions ==== */
@@ -128,6 +150,8 @@ static const uint64_t cacheLimit = 1ull << 30;
 }
 
 - (void)applicationWillTerminate:(UIApplication *)app {
+	// sync first: it gives its requests back to the library
+	[_syncController stop];
 	[_library close];
 }
 

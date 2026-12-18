@@ -4,10 +4,6 @@
 
 #import "Sync/BRSRelayListener.h"
 
-#define T(s) NSLocalizedStringFromTable(s, @"Sync", nil)
-
-NSNotificationName const BRSSyncStatusDidChangeNotification = @"BRSSyncStatusDidChange";
-
 // a round of every day: pull, push, blobs; compaction is added once a day (docs/api.md §10)
 static const unsigned roundFlags = BRS_SYNC_PULL | BRS_SYNC_PUSH | BRS_SYNC_BLOBS;
 // what a poke or a new relay connection asks for: another device wrote
@@ -16,48 +12,13 @@ static const NSTimeInterval compactEvery  = 24 * 3600;
 static const NSTimeInterval maxRetryDelay = 300;
 
 
-/* ==== errors ==== */
+/* ==== secrets ==== */
 
 // a secret on the stack, wiped so the compiler cannot drop the stores
 static void wipe(void *p, size_t n) {
 	volatile unsigned char *v = p;
 	while (n--)
 		*v++ = 0;
-}
-
-NSError *BRSSyncErrorMake(int rc) {
-	NSString *msg = nil;
-	switch (rc) {
-	case BRS_ERR_CRYPTO:
-		msg = T(@"This storage belongs to another library: its notes were encrypted with another key.");
-		break;
-	case BRS_ERR_AUTH:
-		msg = T(@"The storage refused the credentials. Check them in Settings.");
-		break;
-	case BRS_ERR_NET:
-		msg = T(@"The storage cannot be reached. Beresta will try again.");
-		break;
-	case BRS_ERR_CONFLICT:
-		msg = T(@"The history of this Mac forked while syncing. Beresta will try again later.");
-		break;
-	case BRS_ERR_CORRUPT:
-		msg = T(@"A note restored from a backup could not be rebuilt. Nothing was changed.");
-		break;
-	case BRS_ERR_VERSION:
-		msg = T(@"The storage was written by a newer version of Beresta. Update the app.");
-		break;
-	case BRS_ERR_INVALID:
-		msg = T(@"The storage settings are not valid.");
-		break;
-	default:
-		return BRSErrorMake(rc);
-	}
-	return [NSError errorWithDomain:BRSErrorDomain
-							   code:rc
-						   userInfo:@{
-							   NSLocalizedDescriptionKey : msg,
-							   NSDebugDescriptionErrorKey : [NSString stringWithUTF8String:brs_strerror(rc)],
-						   }];
 }
 
 

@@ -413,8 +413,9 @@ int brs_md_from_html(const char *html, size_t len, unsigned flags,
 ## 9. Синхронізація на iOS (URLSession)
 
 Ядро не ходить у мережу: рушій видає запити (`include/beresta/sync.h`), застосунок виконує їх і
-повертає відповіді в будь-якому порядку. Так буде на iOS, де потрібні фонові передачі; macOS
-бере десктопний шлях (§10).
+повертає відповіді в будь-якому порядку. Так на iOS, де потрібні фонові передачі
+(`apps/ios/Beresta/Sync/BRSSyncController.m`, запити виконує `BRSStorageClient` з
+`apps/apple/Sync`); macOS бере десктопний шлях (§10).
 
 ```objc
 - (void)roundWithFlags:(unsigned)flags {
@@ -465,16 +466,16 @@ int brs_md_from_html(const char *html, size_t len, unsigned flags,
 - **Блоби:** PUT з `body_path` — `uploadTaskWithRequest:fromFile:`; GET із `save_path` —
   `downloadTaskWithRequest:`, файл переноситься в `save_path` лише на 200 (інакше його не має бути).
 - **Фонові сесії** (`+[NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:]`) потрібні для великих вкладень, поки
-  застосунок у фоні. У `taskDescription` — номер раунду і `req.id`. Якщо систему розбудили
+  застосунок у фоні. У `taskDescription` — id запуску процесу і `req.id`. Якщо систему розбудили
   подіями сесії, а процес живий — відповіді йдуть у `brs_lib_sync_complete` як звичайно. Якщо
   процес перезапущено, старого раунду вже немає: результати його задач відкидаються (тимчасові
-  файли видалити), новий раунд повторить потрібне — запити ідемпотентні. Фонова сесія вивантажує
-  лише з файлу, тож тіло PUT у пам'яті спершу пишеться у тимчасовий файл.
+  файли видалити), новий раунд повторить потрібне — запити ідемпотентні. Фоновою сесією йдуть
+  лише блоби (`body_path`, `save_path`): вона вивантажує тільки з файлу, а решта запитів малі.
 - **Як запит стає HTTP:** для relay — [relay.md](relay.md)
   (`Authorization: Bearer <brs_lib_relay_secret>`, `GET/PUT/DELETE /v1/o/<path>`,
-  `GET /v1/l/<dir>` сторінками, `POST /v1/notify`). Для S3 потрібен підпис SigV4, для WebDAV — PROPFIND (207 розбирається в
-  `entries` зі статусом 200). macOS тому й бере десктопний шлях (§10): там це вже є в `src/transport`.
-  На iOS у v1 найпростіше сховище — relay.
+  `GET /v1/l/<dir>` сторінками, `POST /v1/notify`). Для S3 — підпис SigV4, для WebDAV — PROPFIND
+  (207 розбирається в `entries` зі статусом 200); URI, шляхи, ліміти й повтори — ті самі, що в
+  `src/transport`. macOS бере десктопний шлях (§10), де це вже є.
 - **Безпека:** `webdav://` і `relay://` (відкритий http) ядро приймає лише для loopback
   (`localhost`, `127.0.0.0/8`, `[::1]`), інший хост — лише з `?insecure=1` у URI (довірена локальна
   мережа): секрет relay і пароль WebDAV не мають іти відкритим текстом. На Apple той самий

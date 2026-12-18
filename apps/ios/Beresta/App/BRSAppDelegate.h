@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Sync/BRSSyncController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -20,6 +21,11 @@ NS_ASSUME_NONNULL_BEGIN
 // the library of every window; nil until it is opened, or if it failed to open (libraryError)
 @property(readonly, nullable) BRSLibrary *library;
 @property(readonly, nullable) NSError *libraryError;
+
+/* ==== sync (Sync/BRSSyncController) ==== */
+// sync of the library: made and started once the library is open, stopped before it closes; nil
+// without a library (and in unit tests)
+@property(readonly, nullable) BRSSyncController *syncController;
 
 @end
 

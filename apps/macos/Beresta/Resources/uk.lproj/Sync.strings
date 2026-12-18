@@ -38,7 +38,7 @@
 "This is not a Beresta code, or it is damaged or cut short." = "Це не код Beresta, або він пошкоджений чи обрізаний.";
 "The recovery key has a typo. Check it and try again." = "Ключ відновлення введено з помилкою. Перевірте його й спробуйте ще раз.";
 
-/* BRSSyncController.m */
+/* BRSSyncCommon.m (apps/apple): the errors of a round */
 "This storage belongs to another library: its notes were encrypted with another key." = "Це сховище належить іншій бібліотеці: його нотатки зашифровано іншим ключем.";
 "The storage refused the credentials. Check them in Settings." = "Сховище не прийняло облікові дані. Перевірте їх у Параметрах.";
 "The storage cannot be reached. Beresta will try again." = "Сховище недоступне. Beresta спробує ще раз.";

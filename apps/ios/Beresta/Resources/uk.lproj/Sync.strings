@@ -1,0 +1,11 @@
+/* sync, its settings, keys and the first run (Sync/, apps/apple/Sync/) */
+
+/* BRSSyncCommon.m (apps/apple): the errors of a round */
+"This storage belongs to another library: its notes were encrypted with another key." = "Це сховище належить іншій бібліотеці: його нотатки зашифровано іншим ключем.";
+"The storage refused the credentials. Check them in Settings." = "Сховище не прийняло облікові дані. Перевірте їх у Параметрах.";
+"The storage cannot be reached. Beresta will try again." = "Сховище недоступне. Beresta спробує ще раз.";
+"The history of this iPhone forked while syncing. Beresta will try again later." = "Під час синхронізації історія цього iPhone розійшлася. Beresta спробує пізніше.";
+"The history of this iPad forked while syncing. Beresta will try again later." = "Під час синхронізації історія цього iPad розійшлася. Beresta спробує пізніше.";
+"A note restored from a backup could not be rebuilt. Nothing was changed." = "Не вдалося перебудувати нотатку, відновлену з резервної копії. Нічого не змінено.";
+"The storage was written by a newer version of Beresta. Update the app." = "Сховище записала новіша версія Beresta. Оновіть застосунок.";
+"The storage settings are not valid." = "Параметри сховища хибні.";
