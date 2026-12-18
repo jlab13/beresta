@@ -2,9 +2,13 @@
 #define BRS_SYNC_BRSSYNCCONTROLLER_H
 
 /* =========================================================
- * sync of the library with the storage of the settings: rounds on a worker thread
- * (brs_lib_sync_start, libcurl), planned at start, after edits, while the app is in front and on
- * relay pokes (docs/api.md §9–§11)
+ * sync of the library with the storage of the settings: rounds planned at start, after edits,
+ * while the app is in front and on relay pokes (docs/api.md §9–§11)
+ *
+ * One interface, two implementations: the macOS app's runs rounds on a worker thread
+ * (brs_lib_sync_start, libcurl: apps/macos/Beresta/Sync/BRSSyncController.m), the iOS app's
+ * performs the engine's requests with URLSession (brs_lib_sync_next/complete:
+ * apps/ios/Beresta/Sync/BRSSyncController.m).
  * ========================================================= */
 
 #import <Foundation/Foundation.h>
