@@ -70,6 +70,7 @@ static const struct {
 		{"editor.format-body",			   {"<Ctrl><Shift>b"}							 },
 		{"editor.format-monostyle",		{"<Ctrl><Shift>m"}							  },
 		{"editor.bulleted-list",			 {"<Ctrl><Shift>7", "<Ctrl><Shift>ampersand"} },
+		{"editor.dashed-list",			   {"<Ctrl><Shift>8", "<Ctrl><Shift>asterisk"}  },
 		{"editor.numbered-list",			 {"<Ctrl><Shift>9", "<Ctrl><Shift>parenleft"} },
 		{"editor.checklist",				 {"<Ctrl><Shift>l"}						   },
 		{"editor.mark-checked",			{"<Ctrl><Alt>u"}								},

@@ -1269,6 +1269,7 @@ FORMAT_ACTION(act_italic, BRS_FORMAT_ITALIC)
 FORMAT_ACTION(act_strikethrough, BRS_FORMAT_STRIKE)
 FORMAT_ACTION(act_checklist, BRS_FORMAT_TASK)
 FORMAT_ACTION(act_bulleted_list, BRS_FORMAT_BULLET)
+FORMAT_ACTION(act_dashed_list, BRS_FORMAT_DASHED)
 FORMAT_ACTION(act_numbered_list, BRS_FORMAT_NUMBERED)
 FORMAT_ACTION(act_quote, BRS_FORMAT_QUOTE)
 
@@ -1360,6 +1361,7 @@ static const struct {
 		{{"strikethrough", act_strikethrough},					   WHEN_EDITABLE},
 		{{"checklist", act_checklist},							   WHEN_EDITABLE},
 		{{"bulleted-list", act_bulleted_list},					   WHEN_EDITABLE},
+		{{"dashed-list", act_dashed_list},						   WHEN_EDITABLE},
 		{{"numbered-list", act_numbered_list},					   WHEN_EDITABLE},
 		{{"quote", act_quote},									 WHEN_EDITABLE},
 		{{"mark-checked", act_mark_checked},						 WHEN_EDITABLE},
@@ -1602,7 +1604,9 @@ static GMenuModel *format_menu(void) {
 	append(s, C_("Menu", "Body"), "editor.format-body");
 	append(s, C_("Menu", "Monostyle"), "editor.format-monostyle");
 	s = section(menu);
+	// Notes' two lists: bulleted is "* ", dashed "- "
 	append(s, C_("Menu", "Bulleted List"), "editor.bulleted-list");
+	append(s, C_("Menu", "Dashed List"), "editor.dashed-list");
 	append(s, C_("Menu", "Numbered List"), "editor.numbered-list");
 	append(s, C_("Menu", "Checklist"), "editor.checklist");
 	append(s, C_("Menu", "Mark as Checked"), "editor.mark-checked");

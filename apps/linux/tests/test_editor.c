@@ -219,8 +219,8 @@ static void test_mirror_random(void) {
 			action(f, g_rand_boolean(rand) ? "undo" : "redo");
 			break;
 		case 8: { // a command
-			static const char *const commands[] = {"bold", "checklist", "bulleted-list", "quote", "format-title", "indent", "insert-table",
-					"add-link", "move-item-down", "mark-checked"};
+			static const char *const commands[] = {"bold", "checklist", "bulleted-list", "dashed-list", "quote", "format-title", "indent",
+					"insert-table", "add-link", "move-item-down", "mark-checked"};
 			select_range(f, a, b);
 			action(f, commands[g_rand_int_range(rand, 0, G_N_ELEMENTS(commands))]);
 			break;
@@ -331,6 +331,22 @@ static void test_format_commands(void) {
 	g_assert_true(g_str_has_prefix(checked, "- [x] "));
 	g_assert_true(has_style(f, 3, "task-checked"));
 	assert_text(f, NULL);
+	fixture_free(f);
+	// Notes' two lists: the same command takes the list off, the other one changes the marker
+	f = fixture_new("milk");
+	place_caret(f, 2);
+	action(f, "bulleted-list");
+	assert_text(f, "* milk");
+	action(f, "dashed-list");
+	assert_text(f, "- milk");
+	action(f, "bulleted-list");
+	assert_text(f, "* milk");
+	action(f, "bulleted-list");
+	assert_text(f, "milk");
+	action(f, "dashed-list");
+	assert_text(f, "- milk");
+	action(f, "dashed-list");
+	assert_text(f, "milk");
 	fixture_free(f);
 }
 

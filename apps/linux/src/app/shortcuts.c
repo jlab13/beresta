@@ -71,6 +71,7 @@ static GtkShortcutsWindow *build(void) {
 	};
 	const Item lists[] = {
 			{C_("Menu", "Bulleted List"),	  "editor.bulleted-list" },
+			{C_("Menu", "Dashed List"),		"editor.dashed-list"	},
 			{C_("Menu", "Numbered List"),	  "editor.numbered-list" },
 			{C_("Menu", "Checklist"),		  "editor.checklist"		},
 			{C_("Menu", "Mark as Checked"), "editor.mark-checked"	 },
