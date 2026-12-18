@@ -10,7 +10,8 @@ Backblaze B2, MinIO), WebDAV (Nextcloud, Synology), теки Syncthing або Dr
 
 Цей репозиторій — ядро на C11 (сховище, текстовий CRDT, Markdown, пошук, шифрування,
 синхронізація, транспорти, CLI та relay-Worker), застосунок для macOS на Objective-C + Cocoa
-(`apps/macos`) і застосунок для Linux на C + GTK 4 + libadwaita (`apps/linux`). Як усе влаштовано і чому —
+(`apps/macos`), застосунок для iOS та iPadOS на Objective-C + UIKit (`apps/ios`) і застосунок для
+Linux на C + GTK 4 + libadwaita (`apps/linux`). Як усе влаштовано і чому —
 [docs/design.md](docs/design.md); формати — [docs/format.md](docs/format.md).
 
 ## Збірка
@@ -45,6 +46,22 @@ apps/macos/build.sh run        # запуск на окремій тестові
 
 Проєкт Xcode генерується з `apps/macos/project.yml` і в git не лежить. Ключ справжньої бібліотеки
 застосунок тримає в Keychain.
+
+## Застосунок для iOS та iPadOS
+
+Один універсальний застосунок для iPhone та iPad (`apps/ios`), iOS 26+. Потрібні Xcode з
+симуляторами iOS і `brew install xcodegen`; libsodium і zstd для iOS `apps/ios/build-deps.sh`
+сам збирає з вихідних кодів (кеш у `~/.cache/beresta`).
+
+```bash
+apps/ios/build.sh              # збірка для симулятора (з тестами)
+apps/ios/build.sh test         # модульні тести XCTest на симуляторах iPhone та iPad
+apps/ios/build.sh uitest       # UI-тести XCUIAutomation на обох
+apps/ios/build.sh run          # запуск у симуляторі на окремій тестовій бібліотеці
+```
+
+Для пристрою потрібна своя команда розробника: `DEVELOPMENT_TEAM = <team id>` у
+`apps/ios/Local.xcconfig` (не в git; підійде й безплатна).
 
 ## Застосунок для Linux
 
@@ -108,4 +125,4 @@ UTF-16 (AppKit/UIKit) або в символах (GTK), undo, стилі Markdow
 
 ## Стан
 
-Розробка ядра й застосунку для macOS, грудень 2026. Що вже зроблено і що лишилось — у [docs/status.md](docs/status.md).
+Розробка ядра й застосунків, грудень 2026. Що вже зроблено і що лишилось — у [docs/status.md](docs/status.md).

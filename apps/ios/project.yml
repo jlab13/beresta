@@ -1,0 +1,121 @@
+# The iOS/iPadOS app: one universal target for iPhone and iPad. Generate the Xcode project with
+# `xcodegen` here (Beresta.xcodeproj is not in git); build-core.sh builds the core for the SDK of
+# each build (simulator or device) before the app.
+name: Beresta
+options:
+  bundleIdPrefix: net.jlab13
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+# signing: none for the simulator; a device takes the developer's team from Local.xcconfig
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
+settings:
+  base:
+    ARCHS: arm64
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    # iPhone and iPad
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # the Mac has its own AppKit app (apps/macos)
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_ENABLE_MODULES: YES
+    GCC_C_LANGUAGE_STANDARD: gnu11
+    # the core's headers (beresta/beresta.h), the app's own ("Window/...") and those it shares
+    # with the macOS app in apps/apple ("Core/BRSLibrary.h")
+    HEADER_SEARCH_PATHS: ["$(SRCROOT)/../../include"]
+    USER_HEADER_SEARCH_PATHS: ["$(SRCROOT)/Beresta", "$(SRCROOT)/../apple"]
+    ALWAYS_SEARCH_USER_PATHS: NO
+    LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/../../build/ios/$(CONFIGURATION)-$(PLATFORM_NAME)/lib"]
+    OTHER_LDFLAGS: ["-lberesta"]
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+    CLANG_WARN_DOCUMENTATION_COMMENTS: NO
+    GCC_WARN_UNUSED_VARIABLE: YES
+    CLANG_WARN_STRICT_PROTOTYPES: YES
+    CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF: YES
+    CLANG_ANALYZER_NONNULL: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  Beresta:
+    type: application
+    platform: iOS
+    sources:
+      - path: Beresta
+      # the code and strings shared with the macOS app
+      - path: ../apple
+        name: Shared
+    info:
+      path: Beresta/Info.plist
+      properties:
+        CFBundleName: Beresta
+        CFBundleDisplayName: Beresta
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, uk]
+        LSRequiresIPhoneOS: true
+        # scenes: several windows on iPad (a note in a window of its own, as on the Mac)
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: BRSSceneDelegate
+        # the system background while launching: no storyboard
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad:
+          [
+            UIInterfaceOrientationPortrait,
+            UIInterfaceOrientationPortraitUpsideDown,
+            UIInterfaceOrientationLandscapeLeft,
+            UIInterfaceOrientationLandscapeRight,
+          ]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta
+        PRODUCT_NAME: Beresta
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    preBuildScripts:
+      - name: Build the core
+        script: '"$SRCROOT/build-core.sh" "$CONFIGURATION" "$PLATFORM_NAME"'
+        basedOnDependencyAnalysis: false
+    scheme:
+      testTargets: [BerestaTests, BerestaUITests]
+
+  # unit tests, hosted by the app, which sees XCTest and opens no library or window
+  BerestaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BerestaTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Beresta
+
+  # UI tests with XCUIAutomation: they launch the app on a library of their own and touch it as a
+  # person would (docs/design.md §15)
+  BerestaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: BerestaUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jlab13.beresta.uitests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Beresta

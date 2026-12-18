@@ -1,0 +1,7 @@
+// Signing of the iOS app. The simulator needs none. A device needs the developer's own team:
+// put `DEVELOPMENT_TEAM = <team id>` into Local.xcconfig next to this file (not in git; a free
+// personal team will do, its profiles last 7 days).
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = -
+
+#include? "Local.xcconfig"

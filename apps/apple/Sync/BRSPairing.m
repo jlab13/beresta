@@ -12,7 +12,13 @@
 static NSError *pairingError(int rc, BOOL pairing) {
 	NSString *msg;
 	if (rc == BRS_ERR_VERSION)
+#if TARGET_OS_OSX
 		msg = T(@"This code was made by a newer version of Beresta. Update the app on this Mac.");
+#else
+		msg = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+					  ? T(@"This code was made by a newer version of Beresta. Update the app on this iPad.")
+					  : T(@"This code was made by a newer version of Beresta. Update the app on this iPhone.");
+#endif
 	else if (pairing)
 		msg = T(@"This is not a Beresta code, or it is damaged or cut short.");
 	else
@@ -85,7 +91,7 @@ static NSError *pairingError(int rc, BOOL pairing) {
 
 /* ==== QR codes ==== */
 
-+ (NSImage *)QRCodeForText:(NSString *)text size:(CGFloat)size {
++ (BRSImage *)QRCodeForText:(NSString *)text size:(CGFloat)size {
 	CIFilter *f = [CIFilter filterWithName:@"CIQRCodeGenerator"];
 	[f setValue:[text dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
 	[f setValue:@"M" forKey:@"inputCorrectionLevel"];
@@ -100,13 +106,21 @@ static NSError *pairingError(int rc, BOOL pairing) {
 	CGImageRef cg		  = [ctx createCGImage:big fromRect:big.extent];
 	if (!cg)
 		return nil;
+#if TARGET_OS_OSX
 	NSImage *image = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(modules * scale / 2, modules * scale / 2)];
+#else
+	UIImage *image = [UIImage imageWithCGImage:cg scale:2 orientation:UIImageOrientationUp];
+#endif
 	CGImageRelease(cg);
 	return image;
 }
 
-+ (NSString *)textOfQRCodeInImage:(NSImage *)image {
++ (NSString *)textOfQRCodeInImage:(BRSImage *)image {
+#if TARGET_OS_OSX
 	CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+#else
+	CGImageRef cg = image.CGImage;
+#endif
 	if (!cg)
 		return nil;
 	// on white with a margin: a tightly cropped screenshot has no quiet zone around the code

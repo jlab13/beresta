@@ -16,9 +16,10 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
     CLANG_ENABLE_MODULES: YES
     GCC_C_LANGUAGE_STANDARD: gnu11
-    # the core's headers (beresta/beresta.h) and the app's own ("Core/BRSLibrary.h")
+    # the core's headers (beresta/beresta.h), the app's own ("Window/...") and those it shares
+    # with the iOS app in apps/apple ("Core/BRSLibrary.h")
     HEADER_SEARCH_PATHS: ["$(SRCROOT)/../../include"]
-    USER_HEADER_SEARCH_PATHS: ["$(SRCROOT)/Beresta"]
+    USER_HEADER_SEARCH_PATHS: ["$(SRCROOT)/Beresta", "$(SRCROOT)/../apple"]
     ALWAYS_SEARCH_USER_PATHS: NO
     LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/../../build/macos/$(CONFIGURATION)/lib"]
     # personal use: an ad-hoc signature, no sandbox, no hardened runtime
@@ -43,6 +44,9 @@ targets:
     platform: macOS
     sources:
       - path: Beresta
+      # the code and strings shared with the iOS app
+      - path: ../apple
+        name: Shared
     info:
       path: Beresta/Info.plist
       properties:

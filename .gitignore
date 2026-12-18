@@ -6,3 +6,6 @@ compile_commands.json
 /relay/.wrangler/
 /apps/macos/Beresta.xcodeproj/
 /apps/macos/Beresta/Info.plist
+/apps/ios/Beresta.xcodeproj/
+/apps/ios/Beresta/Info.plist
+/apps/ios/Local.xcconfig

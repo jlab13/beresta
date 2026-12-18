@@ -2,6 +2,8 @@
 
 #import <Security/Security.h>
 
+#include <beresta/beresta.h>
+
 static NSString *const service	  = @"net.jlab13.beresta";
 static NSString *const keyAccount = @"master-key";
 
@@ -59,23 +61,51 @@ static BOOL store(NSString *account, NSData *_Nullable data, NSError **error) {
 
 
 // development and tests: `-BRSKeyFile <path>` keeps the master key in that file instead of the
-// Keychain, so a test library never touches the real one
-static NSString *_Nullable keyFile(void) { return [NSUserDefaults.standardUserDefaults stringForKey:@"BRSKeyFile"]; }
+// Keychain, so a test library never touches the real one. "~" is the app's home (its container
+// on iOS, where a UI test cannot know the full path)
+static NSString *_Nullable keyFile(void) {
+	return [NSUserDefaults.standardUserDefaults stringForKey:@"BRSKeyFile"].stringByStandardizingPath;
+}
+
+// a key file holds the key's bytes, or the recovery key as text (the CLI's <library.db>.key)
+static NSData *_Nullable keyOfFile(NSData *data) {
+	if (data.length == BRS_KEY_LEN)
+		return data;
+	NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+			stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	uint8_t key[BRS_KEY_LEN];
+	if (!text || brs_key_from_recovery(text.UTF8String, key) != BRS_OK)
+		return nil;
+	NSData *out = [NSData dataWithBytes:key length:sizeof key];
+	memset_s(key, sizeof key, 0, sizeof key);
+	return out;
+}
 
 
 @implementation BRSKeychain
 
 + (NSData *)loadKeyWithError:(NSError **)error {
 	NSString *file = keyFile();
-	if (file)
-		return [NSFileManager.defaultManager fileExistsAtPath:file] ? [NSData dataWithContentsOfFile:file options:0 error:error] : nil;
+	if (file) {
+		if (![NSFileManager.defaultManager fileExistsAtPath:file])
+			return nil;
+		NSData *data = [NSData dataWithContentsOfFile:file options:0 error:error];
+		NSData *key	 = data ? keyOfFile(data) : nil;
+		if (data && !key && error)
+			*error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadCorruptFileError userInfo:@{NSFilePathErrorKey : file}];
+		return key;
+	}
 	return load(keyAccount, error);
 }
 
 + (BOOL)saveKey:(NSData *)key error:(NSError **)error {
 	NSString *file = keyFile();
 	if (file)
-		return [key writeToFile:file options:NSDataWritingAtomic error:error] &&
+		return [NSFileManager.defaultManager createDirectoryAtPath:file.stringByDeletingLastPathComponent
+									   withIntermediateDirectories:YES
+														attributes:nil
+															 error:error] &&
+			   [key writeToFile:file options:NSDataWritingAtomic error:error] &&
 			   [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions : @0600} ofItemAtPath:file error:error];
 	return store(keyAccount, key, error);
 }

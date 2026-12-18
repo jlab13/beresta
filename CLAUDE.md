@@ -2,18 +2,20 @@
 
 Apple Notes–like notes for Linux, macOS, iOS and iPadOS. This repo is the core: a C11 library
 (storage, text CRDT, Markdown, search, E2EE sync) plus the desktop transports, a CLI and the
-relay Worker, the macOS app (`apps/macos`: Objective-C + Cocoa/AppKit; never SwiftUI) and the
-Linux app (`apps/linux`: plain C + GTK 4 + libadwaita, GNOME HIG). Talk
+relay Worker, the macOS app (`apps/macos`: Objective-C + Cocoa/AppKit; never SwiftUI), the iOS and
+iPadOS app (`apps/ios`: Objective-C + UIKit, one universal app, iOS 26+, Apple's HIG; never
+SwiftUI) and the Linux app (`apps/linux`: plain C + GTK 4 + libadwaita, GNOME HIG). Talk
 to the user in Ukrainian; docs/ and README.md are in Ukrainian, code and comments in English.
 
 - `docs/design.md`: the architecture and every decision (the user's marked **(К)**: don't
   change those unless asked). `docs/format.md`: the binary formats (ops, CRDT, storage objects,
   blobs, the local database). `docs/relay.md`: the relay protocol.
 - `docs/ui.md`: the UI contract (behaviour, keys for macOS and Linux, menus, strings, sizes) that
-  both the macOS app and the future GTK app follow; update it with every UI change.
+  the macOS, Linux and iOS apps follow (iOS differences in "iOS:" notes); update it with every UI
+  change.
 - The user put Claude in charge of everything (2026-12-16; the UI too, in its absence). Decisions
   made on the way go into docs/design.md §11 with the reason; the apps' architecture is §13
-  (macOS) and §14 (Linux).
+  (macOS), §14 (Linux) and §15 (iOS).
 
 ## Layout
 
@@ -32,6 +34,10 @@ src/api/           libberesta: the public API over store + sync
 tools/cli/         `beresta`, the command line client
 relay/             Cloudflare Worker + Durable Object (storage in R2, realtime pokes)
 apps/macos/        the macOS app: project.yml (xcodegen), Beresta/<part>/ (ObjC), BerestaTests/
+apps/ios/          the iOS/iPadOS app: project.yml, Beresta/<part>/ (ObjC, UIKit), BerestaTests/,
+                   BerestaUITests/ (XCUIAutomation)
+apps/apple/        ObjC shared by both Apple apps: Core/ (BRSLibrary, BRSKeychain, BRSModel), parts
+                   of Sync/ (settings, relay listener, QR), Resources/ (the Core table)
 apps/linux/        the Linux app: src/<part>/ (C, GTK 4 + libadwaita), tests/, data/, po/
 tests/<module>/    one test directory per module; tests/test.h is the harness
 third_party/       vendored SQLite, tree-sitter, tree-sitter-markdown, utf8proc (README: versions)
@@ -62,6 +68,16 @@ Beresta.xcodeproj is generated, not in git: add files on disk, never edit the pr
 UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, then
 `snapshot.sh shot "action newNote:" "type text" "crop x y w h"` prints PNG paths to Read,
 `snapshot.sh stop` (its own library build/macos/snaplib; commands in Beresta/App/BRSSnapshot.h).
+
+The iOS app: `apps/ios/build.sh [build|test|uitest|run]` (xcodegen; build-core.sh builds the core
+for the SDK of the build into build/ios/<config>-<sdk>/lib/libberesta.a, with libsodium and zstd
+that build-deps.sh compiles from pinned sources into ~/.cache/beresta; then xcodebuild on the
+simulators `iPhone 18 Pro` and `iPad Pro 11-inch (M5)`, or $BRS_IPHONE / $BRS_IPAD). `test` runs
+the XCTest unit tests, `uitest` the XCUIAutomation UI tests on both. To see its UI:
+`apps/ios/snapshot.sh [--ipad] "launch seed" "tap <id or label>" "type text" "shot name" "dump"`
+prints the paths of the PNGs and texts it took (steps in BerestaUITests/BRSSnapshotUITests.m;
+`dump` is the accessibility tree, `audit` the accessibility audit). A device needs
+`DEVELOPMENT_TEAM` in apps/ios/Local.xcconfig (not in git).
 
 The Linux app builds with the core when GTK ≥ 4.16 and libadwaita ≥ 1.7 are found (Debian 13
 here: `sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
@@ -96,6 +112,12 @@ prints PNG paths to Read, `snapshot.sh stop` (Xvfb + openbox + xdotool + ImageMa
   `NSLocalizedStringFromTable(@"English text", @"<Part>", nil)` (English is the development
   language), translated in `Resources/uk.lproj/<Part>.strings`, one table per part. Same
   `.clang-format`.
+- The iOS app (Objective-C, ARC, UIKit): the macOS app's rules, with the parts `App`, `Window`,
+  `Sidebar`, `NoteList`, `Editor`, `Attachments`, `Sync` and the same string tables
+  (`Resources/uk.lproj/<Part>.strings`, the same English keys and Ukrainian). Code shared with the
+  Mac goes into apps/apple (Foundation; `Core/BRSPlatform.h` for the few UI classes). Layout by
+  size class, never by device; system components first (Liquid Glass, Dynamic Type, Dark Mode and
+  VoiceOver come with them). Every control a UI test touches gets an `accessibilityIdentifier`.
 - The Linux app (C, GObject): types `Beresta<Name>` (`beresta_<name>_*`, never `brs_`), one part
   per directory as on macOS (`core`, `app`, `window`, `sidebar`, `notelist`, `editor`,
   `attachments`, `sync`), files `snake_case.c`, imports as `"core/library.h"`. UI built in code,

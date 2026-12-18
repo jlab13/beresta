@@ -6,7 +6,7 @@
  * code, both ways (docs/api.md §4–§5)
  * ========================================================= */
 
-#import <AppKit/AppKit.h>
+#import "Core/BRSPlatform.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -24,9 +24,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // a QR code of the text, sharp at any size: one module is a whole number of pixels, scaled
 // without smoothing; size in points (the image has pixels for a Retina screen)
-+ (nullable NSImage *)QRCodeForText:(NSString *)text size:(CGFloat)size;
++ (nullable BRSImage *)QRCodeForText:(NSString *)text size:(CGFloat)size;
 // the text of the first QR code found in the image (a screenshot, a photo), or nil
-+ (nullable NSString *)textOfQRCodeInImage:(NSImage *)image;
++ (nullable NSString *)textOfQRCodeInImage:(BRSImage *)image;
 
 @end
 
