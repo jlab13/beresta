@@ -4,6 +4,7 @@
 //
 //   launch [seed] [dark] [uk|en] [landscape]   the app on a new library (seed: sample notes)
 //   tap <id or label>          press <id or label>     (a long press: context menus)
+//   tapat <x> <y>              a point of the screen in fractions of its size (outside a popover)
 //   type <text>                key <key> [cmd] [shift] [alt] [ctrl]   (return, tab, escape, delete, up, down, left, right, or a character)
 //   swipe <left|right|up|down> [id or label]
 //   back                       the navigation bar's back button
@@ -55,6 +56,9 @@
 		[self launchSeeded:[words containsObject:@"seed"] arguments:args];
 	} else if ([verb isEqualToString:@"tap"])
 		[[self waitFor:rest] tap];
+	else if ([verb isEqualToString:@"tapat"] && words.count == 2)
+		// a point of the screen, as fractions of its width and height ("tapat 0.5 0.9")
+		[[self.app coordinateWithNormalizedOffset:CGVectorMake(words[0].doubleValue, words[1].doubleValue)] tap];
 	else if ([verb isEqualToString:@"press"])
 		[[self waitFor:rest] pressForDuration:1.0];
 	else if ([verb isEqualToString:@"type"])
