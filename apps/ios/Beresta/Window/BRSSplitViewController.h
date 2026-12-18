@@ -13,8 +13,10 @@
  *
  * Actions (App/BRSActions.h) that the responder chain from the focus does not handle go to the
  * part they belong to, wherever the focus is: New Folder to the sidebar; pin, delete, recover,
- * sort, import and export to the list (-targetForAction:withSender:). New Note and the search are
- * the window's own.
+ * sort, import, export and Open in New Window to the list (-targetForAction:withSender:). New
+ * Note, the search (⇧⌘F, and ⌘F out of the text) and the focus between the columns (⌘1, ⌘2,
+ * ⌘3, ⌘Return out of the text) are the window's own: with a keyboard the focus goes to the
+ * column too, so the arrows move in it.
  * ========================================================= */
 
 #import <UIKit/UIKit.h>
@@ -38,6 +40,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property(readonly) BRSSidebarViewController *sidebar;
 @property(readonly) BRSNoteListViewController *noteList;
 @property(readonly) BRSEditorViewController *editor;
+
+// the source in the sidebar and the list, the note selected in it (opened: shown on iPhone)
+- (void)showSource:(BRSSource *)source note:(nullable NSString *)noteID open:(BOOL)open;
+// the note selected and opened; its source chosen first if the list does not show it (a search
+// ends). NO: no such note
+- (BOOL)revealNote:(NSString *)noteID;
+// New Note, from All Notes if the source takes none (Recently Deleted): a quick action
+- (void)newNoteAnywhere;
 
 @end
 

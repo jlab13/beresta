@@ -22,6 +22,8 @@
 	// a new library starts on All Notes sorted by date edited, whatever an earlier run left in the
 	// app's defaults (the argument domain hides them)
 	[a addObjectsFromArray:@[ @"-BRSSidebarSource", @"{kind = 0; value = \"\";}", @"-BRSNoteListOrder", @"0" ]];
+	// no rows dragged (iPad): their lift under a row's menu keeps XCUIAutomation waiting a minute
+	[a addObjectsFromArray:@[ @"-BRSNoteDrag", @"NO" ]];
 	[a addObjectsFromArray:arguments];
 	_app.launchArguments = a;
 	[_app launch];

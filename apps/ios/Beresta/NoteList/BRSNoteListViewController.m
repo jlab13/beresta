@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "App/BRSActions.h"
+#import "App/BRSWindows.h"
 #import "NoteList/BRSNoteCell.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"NoteList", nil)
@@ -20,7 +21,8 @@ static NSString *const pinnedSection = @"pinned";
 static NSString *const notesSection	 = @"notes";
 
 
-@interface BRSNoteListViewController () <UICollectionViewDelegate, UISearchResultsUpdating, UIDocumentPickerDelegate, BRSActions>
+@interface BRSNoteListViewController () <UICollectionViewDelegate, UICollectionViewDragDelegate, UISearchResultsUpdating,
+		UIDocumentPickerDelegate, BRSActions>
 @end
 
 @implementation BRSNoteListViewController {
@@ -46,6 +48,7 @@ static NSString *const notesSection	 = @"notes";
 
 	UIBarButtonItem *_compose, *_more, *_countItem, *_editMove, *_editDelete;
 	UILabel *_countLabel;
+	BOOL _searchOnAppear; // the search was asked for while the list was off screen (iPhone)
 }
 
 - (instancetype)initWithLibrary:(BRSLibrary *)library defaults:(NSUserDefaults *)defaults {
@@ -87,7 +90,12 @@ static NSString *const notesSection	 = @"notes";
 	_collectionView.accessibilityLabel					 = T(@"Notes");
 	_collectionView.keyboardDismissMode					 = UIScrollViewKeyboardDismissModeOnDrag;
 	_collectionView.selectionFollowsFocus				 = _keepsSelection;
-	self.view											 = _collectionView;
+	// a row dragged to the side of the screen opens the note in a window of its own (iPad), into
+	// another app it is its Markdown. -BRSNoteDrag NO: none (the UI tests: under a row's menu the
+	// drag's lift stays pending, which XCUIAutomation waits a minute for at every step)
+	if (![_defaults objectForKey:@"BRSNoteDrag"] || [_defaults boolForKey:@"BRSNoteDrag"])
+		_collectionView.dragDelegate = self;
+	self.view = _collectionView;
 
 	UICollectionViewCellRegistration *cells			   = [UICollectionViewCellRegistration
 			registrationWithCellClass:UICollectionViewListCell.class
@@ -154,6 +162,8 @@ static NSString *const notesSection	 = @"notes";
 	// collapsed, the list shows instead of the note: the note is closed, as in Notes
 	if (!_keepsSelection && _selectedNoteID && self.splitViewController.isCollapsed)
 		[self select:nil note:nil index:-1 scroll:NO open:NO];
+	if (_searchOnAppear)
+		[self beginSearch];
 }
 
 
@@ -587,6 +597,35 @@ static void invertOnTint(UICollectionViewCell *cell, UICellConfigurationState *s
 		[self updateBars];
 }
 
+// Return on a row with the keyboard's focus: into the note (docs/ui.md §6.2); before the
+// collection view, which takes it for a selection the focus has already made
+- (NSArray<UIKeyCommand *> *)keyCommands {
+	static NSArray<UIKeyCommand *> *keys;
+	if (!keys) {
+		UIKeyCommand *enter					  = [UIKeyCommand keyCommandWithInput:@"\r" modifierFlags:0 action:@selector(enterNote:)];
+		enter.wantsPriorityOverSystemBehavior = YES;
+		keys								  = @[ enter ];
+	}
+	return keys;
+}
+
+- (BOOL)rowHasFocus {
+	UIFocusSystem *focus = [UIFocusSystem focusSystemForEnvironment:self];
+	id<UIFocusItem> item = focus.focusedItem;
+	return [item isKindOfClass:UICollectionViewCell.class] && [(UIView *)item isDescendantOfView:_collectionView];
+}
+
+- (void)enterNote:(id)sender {
+	id target = [self targetForAction:@selector(focusNote:) withSender:self];
+	if (target)
+		[UIApplication.sharedApplication sendAction:@selector(focusNote:) to:target from:self forEvent:nil];
+}
+
+// the focus comes to the list (⌘2) on the selected row, which it keeps
+- (NSIndexPath *)indexPathForPreferredFocusedViewInCollectionView:(UICollectionView *)cv {
+	return _selectedNoteID ? [_dataSource indexPathForItemIdentifier:_selectedNoteID] : nil;
+}
+
 - (BOOL)canCreateNote {
 	return _source.kind != BRSSourceTrash || self.searching;
 }
@@ -638,6 +677,10 @@ static void invertOnTint(UICollectionViewCell *cell, UICellConfigurationState *s
 	if (self.isEditing)
 		[self setEditing:NO animated:NO];
 	[self loadViewIfNeeded];
+	// the field takes the caret only on screen: when the list comes back (from under a note)
+	_searchOnAppear = !self.view.window;
+	if (_searchOnAppear)
+		return;
 	_search.active					  = YES;
 	__weak UISearchController *search = _search;
 	dispatch_async(dispatch_get_main_queue(), ^{
@@ -1211,6 +1254,12 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 	[self shareNotes:self.selectedNoteIDs from:sender];
 }
 
+// a window for each (or the one that shows it already)
+- (IBAction)openNoteInNewWindow:(id)sender {
+	for (NSString *noteID in self.selectedNoteIDs)
+		[BRSWindows openNote:noteID library:_library from:self.view.window.windowScene];
+}
+
 - (void)copy:(id)sender {
 	[self copyNotes:self.selectedNoteIDs toPasteboard:UIPasteboard.generalPasteboard];
 }
@@ -1227,6 +1276,10 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
 	if (action == @selector(importMarkdown:))
 		return YES;
+	if (action == @selector(openNoteInNewWindow:))
+		return BRSWindows.canOpenWindows && self.selectedNoteIDs.count > 0;
+	if (action == @selector(enterNote:))
+		return !self.isEditing && _selectedNoteID && self.rowHasFocus;
 	if (action == @selector(sortByUpdated:) || action == @selector(sortByCreated:) || action == @selector(sortByTitle:))
 		return !self.searching;
 	if (action == @selector(togglePinned:) || action == @selector(trashNote:) || action == @selector(restoreNote:) ||
@@ -1346,7 +1399,8 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 													}];
 }
 
-// docs/ui.md §7.3: Pin, Move To ▸, Export, Copy — Delete; in the trash Recover and Delete Permanently
+// docs/ui.md §7.3: Open in New Window (iPad) — Pin, Move To ▸, Export, Copy — Delete; in the
+// trash Recover and Delete Permanently
 - (nullable UIMenu *)menuForNotes:(NSArray<NSString *> *)noteIDs {
 	NSArray<BRSNote *> *notes = [self notesWithIDs:noteIDs];
 	if (!notes.count)
@@ -1354,7 +1408,18 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 	__weak typeof(self) weak = self;
 	BOOL trashed			 = notes.lastObject.trashed;
 	NSString *first			 = noteIDs.firstObject;
-	NSMutableArray *top = [NSMutableArray array], *bottom = [NSMutableArray array];
+	NSMutableArray *window = [NSMutableArray array], *top = [NSMutableArray array], *bottom = [NSMutableArray array];
+	if (BRSWindows.canOpenWindows) {
+		BRSLibrary *library = _library;
+		UIAction *open		= [UIAction actionWithTitle:T(@"Open in New Window")
+												  image:[UIImage systemImageNamed:@"macwindow.badge.plus"]
+											 identifier:nil
+												handler:^(UIAction *a) {
+											 for (NSString *noteID in noteIDs)
+												 [BRSWindows openNote:noteID library:library from:weak.view.window.windowScene];
+												}];
+		[window addObject:open];
+	}
 	if (!trashed) {
 		BOOL unpin = allPinned(notes);
 		[top addObject:[UIAction actionWithTitle:unpin ? T(@"Unpin Note") : T(@"Pin Note")
@@ -1423,10 +1488,50 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 		delete.attributes = UIMenuElementAttributesDestructive;
 		[bottom addObject:delete];
 	}
-	return [UIMenu menuWithChildren:@[
-		[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:top],
-		[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:bottom],
-	]];
+	NSMutableArray<UIMenuElement *> *sections = [NSMutableArray array];
+	for (NSArray *items in @[ window, top, bottom ])
+		if (items.count)
+			[sections addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items]];
+	return [UIMenu menuWithChildren:sections];
+}
+
+
+/* ==== dragging a row ==== */
+
+// a note: its window's activity (dropped beside the window, it opens there, iPad) and its
+// Markdown as plain text for other apps (docs/ui.md §4.9)
+- (NSArray<UIDragItem *> *)collectionView:(UICollectionView *)cv
+			 itemsForBeginningDragSession:(id<UIDragSession>)session
+							  atIndexPath:(NSIndexPath *)ip {
+	NSString *noteID = cv.isEditing ? nil : [_dataSource itemIdentifierForIndexPath:ip];
+	if (!noteID)
+		return @[];
+	// as Copy puts it (§4.9): the note's id, its Markdown elsewhere; and the window it opens in
+	NSItemProvider *provider = [[NSItemProvider alloc] init];
+	if (BRSWindows.canOpenWindows)
+		[provider registerObject:[BRSWindows activityForNote:noteID library:_library] visibility:NSItemProviderRepresentationVisibilityAll];
+	NSData *noteData = [noteID dataUsingEncoding:NSUTF8StringEncoding];
+	[provider registerDataRepresentationForTypeIdentifier:BRSNotePasteboardType
+											   visibility:NSItemProviderRepresentationVisibilityOwnProcess
+											  loadHandler:^NSProgress *(void (^done)(NSData *, NSError *)) {
+												done(noteData, nil);
+												return nil;
+											  }];
+	BRSLibrary *library = _library;
+	[provider registerDataRepresentationForTypeIdentifier:UTTypeUTF8PlainText.identifier
+											   visibility:NSItemProviderRepresentationVisibilityAll
+											  loadHandler:^NSProgress *(void (^done)(NSData *, NSError *)) {
+												// the provider asks on the main thread or not: the library lives on it
+												dispatch_async(dispatch_get_main_queue(), ^{
+												  NSError *error = nil;
+												  NSString *text = [library textOfNote:noteID error:&error];
+												  done([text dataUsingEncoding:NSUTF8StringEncoding], text ? nil : error);
+												});
+												return nil;
+											  }];
+	UIDragItem *item = [[UIDragItem alloc] initWithItemProvider:provider];
+	item.localObject = noteID;
+	return @[ item ];
 }
 
 

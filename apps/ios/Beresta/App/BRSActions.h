@@ -19,11 +19,12 @@
 - (IBAction)syncNow:(id)sender;
 - (IBAction)showRecoveryKey:(id)sender;
 - (IBAction)showPairing:(id)sender;
+- (IBAction)newWindow:(id)sender; // another main window (iPad; ⌥⌘N, ⌘N being New Note)
 
 /* file */
 - (IBAction)newNote:(id)sender;				// the window (the list makes it)
 - (IBAction)newFolder:(id)sender;			// the sidebar
-- (IBAction)openNoteInNewWindow:(id)sender; // the list (the selected note); iPad
+- (IBAction)openNoteInNewWindow:(id)sender; // the list (the selected notes); iPad
 - (IBAction)attachFile:(id)sender;			// the editor
 - (IBAction)importMarkdown:(id)sender;		// the list
 - (IBAction)exportMarkdown:(id)sender;		// the list or the editor
