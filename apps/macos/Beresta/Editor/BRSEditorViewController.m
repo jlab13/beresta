@@ -1307,6 +1307,10 @@ static NSString *separatedTable(NSString *md, NSString *note, NSRange sel) {
 	[self format:BRS_FORMAT_BULLET];
 }
 
+- (IBAction)formatDashedList:(id)sender {
+	[self format:BRS_FORMAT_DASHED];
+}
+
 - (IBAction)formatNumberedList:(id)sender {
 	[self format:BRS_FORMAT_NUMBERED];
 }
@@ -1451,9 +1455,9 @@ static NSString *separatedTable(NSString *md, NSString *note, NSRange sel) {
 			a == @selector(formatBody:) || a == @selector(formatMonostyle:) || a == @selector(addLink:) || a == @selector(insertDivider:) ||
 			a == @selector(insertNoteTable:) || a == @selector(moveItemUp:) || a == @selector(moveItemDown:) ||
 			a == @selector(formatBold:) || a == @selector(formatItalic:) || a == @selector(formatStrikethrough:) ||
-			a == @selector(formatChecklist:) || a == @selector(formatBulletList:) || a == @selector(formatNumberedList:) ||
-			a == @selector(formatQuote:) || a == @selector(indentLines:) || a == @selector(outdentLines:) ||
-			a == @selector(toggleTaskAtCaret:) || a == @selector(attachFile:))
+			a == @selector(formatChecklist:) || a == @selector(formatBulletList:) || a == @selector(formatDashedList:) ||
+			a == @selector(formatNumberedList:) || a == @selector(formatQuote:) || a == @selector(indentLines:) ||
+			a == @selector(outdentLines:) || a == @selector(toggleTaskAtCaret:) || a == @selector(attachFile:))
 		return [self commandsAllowed] && !(a == @selector(attachFile:) && _presenter.inserting);
 	return YES;
 }

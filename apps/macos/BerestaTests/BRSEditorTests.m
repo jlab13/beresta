@@ -220,10 +220,25 @@
 	XCTAssertEqualObjects(tv.string, list);
 	// outside a list Tab is a tab, typed by the view
 	[tv setSelectedRange:NSMakeRange(0, 0)];
-	[(id<BRSActions>)vc formatBulletList:nil]; // "- " off
+	[(id<BRSActions>)vc formatDashedList:nil]; // "- " off
 	[tv setSelectedRange:NSMakeRange(0, 0)];
 	[tv doCommandBySelector:@selector(insertTab:)];
 	XCTAssertTrue([tv.string hasPrefix:@"\tодин"]);
+	[self assertInStep:vc note:note];
+}
+
+// Notes' two unordered lists: Shift-Cmd-7 "* ", Shift-Cmd-8 "- "; the other one changes the marker
+- (void)testBulletedAndDashedLists {
+	NSString *note				= [self noteWithText:@"один\nдва"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	[tv setSelectedRange:NSMakeRange(0, tv.string.length)];
+	[(id<BRSActions>)vc formatBulletList:nil];
+	XCTAssertEqualObjects(tv.string, @"* один\n* два");
+	[(id<BRSActions>)vc formatDashedList:nil];
+	XCTAssertEqualObjects(tv.string, @"- один\n- два");
+	[(id<BRSActions>)vc formatDashedList:nil];
+	XCTAssertEqualObjects(tv.string, @"один\nдва");
 	[self assertInStep:vc note:note];
 }
 

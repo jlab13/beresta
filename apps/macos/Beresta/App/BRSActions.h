@@ -60,6 +60,7 @@
 - (IBAction)moveItemDown:(id)sender;
 - (IBAction)formatChecklist:(id)sender;
 - (IBAction)formatBulletList:(id)sender;
+- (IBAction)formatDashedList:(id)sender;
 - (IBAction)formatNumberedList:(id)sender;
 - (IBAction)formatQuote:(id)sender;
 - (IBAction)indentLines:(id)sender;

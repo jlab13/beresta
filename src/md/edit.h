@@ -40,7 +40,7 @@ enum brs_md_format_t {
 	BRS_MD_FORMAT_CODE,		  // `x`
 	BRS_MD_FORMAT_HEADING,	  // the heading level of the lines: none, #, ##, ###, none again
 	BRS_MD_FORMAT_TASK,		  // "- [ ] " items
-	BRS_MD_FORMAT_BULLET,	  // "- " items
+	BRS_MD_FORMAT_BULLET,	  // "* " items (Notes' bulleted list)
 	BRS_MD_FORMAT_NUMBERED,	  // "1. " items
 	BRS_MD_FORMAT_QUOTE,	  // "> " lines
 	BRS_MD_FORMAT_TITLE,	  // the lines become "# " headings (set, not cycled)
@@ -48,6 +48,7 @@ enum brs_md_format_t {
 	BRS_MD_FORMAT_HEADING3,	  // "### "
 	BRS_MD_FORMAT_BODY,		  // plain paragraphs: heading, list and quote markers go
 	BRS_MD_FORMAT_CODE_BLOCK, // the lines in a ``` fence, or out of the one they are in
+	BRS_MD_FORMAT_DASHED,	  // "- " items (Notes' dashed list)
 };
 
 // Return at the caret. In a list item: a new item after it with the text after the caret ("- ",

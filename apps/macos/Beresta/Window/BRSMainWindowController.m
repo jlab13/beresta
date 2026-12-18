@@ -248,6 +248,7 @@ static NSToolbarItem *button(NSToolbarItemIdentifier ident, NSString *label, NSS
 				{T(@"Strikethrough"), @selector(formatStrikethrough:)},
 				{nil,				  NULL							 },
 				{T(@"Bulleted List"), @selector(formatBulletList:)	 },
+				{T(@"Dashed List"),	  @selector(formatDashedList:)	 },
 				{T(@"Numbered List"), @selector(formatNumberedList:) },
 				{T(@"Quote"),		  @selector(formatQuote:)		 },
 		};

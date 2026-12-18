@@ -99,7 +99,9 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(m, T(@"Body"), @selector(formatBody:), @"b", cmd | shift);
 	item(m, T(@"Monostyle"), @selector(formatMonostyle:), @"m", cmd | shift);
 	[m addItem:NSMenuItem.separatorItem];
+	// Notes' two lists: bulleted is "* " (shown •), dashed "- " (shown –)
 	item(m, T(@"Bulleted List"), @selector(formatBulletList:), @"7", cmd | shift);
+	item(m, T(@"Dashed List"), @selector(formatDashedList:), @"8", cmd | shift);
 	item(m, T(@"Numbered List"), @selector(formatNumberedList:), @"9", cmd | shift);
 	item(m, T(@"Checklist"), @selector(formatChecklist:), @"l", cmd | shift);
 	item(m, T(@"Mark as Checked"), @selector(toggleTaskAtCaret:), @"u", cmd | shift);

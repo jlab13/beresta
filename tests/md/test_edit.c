@@ -442,18 +442,32 @@ TEST(test_toggle_lists) {
 	TOG(TASK, "«a\n\nb»", "«- [ ] a\n\n- [ ] b»");
 	TOG(TASK, "> «a\n> b»", "> «- [ ] a\n> - [ ] b»");
 	TOG(TASK, "- a\n  b¦", "- a\n  - [ ] b¦");
-	TOG(BULLET, "a¦", "- a¦");
-	TOG(BULLET, "- a¦", "a¦");
-	TOG(BULLET, "* a¦", "a¦");
-	TOG(BULLET, "1. a¦", "- a¦");
-	TOG(BULLET, "- [ ] a¦", "- a¦");
-	TOG(BULLET, "2. [x] a¦", "- a¦");
-	TOG(BULLET, "-\ta¦", "a¦");
-	TOG(BULLET, "«a\n- b\nc»", "«- a\n- b\n- c»");
-	TOG(BULLET, "«- a\n- b»", "«a\nb»");
+	TOG(DASHED, "a¦", "- a¦");
+	TOG(DASHED, "- a¦", "a¦");
+	TOG(DASHED, "* a¦", "- a¦");
+	TOG(DASHED, "+ a¦", "- a¦");
+	TOG(DASHED, "1. a¦", "- a¦");
+	TOG(DASHED, "- [ ] a¦", "- a¦");
+	TOG(DASHED, "2. [x] a¦", "- a¦");
+	TOG(DASHED, "-\ta¦", "a¦");
+	TOG(DASHED, "«a\n- b\nc»", "«- a\n- b\n- c»");
+	TOG(DASHED, "«- a\n- b»", "«a\nb»");
 	// a marker of another width: the lines in the item keep their place in it
-	TOG(BULLET, "«10. a\n    - b»", "«- a\n  - b»");
-	TOG(BULLET, "10. a¦\n    more", "- a¦\n  more");
+	TOG(DASHED, "«10. a\n    - b»", "«- a\n  - b»");
+	TOG(DASHED, "10. a¦\n    more", "- a¦\n  more");
+	// the bulleted list of Notes: "* "; '+' counts as one; a dashed item changes its marker
+	TOG(BULLET, "a¦", "* a¦");
+	TOG(BULLET, "* a¦", "a¦");
+	TOG(BULLET, "+ a¦", "a¦");
+	TOG(BULLET, "- a¦", "* a¦");
+	TOG(BULLET, "1. a¦", "* a¦");
+	TOG(BULLET, "- [ ] a¦", "* a¦");
+	TOG(BULLET, "«a\n* b\nc»", "«* a\n* b\n* c»");
+	TOG(BULLET, "«* a\n+ b»", "«a\nb»");
+	TOG(BULLET, "«- a\n* b»", "«* a\n* b»");
+	TOG(BULLET, "«- a\n  - b»", "«* a\n  * b»");
+	TOG(BULLET, "«10. a\n    - b»", "«* a\n  * b»");
+	TOG(DASHED, "«* a\n  * b»", "«- a\n  - b»");
 	TOG(NUMBERED, "a¦", "1. a¦");
 	TOG(NUMBERED, "1. a¦", "a¦");
 	TOG(NUMBERED, "«a\nb\nc»", "«1. a\n2. b\n3. c»");
@@ -472,10 +486,10 @@ TEST(test_toggle_lists) {
 	TOG(NUMBERED, "1) a\n- b¦", "1) a\n2) b¦");
 	TOG(TASK, "«1. a\n2. [x] b»", "«1. [ ] a\n2. [x] b»");
 	TOG(TASK, "- a\n- ¦", "- a\n- [ ] ¦");
-	TOG(BULLET, "text\n¦", "text\n- ¦");
-	TOG(BULLET, "text\n- ¦", "text\n¦");
-	TOG(BULLET, "```\nx¦\n```", NULL);
-	TOG(BULLET, "«a\r\nb»", "«- a\r\n- b»");
+	TOG(DASHED, "text\n¦", "text\n- ¦");
+	TOG(DASHED, "text\n- ¦", "text\n¦");
+	TOG(DASHED, "```\nx¦\n```", NULL);
+	TOG(DASHED, "«a\r\nb»", "«- a\r\n- b»");
 }
 
 TEST(test_toggle_quote) {
@@ -1107,7 +1121,7 @@ TEST(test_errors) {
 	CHECK_EQ_INT(brs_md_indent("- a", 3, 2, 1, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_outdent("- a", 3, 0, 4, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)0, &ed, &ins), BRS_ERR_INVALID);
-	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)(BRS_MD_FORMAT_CODE_BLOCK + 1), &ed, &ins), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_md_toggle("a", 1, 0, 1, (enum brs_md_format_t)(BRS_MD_FORMAT_DASHED + 1), &ed, &ins), BRS_ERR_INVALID);
 	CHECK_EQ_INT(brs_md_line_break("ab", 2, 3, &ed, &ins), BRS_ERR_RANGE);
 	CHECK_EQ_INT(brs_md_line_break("- a", 3, 3, &ed, NULL), BRS_ERR_INVALID);
 	CHECK_EQ_INT(brs_md_move_item("- a", 3, 3, 1, false, &ed, &ins), BRS_ERR_RANGE);
@@ -1168,8 +1182,8 @@ TEST(test_fuzz) {
 		}
 		if (test_rand(&st) % 3 == 0)
 			b = a;
-		const int op			= (int)(test_rand(&st) % (BRS_MD_FORMAT_CODE_BLOCK + LINK - NEWLINE + 1));
-		const int code			= op < BRS_MD_FORMAT_CODE_BLOCK ? op + 1 : NEWLINE + op - BRS_MD_FORMAT_CODE_BLOCK;
+		const int op			= (int)(test_rand(&st) % (BRS_MD_FORMAT_DASHED + LINK - NEWLINE + 1));
+		const int code			= op < BRS_MD_FORMAT_DASHED ? op + 1 : NEWLINE + op - BRS_MD_FORMAT_DASHED;
 		COLS					= 1 + (unsigned)(test_rand(&st) % 4);
 		ROWS					= (unsigned)(test_rand(&st) % 3);
 		struct brs_md_edit_t ed = {0};

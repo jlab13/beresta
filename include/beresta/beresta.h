@@ -354,7 +354,7 @@ enum BRS_CLOSED_ENUM brs_format_t {
 	BRS_FORMAT_CODE,	 // `x`
 	BRS_FORMAT_HEADING,	 // the lines' heading level cycles: none, #, ##, ###, none
 	BRS_FORMAT_TASK,	 // the lines become "- [ ] " items, or stop being ones if all are
-	BRS_FORMAT_BULLET,	 // "- " items
+	BRS_FORMAT_BULLET,	 // "* " items: Notes' bulleted list (Shift-Cmd-7); an item of another kind changes its marker
 	BRS_FORMAT_NUMBERED, // "1. " items
 	BRS_FORMAT_QUOTE,	 // "> " lines
 	// the paragraph styles of Notes, set (not toggled); a line loses its list and quote markers
@@ -363,6 +363,7 @@ enum BRS_CLOSED_ENUM brs_format_t {
 	BRS_FORMAT_HEADING3,   // "### " (Subheading, Shift-Cmd-J)
 	BRS_FORMAT_BODY,	   // a plain paragraph (Body, Shift-Cmd-B)
 	BRS_FORMAT_CODE_BLOCK, // the lines into a ``` fence, or out of the one they are in (Monostyle, Shift-Cmd-M)
+	BRS_FORMAT_DASHED,	   // "- " items: Notes' dashed list (Shift-Cmd-8)
 };
 
 // the toolbar and its shortcuts (Cmd-B, ...); BRS_ERR_INVALID for an unknown format

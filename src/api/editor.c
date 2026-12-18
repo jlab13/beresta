@@ -837,6 +837,9 @@ static int md_format(enum brs_format_t f, enum brs_md_format_t *out) {
 	case BRS_FORMAT_CODE_BLOCK:
 		*out = BRS_MD_FORMAT_CODE_BLOCK;
 		return BRS_OK;
+	case BRS_FORMAT_DASHED:
+		*out = BRS_MD_FORMAT_DASHED;
+		return BRS_OK;
 	}
 	return BRS_ERR_INVALID;
 }

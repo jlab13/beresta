@@ -1212,8 +1212,12 @@ static bool is_format(const struct ed *e, const struct line *L, enum brs_md_form
 	switch (f) {
 	case BRS_MD_FORMAT_TASK:
 		return x && x->task >= 0;
+	// '*' and '+' are bullets (Notes' "•"), '-' dashes ("–"): two kinds of list, as in Notes and
+	// for CommonMark too (another marker starts another list)
 	case BRS_MD_FORMAT_BULLET:
-		return x && x->bullet && x->task < 0;
+		return x && x->bullet && x->bullet != '-' && x->task < 0;
+	case BRS_MD_FORMAT_DASHED:
+		return x && x->bullet == '-' && x->task < 0;
 	case BRS_MD_FORMAT_NUMBERED:
 		return x && !x->bullet && x->task < 0;
 	default: {
@@ -1284,12 +1288,14 @@ static int toggle_lines(struct ed *e, enum brs_md_format_t f, uint32_t sa, uint3
 			rc = change_str(e, L->start, 0, L->kind == L_BLANK && !single ? ">" : "> ");
 		else if (f == BRS_MD_FORMAT_TASK)
 			rc = x ? change_str(e, x->body, 0, x->body == x->mark_end ? " [ ] " : "[ ] ") : line_marker(e, L, "- [ ] ");
-		else if (f == BRS_MD_FORMAT_BULLET && !x)
-			rc = line_marker(e, L, "- ");
-		else if (f == BRS_MD_FORMAT_BULLET) {
-			rc = x->task >= 0 ? remove_checkbox(e, x) : BRS_OK;
-			if (rc >= 0 && !x->bullet)
-				rc = replace_marker(e, bi, "-");
+		else if ((f == BRS_MD_FORMAT_BULLET || f == BRS_MD_FORMAT_DASHED) && !x)
+			rc = line_marker(e, L, f == BRS_MD_FORMAT_DASHED ? "- " : "* ");
+		else if (f == BRS_MD_FORMAT_BULLET || f == BRS_MD_FORMAT_DASHED) {
+			// a task loses its checkbox; an item of the other kind (or ordered) changes its marker
+			const char *mark = f == BRS_MD_FORMAT_DASHED ? "-" : "*";
+			rc				 = x->task >= 0 ? remove_checkbox(e, x) : BRS_OK;
+			if (rc >= 0 && x->bullet != (uint8_t)mark[0] && !(f == BRS_MD_FORMAT_BULLET && x->bullet == '+'))
+				rc = replace_marker(e, bi, mark);
 		} else {
 			// numbered: from the number of the item before (in the text or made here) on
 			struct counter *c = counter(e, cnt, &ncnt, x ? x->parent : L->ctx, x ? x->prev : L->ctx_child);
@@ -2484,7 +2490,7 @@ int brs_md_outdent(const char *text, size_t len, uint32_t sel_start, uint32_t se
 
 int brs_md_toggle(const char *text, size_t len, uint32_t sel_start, uint32_t sel_end, enum brs_md_format_t format,
 		struct brs_md_edit_t *edit, brs_buf_t *ins) {
-	if (!edit || !ins || format < BRS_MD_FORMAT_BOLD || format > BRS_MD_FORMAT_CODE_BLOCK)
+	if (!edit || !ins || format < BRS_MD_FORMAT_BOLD || format > BRS_MD_FORMAT_DASHED)
 		return BRS_ERR_INVALID;
 	struct ed e;
 	uint32_t sa, sb;
@@ -2492,11 +2498,11 @@ int brs_md_toggle(const char *text, size_t len, uint32_t sel_start, uint32_t sel
 	if (rc >= 0) {
 		if (format <= BRS_MD_FORMAT_CODE)
 			rc = toggle_inline(&e, format, sa, sb, edit, ins);
-		else if (format <= BRS_MD_FORMAT_QUOTE)
+		else if (format <= BRS_MD_FORMAT_QUOTE || format == BRS_MD_FORMAT_DASHED)
 			rc = toggle_lines(&e, format, sa, sb, edit, ins);
 		else if (format <= BRS_MD_FORMAT_BODY)
 			rc = set_lines(&e, format, sa, sb, edit, ins);
-		else
+		else if (format == BRS_MD_FORMAT_CODE_BLOCK)
 			rc = code_block(&e, sa, sb, edit, ins);
 	}
 	ed_free(&e);
