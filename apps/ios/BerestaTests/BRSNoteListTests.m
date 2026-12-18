@@ -3,6 +3,7 @@
 #import <XCTest/XCTest.h>
 
 #import "App/BRSActions.h"
+#import "App/BRSWindows.h"
 #import "Core/BRSLibrary.h"
 #import "NoteList/BRSNoteCell.h"
 #import "NoteList/BRSNoteListViewController.h"
@@ -363,6 +364,17 @@ static UICommand *command(SEL action) { return [UICommand commandWithTitle:@"" i
 	XCTAssertFalse([_lib noteWithID:note].trashed);
 }
 
+// a row's menu without its first section, Open in New Window, where there are windows (iPad)
+- (NSArray<UIMenuElement *> *)sectionsOfMenu:(UIMenu *)menu {
+	NSArray<UIMenuElement *> *sections = menu.children;
+	if (!BRSWindows.canOpenWindows)
+		return sections;
+	NSArray<UIMenuElement *> *window = ((UIMenu *)sections.firstObject).children;
+	XCTAssertEqual(window.count, 1u);
+	XCTAssertEqualObjects(window.firstObject.title, NSLocalizedStringFromTable(@"Open in New Window", @"NoteList", nil));
+	return [sections subarrayWithRange:NSMakeRange(1, sections.count - 1)];
+}
+
 - (void)testSwipeActionsAndContextMenus {
 	NSString *work					= [_lib createFolderNamed:@"Робота" error:NULL];
 	NSString *note					= [self note:@"Нотатка" in:nil];
@@ -376,15 +388,16 @@ static UICommand *command(SEL action) { return [UICommand commandWithTitle:@"" i
 	XCTAssertEqual(trail.actions.count, 2u);
 	XCTAssertEqual(trail.actions[0].style, UIContextualActionStyleDestructive);
 	XCTAssertEqualObjects(trail.actions[1].title, NSLocalizedStringFromTable(@"Move", @"NoteList", nil));
-	// the menu: Pin, Move To ▸ (the folders it is not in), Copy, Export — Delete
-	UIMenu *menu = [list menuForNotes:@[ note ]];
-	XCTAssertEqual(menu.children.count, 2u);
-	NSArray<UIMenuElement *> *top = ((UIMenu *)menu.children[0]).children;
+	// the menu: Open in New Window (iPad) — Pin, Move To ▸ (the folders it is not in), Copy, Export —
+	// Delete
+	NSArray<UIMenuElement *> *sections = [self sectionsOfMenu:[list menuForNotes:@[ note ]]];
+	XCTAssertEqual(sections.count, 2u);
+	NSArray<UIMenuElement *> *top = ((UIMenu *)sections[0]).children;
 	XCTAssertEqual(top.count, 4u);
 	XCTAssertEqualObjects(top[0].title, NSLocalizedStringFromTable(@"Pin Note", @"NoteList", nil));
 	XCTAssertEqualObjects(((UIMenu *)top[1]).children.firstObject.title, @"Робота");
 	XCTAssertEqual(((UIMenu *)top[1]).children.count, 1u);
-	UIAction *delete = (UIAction *)((UIMenu *)menu.children[1]).children.firstObject;
+	UIAction *delete = (UIAction *)((UIMenu *)sections[1]).children.firstObject;
 	XCTAssertTrue(delete.attributes & UIMenuElementAttributesDestructive);
 
 	// in Recently Deleted: Recover; Delete asks first
@@ -395,7 +408,7 @@ static UICommand *command(SEL action) { return [UICommand commandWithTitle:@"" i
 	lead		= [list leadingSwipeActionsAt:ip];
 	XCTAssertEqualObjects(lead.actions[0].title, NSLocalizedStringFromTable(@"Recover", @"NoteList", nil));
 	XCTAssertEqual([list trailingSwipeActionsAt:ip].actions.count, 1u);
-	NSArray<UIMenuElement *> *bottom = ((UIMenu *)[list menuForNotes:@[ note ]].children[1]).children;
+	NSArray<UIMenuElement *> *bottom = ((UIMenu *)[self sectionsOfMenu:[list menuForNotes:@[ note ]]][1]).children;
 	XCTAssertEqualObjects(bottom[0].title, NSLocalizedStringFromTable(@"Recover", @"NoteList", nil));
 	XCTAssertEqualObjects(bottom[1].title, NSLocalizedStringFromTable(@"Delete Permanently…", @"NoteList", nil));
 
@@ -602,6 +615,37 @@ static NSData *pngOfSize(CGFloat width, CGFloat height) {
 	list.source = BRSSource.trash;
 	XCTAssertEqualObjects(list.title, NSLocalizedStringFromTable(@"Recently Deleted", @"NoteList", nil));
 	XCTAssertNotNil(list.contentUnavailableConfiguration);
+}
+
+// the on-screen keyboard covers the bottom of the list: the rows scroll above it; once it goes,
+// the list is whole again
+- (void)testTheListScrollsAboveTheKeyboard {
+	for (int i = 0; i < 3; i++)
+		[self note:[NSString stringWithFormat:@"Note %d", i] in:nil];
+	BRSNoteListViewController *list = [self makeList:BRSSource.all];
+	UIWindowScene *scene			= (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	UIWindow *window				= [[UIWindow alloc] initWithWindowScene:scene];
+	window.rootViewController		= list;
+	[window makeKeyAndVisible];
+	[self spin];
+	UICollectionView *cv = (UICollectionView *)list.view;
+	XCTAssertTrue(cv.alwaysBounceVertical);
+	XCTAssertEqual(cv.contentInset.bottom, 0);
+
+	const CGRect screen = scene.screen.bounds;
+	const CGRect up		= CGRectMake(0, CGRectGetMaxY(screen) - 300, CGRectGetWidth(screen), 300);
+	[NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillChangeFrameNotification
+													  object:nil
+													userInfo:@{UIKeyboardFrameEndUserInfoKey : [NSValue valueWithCGRect:up]}];
+	XCTAssertEqualWithAccuracy(cv.contentInset.bottom, 300 - cv.safeAreaInsets.bottom, 0.5);
+	XCTAssertEqualWithAccuracy(cv.verticalScrollIndicatorInsets.bottom, 300 - cv.safeAreaInsets.bottom, 0.5);
+
+	const CGRect down = CGRectOffset(up, 0, 300);
+	[NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillChangeFrameNotification
+													  object:nil
+													userInfo:@{UIKeyboardFrameEndUserInfoKey : [NSValue valueWithCGRect:down]}];
+	XCTAssertEqual(cv.contentInset.bottom, 0);
+	window.hidden = YES;
 }
 
 @end

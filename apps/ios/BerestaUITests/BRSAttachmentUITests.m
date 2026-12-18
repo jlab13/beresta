@@ -30,9 +30,10 @@
 	XCTAssertTrue([ql waitForExistenceWithTimeout:10]);
 	[self shot:@"quickLook"];
 	// Quick Look hides its bars once the picture is in, and a tap shows or hides them: tapped
-	// until the close button is there (it may have been hiding them as the tap came)
+	// until the close button is there (it may have been hiding them as the tap came; slow while
+	// both simulators run the tests)
 	XCUIElement *close = self.app.buttons[@"QLOverlayDoneButtonAccessibilityIdentifier"];
-	for (int i = 0; i < 4 && ![close waitForExistenceWithTimeout:2]; i++)
+	for (int i = 0; i < 8 && ![close waitForExistenceWithTimeout:3]; i++)
 		[[ql coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
 	XCTAssertTrue(close.exists);
 	[close tap];

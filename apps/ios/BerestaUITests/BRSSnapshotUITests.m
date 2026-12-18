@@ -107,7 +107,7 @@
 
 - (void)key:(NSArray<NSString *> *)words {
 	NSDictionary *named = @{
-		@"return" : XCUIKeyboardKeyReturn,
+		@"return" : @"\n", // XCUIKeyboardKeyReturn ("\r") never reaches the app outside a text field
 		@"tab" : XCUIKeyboardKeyTab,
 		@"escape" : XCUIKeyboardKeyEscape,
 		@"delete" : XCUIKeyboardKeyDelete,

@@ -63,13 +63,24 @@ targets:
         CFBundleDevelopmentRegion: en
         CFBundleLocalizations: [en, uk]
         LSRequiresIPhoneOS: true
-        # scenes: several windows on iPad (a note in a window of its own, as on the Mac)
+        # scenes: several windows on iPad, main ones and a note in a window of its own (as on the
+        # Mac), told apart by the activity that opens them and their session (App/BRSWindows.h)
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default
                 UISceneDelegateClassName: BRSSceneDelegate
+        NSUserActivityTypes: [net.jlab13.beresta.note-window, net.jlab13.beresta.main-window]
+        # the quick actions of the icon (titles translated in InfoPlist.strings); the note edited
+        # last is added by the app
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: net.jlab13.beresta.new-note
+            UIApplicationShortcutItemTitle: New Note
+            UIApplicationShortcutItemIconSymbolName: square.and.pencil
+          - UIApplicationShortcutItemType: net.jlab13.beresta.search
+            UIApplicationShortcutItemTitle: Search
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
         # the system background while launching: no storyboard
         UILaunchScreen: {}
         # Attach File: the camera and the document scanner; Save Image to Photos (adding only).

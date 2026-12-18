@@ -436,6 +436,11 @@ static NSString *identifierOf(BRSSource *source) {
 		[_collectionView selectItemAtIndexPath:ip animated:NO scrollPosition:UICollectionViewScrollPositionNone];
 }
 
+// the focus comes to the sidebar (⌘1) on the selected source
+- (NSIndexPath *)indexPathForPreferredFocusedViewInCollectionView:(UICollectionView *)cv {
+	return [_dataSource indexPathForItemIdentifier:_selectedSource];
+}
+
 - (BOOL)collectionView:(UICollectionView *)cv shouldSelectItemAtIndexPath:(NSIndexPath *)ip {
 	return [[_dataSource itemIdentifierForIndexPath:ip] isKindOfClass:BRSSource.class];
 }

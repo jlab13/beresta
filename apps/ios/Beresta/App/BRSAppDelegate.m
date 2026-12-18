@@ -1,11 +1,20 @@
 #import "App/BRSAppDelegate.h"
 
+#import "App/BRSActions.h"
+#import "App/BRSMainMenu.h"
+#import "App/BRSSceneDelegate.h"
 #import "App/BRSSeed.h"
+#import "App/BRSWindows.h"
 #import "Core/BRSKeychain.h"
+
+#define T(s) NSLocalizedStringFromTable(s, @"App", nil)
 
 // decrypted attachments kept in the cache (docs/api.md §8)
 static const uint64_t cacheLimit = 1ull << 30;
 
+
+@interface BRSAppDelegate () <BRSActions>
+@end
 
 @implementation BRSAppDelegate
 
@@ -21,6 +30,7 @@ static const uint64_t cacheLimit = 1ull << 30;
 	// unit tests load the app's classes without the app: no library, no window
 	if (NSProcessInfo.processInfo.environment[@"XCTestConfigurationFilePath"])
 		return YES;
+	BRSInstallMainMenu();
 	[self openLibrary];
 	if (_library) {
 		[BRSSeed seedIfRequested:_library];
@@ -51,10 +61,45 @@ static const uint64_t cacheLimit = 1ull << 30;
 		_libraryError = error ?: BRSErrorMake(BRS_ERR_STATE);
 }
 
-- (UISceneConfiguration *)application:(UIApplication *)app
-		configurationForConnectingSceneSession:(UISceneSession *)session
-									   options:(UISceneConnectionOptions *)options {
-	return [[UISceneConfiguration alloc] initWithName:@"Default" sessionRole:session.role];
+/* ==== actions ==== */
+
+- (IBAction)newWindow:(id)sender {
+	UIScene *from = nil;
+	for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+		if (s.activationState == UISceneActivationStateForegroundActive)
+			from = s;
+	[BRSWindows openMainWindowFrom:from];
+}
+
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+	if (action == @selector(newWindow:))
+		return BRSWindows.canOpenWindows && _library;
+	return [super canPerformAction:action withSender:sender];
+}
+
+
+/* ==== the quick actions of the app's icon ==== */
+
+// the note edited last, after New Note and Search (Info.plist): back to it in one touch
+- (void)updateShortcutItems {
+	BRSNote *recent = nil;
+	BRSNoteQuery *q = [BRSSource.all queryWithOrder:BRSNoteOrderUpdated];
+	// the pinned notes come first: the latest of the first page
+	for (BRSNote *n in [_library notesForQuery:q limit:50 offset:0])
+		if (!recent || [n.updated compare:recent.updated] == NSOrderedDescending)
+			recent = n;
+	if (!recent) {
+		UIApplication.sharedApplication.shortcutItems = @[];
+		return;
+	}
+	UIApplicationShortcutIcon *icon = [UIApplicationShortcutIcon iconWithSystemImageName:@"note.text"];
+	UIApplicationShortcutItem *item =
+			[[UIApplicationShortcutItem alloc] initWithType:BRSShortcutOpenNote
+											 localizedTitle:recent.title.length ? recent.title : T(@"New Note")
+										  localizedSubtitle:nil
+													   icon:icon
+												   userInfo:@{@"noteID" : recent.noteID, @"library" : _library.path ?: @""}];
+	UIApplication.sharedApplication.shortcutItems = @[ item ];
 }
 
 
@@ -74,6 +119,8 @@ static const uint64_t cacheLimit = 1ull << 30;
 	// background without another word
 	[_library flush];
 	[_library trimCacheToBytes:cacheLimit];
+	if (_library)
+		[self updateShortcutItems];
 }
 
 - (void)willEnterForeground:(NSNotification *)note {

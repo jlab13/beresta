@@ -11,7 +11,10 @@
 		BRSEditorViewControllerDelegate, BRSActions>
 @end
 
-@implementation BRSSplitViewController
+@implementation BRSSplitViewController {
+	// the column the focus is to go to (⌘1, ⌘2), while the focus moves
+	UIViewController *_focusTarget;
+}
 
 - (instancetype)initWithLibrary:(BRSLibrary *)library {
 	return [self initWithLibrary:library defaults:NSUserDefaults.standardUserDefaults];
@@ -78,6 +81,50 @@
 		[self showColumn:UISplitViewControllerColumnSupplementary];
 }
 
+- (void)showSource:(BRSSource *)source note:(NSString *)noteID open:(BOOL)open {
+	[_sidebar selectSource:source];
+	if (![source isEqual:_noteList.source] || _noteList.searchQuery)
+		_noteList.source = source;
+	if (noteID)
+		[_noteList selectNoteID:noteID open:open];
+}
+
+// does the source list the note (as the core's query for it would)?
+static BOOL sourceLists(BRSSource *source, BRSNote *note) {
+	switch (source.kind) {
+	case BRSSourceAll:
+		return !note.trashed;
+	case BRSSourceFolder:
+		return !note.trashed && [note.folderID isEqualToString:source.value ?: @""];
+	case BRSSourceTag:
+		for (NSString *tag in note.tags)
+			if (!note.trashed && [tag caseInsensitiveCompare:source.value ?: @""] == NSOrderedSame)
+				return YES;
+		return NO;
+	case BRSSourceTrash:
+		return note.trashed;
+	}
+	return NO;
+}
+
+- (BOOL)revealNote:(NSString *)noteID {
+	BRSNote *note = [_library noteWithID:noteID];
+	if (!note)
+		return NO;
+	// where it is, unless the list shows it already
+	BRSSource *source = _noteList.source;
+	if (!sourceLists(source, note))
+		source = note.trashed ? BRSSource.trash : [BRSSource folder:note.folderID];
+	[self showSource:source note:noteID open:YES];
+	return YES;
+}
+
+- (void)newNoteAnywhere {
+	if (!_noteList.canCreateNote)
+		[self showSource:BRSSource.all note:nil open:NO];
+	[self newNote:nil];
+}
+
 - (void)showNote {
 	if (self.isCollapsed && !_noteList.viewIfLoaded.window && !_editor.viewIfLoaded.window)
 		// from the folders (iPhone): the list goes under the note, so Back leads to it
@@ -132,12 +179,54 @@
 	[_noteList beginSearch];
 }
 
+// ⌘F out of the text (the list, the sidebar): the search, as in Notes; in the text it is the
+// text view's find
+- (void)find:(id)sender {
+	[self focusSearch:sender];
+}
+
 - (IBAction)focusFolders:(id)sender {
 	[self showColumn:UISplitViewControllerColumnPrimary];
+	[self moveFocusTo:_sidebar];
 }
 
 - (IBAction)focusNoteList:(id)sender {
 	[self showColumn:UISplitViewControllerColumnSupplementary];
+	[self moveFocusTo:_noteList];
+}
+
+// with a keyboard: the column takes the focus (its selected row), so the arrows move in it
+- (void)moveFocusTo:(UIViewController *)column {
+	if (_editor.textView.isFirstResponder)
+		[_editor.textView resignFirstResponder];
+	// once the column is on screen (it may slide in); the window asks for it, as the focus is
+	// somewhere inside it (a column may only ask for what it has already)
+	__weak BRSSplitViewController *weak = self;
+	__weak UIViewController *target		= column;
+	dispatch_async(dispatch_get_main_queue(), ^{
+	  BRSSplitViewController *me = weak;
+	  if (!me || !target.viewIfLoaded.window || ![UIFocusSystem focusSystemForEnvironment:me])
+		  return; // no keyboard focus here (iPhone)
+	  me->_focusTarget = target;
+	  [me setNeedsFocusUpdate];
+	  [me updateFocusIfNeeded];
+	  me->_focusTarget = nil;
+	});
+}
+
+- (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
+	return _focusTarget ? @[ _focusTarget ] : [super preferredFocusEnvironments];
+}
+
+// ⌘Return in the text: back to the list (docs/ui.md §6.2)
+- (NSArray<UIKeyCommand *> *)keyCommands {
+	static NSArray<UIKeyCommand *> *keys;
+	if (!keys) {
+		UIKeyCommand *back = [UIKeyCommand keyCommandWithInput:@"\r" modifierFlags:UIKeyModifierCommand action:@selector(focusNoteList:)];
+		back.wantsPriorityOverSystemBehavior = YES;
+		keys								 = @[ back ];
+	}
+	return _editor.textView.isFirstResponder ? keys : @[];
 }
 
 - (IBAction)focusNote:(id)sender {
@@ -153,13 +242,15 @@
 		return _noteList.canCreateNote;
 	if (action == @selector(focusNote:))
 		return _editor.noteID != nil;
-	if (action == @selector(focusSearch:) || action == @selector(focusFolders:) || action == @selector(focusNoteList:))
+	if (action == @selector(focusSearch:) || action == @selector(focusFolders:) || action == @selector(focusNoteList:) ||
+			action == @selector(find:))
 		return YES;
 	return [super canPerformAction:action withSender:sender];
 }
 
 // what the chain from the focus does not handle (New Folder, the sort, a note action the editor
-// does not take) goes to the sidebar or the list, wherever the focus is (docs/ui.md §7.1)
+// does not take, Open in New Window) goes to the sidebar or the list, wherever the focus is
+// (docs/ui.md §7.1)
 - (id)targetForAction:(SEL)action withSender:(id)sender {
 	if ([self canPerformAction:action withSender:sender])
 		return self;
@@ -175,6 +266,7 @@
 			@selector(sortByTitle:),
 			@selector(importMarkdown:),
 			@selector(exportMarkdown:),
+			@selector(openNoteInNewWindow:),
 	};
 	for (size_t i = 0; i < sizeof listActions / sizeof listActions[0]; i++)
 		if (action == listActions[i])
