@@ -72,15 +72,16 @@ UI from here (screen recording gives black): `apps/macos/snapshot.sh start`, the
 `snapshot.sh shot "action newNote:" "type text" "crop x y w h"` prints PNG paths to Read,
 `snapshot.sh stop` (its own library build/macos/snaplib; commands in Beresta/App/BRSSnapshot.h).
 
-The iOS app: `apps/ios/build.sh [build|test|uitest|run]` (xcodegen; build-core.sh builds the core
+The iOS app: `apps/ios/build.sh [build|test|uitest|run|device]` (xcodegen; build-core.sh builds the core
 for the SDK of the build into build/ios/<config>-<sdk>/lib/libberesta.a, with libsodium and zstd
 that build-deps.sh compiles from pinned sources into ~/.cache/beresta; then xcodebuild on the
 simulators `iPhone 18 Pro` and `iPad Pro 11-inch (M5)`, or $BRS_IPHONE / $BRS_IPAD). `test` runs
 the XCTest unit tests, `uitest` the XCUIAutomation UI tests on both. To see its UI:
 `apps/ios/snapshot.sh [--ipad] "launch seed" "tap <id or label>" "type text" "shot name" "dump"`
 prints the paths of the PNGs and texts it took (steps in BerestaUITests/BRSSnapshotUITests.m;
-`dump` is the accessibility tree, `audit` the accessibility audit). A device needs
-`DEVELOPMENT_TEAM` in apps/ios/Local.xcconfig (not in git).
+`dump` is the accessibility tree, `audit` the accessibility audit). `build.sh device` signs a
+Release build and installs it on the connected iPhone ($BRS_DEVICE for another), on its real
+library; it needs `DEVELOPMENT_TEAM` in apps/ios/Local.xcconfig (not in git).
 
 The Linux app builds with the core when GTK ≥ 4.16 and libadwaita ≥ 1.7 are found (Debian 13
 here: `sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev

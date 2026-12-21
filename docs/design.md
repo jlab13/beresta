@@ -653,7 +653,8 @@ Objective-C (ARC) + UIKit, без SwiftUI **(К)**; один універсал�
 **(К)**, iOS/iPadOS 26+ **(К)**, за Human Interface Guidelines обох систем **(К)**. Код — у
 `apps/ios/Beresta`, спільний з macOS — у `apps/apple` (§11), модульні тести XCTest — у
 `apps/ios/BerestaTests`, UI-тести — у `apps/ios/BerestaUITests`. Збірка: `apps/ios/build.sh
-[build|test|uitest|run]`.
+[build|test|uitest|run|device]`; `device` ставить Release на справжній iPhone поверх наявного, на
+справжній бібліотеці.
 
 - **Розкладка.** Кожне вікно (сцена) — `UISplitViewController` на три колонки (бічна панель,
   список, редактор): у звичайній ширині (iPad) дві-три колонки поруч, у компактній (iPhone,
