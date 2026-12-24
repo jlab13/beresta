@@ -329,6 +329,43 @@
 	XCTAssertNil([tv.textStorage attribute:BRSConcealAttribute atIndex:0 effectiveRange:NULL]);
 }
 
+// hidden markup at a line's start lies in that line: Up from a heading's text goes to the line above
+- (void)testFormattedUpAndDownCrossHeadings {
+	NSString *text				= @"# Title\n\ntext\n\n## Sub\n### Third\n\nend";
+	NSString *note				= [self noteWithText:text];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	BRSEditorStyle.formatted	= YES;
+	@try {
+		[self spin];
+		// the line starts, bottom up: end, the blank line, Third, Sub, the blank line, text, the blank line, Title
+		const NSUInteger up[] = {32, 26, 18, 14, 9, 8, 2};
+		[tv setSelectedRange:NSMakeRange(text.length - 3, 0)];
+		for (size_t i = 0; i < sizeof up / sizeof *up; i++) {
+			[tv doCommandBySelector:@selector(moveUp:)];
+			XCTAssertEqual(tv.selectedRange.location, up[i], @"Up %zu", i);
+		}
+		for (size_t i = sizeof up / sizeof *up - 1; i-- > 0;) {
+			[tv doCommandBySelector:@selector(moveDown:)];
+			XCTAssertEqual(tv.selectedRange.location, up[i], @"Down %zu", i);
+		}
+		// and over a code block whose fences are hidden: the blank line, the code, the blank line, "end"
+		[tv setSelectedRange:NSMakeRange(tv.string.length, 0)];
+		[self type:@"\n\n```\ncode\n```\n\nlast" in:vc];
+		[self spin];
+		const NSUInteger len   = tv.string.length;
+		const NSUInteger code  = [tv.string rangeOfString:@"code"].location;
+		const NSUInteger ups[] = {len - 5, code, code - 5, code - 9};
+		[tv setSelectedRange:NSMakeRange(len - 4, 0)];
+		for (size_t i = 0; i < sizeof ups / sizeof *ups; i++) {
+			[tv doCommandBySelector:@selector(moveUp:)];
+			XCTAssertEqual(tv.selectedRange.location, ups[i], @"Up over the code %zu", i);
+		}
+	} @finally {
+		BRSEditorStyle.formatted = NO;
+	}
+}
+
 - (void)testToggleTask {
 	NSString *note				= [self noteWithText:@"- [ ] купити хліб"];
 	BRSEditorViewController *vc = [self editorOn:note];

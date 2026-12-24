@@ -23,10 +23,16 @@ BOOL BRSEditorConcealGlyphs(NSTextStorage *storage, const NSUInteger *chars, NSU
 			continue;
 		switch (kind.intValue) {
 		case BRS_CONCEAL_HIDE:
-		case BRS_CONCEAL_LINE:
-			props[i] = NSGlyphPropertyNull;
-			changed	 = YES;
+		case BRS_CONCEAL_LINE: {
+			// a control character of no width (BRSEditorHiddenAction), not a null glyph: the typesetter
+			// skips those, and hidden text at a line's start would lie in the line before it, where Up
+			// and a click at the left of that line would land in it. A hidden line break is null: the
+			// lines around it are one
+			const unichar ch = [storage.string characterAtIndex:c];
+			props[i]		 = ch == '\n' || ch == '\r' ? NSGlyphPropertyNull : NSGlyphPropertyControlCharacter;
+			changed			 = YES;
 			break;
+		}
 		case BRS_CONCEAL_BULLET:
 		case BRS_CONCEAL_DASH: {
 			// the marker itself (its first glyph); the white space after it stays
@@ -45,6 +51,13 @@ BOOL BRSEditorConcealGlyphs(NSTextStorage *storage, const NSUInteger *chars, NSU
 	return changed;
 }
 
+BOOL BRSEditorHiddenAction(NSTextStorage *storage, NSUInteger c) {
+	if (c >= storage.length)
+		return NO;
+	const int kind = [[storage attribute:BRSConcealAttribute atIndex:c effectiveRange:NULL] intValue];
+	return kind == BRS_CONCEAL_HIDE || kind == BRS_CONCEAL_LINE;
+}
+
 BOOL BRSEditorCollapsesLine(NSLayoutManager *lm, NSRange glyphs) {
 	NSTextStorage *ts = lm.textStorage;
 	BOOL whole		  = NO;
@@ -54,7 +67,7 @@ BOOL BRSEditorCollapsesLine(NSLayoutManager *lm, NSRange glyphs) {
 			return NO;
 		NSNumber *kind = [ts attribute:BRSConcealAttribute atIndex:c effectiveRange:NULL];
 		whole |= kind.intValue == BRS_CONCEAL_LINE;
-		if ([lm propertyForGlyphAtIndex:g] == NSGlyphPropertyNull)
+		if (kind.intValue == BRS_CONCEAL_HIDE || kind.intValue == BRS_CONCEAL_LINE)
 			continue;
 		// the line break the hidden line leaves (that of the line before it is hidden)
 		const unichar ch = [ts.string characterAtIndex:c];
@@ -224,7 +237,9 @@ static void drawCheckbox(NSRect r, BOOL checked) {
 									 [rows addObject:[NSValue valueWithRect:rect]];
 									 const NSRange chars = [self characterRangeForGlyphRange:range actualGlyphRange:NULL];
 									 for (NSUInteger c = chars.location; c < NSMaxRange(chars) && c < text.length; c++) {
-										 if (![ts attribute:BRSTablePipeAttribute atIndex:c effectiveRange:NULL])
+										 // the hidden delimiter row's pipes take no room at the end of the header row
+										 if (![ts attribute:BRSTablePipeAttribute atIndex:c effectiveRange:NULL] ||
+												 [ts attribute:BRSConcealAttribute atIndex:c effectiveRange:NULL])
 											 continue;
 										 const NSRect g =
 												 [self boundingRectForGlyphRange:[self glyphRangeForCharacterRange:NSMakeRange(c, 1)

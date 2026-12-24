@@ -851,8 +851,12 @@ left», «N days left»).
 - **Копіювання** дає Markdown виділеного (разом зі схованим усередині виділення).
 - **Пошук у нотатці** шукає в тексті; збіг усередині схованого не підсвічується.
 - Вкладення — як у рівні «a» (§5.10).
-- macOS: сховане — `NSGlyphPropertyNull` у `layoutManager:shouldGenerateGlyphs:…` (разом із
-  посиланнями на вкладення), рядок `LINE` — нульової висоти в `shouldSetLineFragmentRect:`; ⌫ і ⌦ перехоплює `BRSEditorTextView`; «•» / «–» — гліф цього символу на місці маркера; сітку таблиці
+- macOS: сховане — керівний гліф без ширини (`NSGlyphPropertyControlCharacter` у
+  `layoutManager:shouldGenerateGlyphs:…`, разом із посиланнями на вкладення, і
+  `NSControlCharacterActionZeroAdvancement`), схований перенос рядка — `NSGlyphPropertyNull`. Не
+  нульові гліфи: їх typesetter пропускає, і сховане на початку рядка опинялося в рядку над ним, тож
+  ↑ із заголовка чи коду та клік ліворуч у порожньому рядку над ним потрапляли в сховане й
+  каретка вертала назад. Рядок `LINE` — нульової висоти в `shouldSetLineFragmentRect:`; ⌫ і ⌦ перехоплює `BRSEditorTextView`; «•» / «–» — гліф цього символу на місці маркера; сітку таблиці
   малює `BRSEditorLayoutManager`. Перемикач — дія `toggleMarkdown:` (`App/BRSActions.h`), стан —
   `BRSEditorStyle.formatted` з повідомленням для всіх вікон.
 - Linux, iOS: ще немає (docs/design.md §12).

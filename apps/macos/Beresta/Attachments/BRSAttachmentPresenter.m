@@ -534,7 +534,10 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 						  shouldUseAction:(NSControlCharacterAction)action
 			   forControlCharacterAtIndex:(NSUInteger)charIndex {
 	BRSAttachmentRef *r = [self refAtIndex:charIndex];
-	return r && r->range.location == charIndex ? NSControlCharacterActionWhitespace : action;
+	if (r && r->range.location == charIndex)
+		return NSControlCharacterActionWhitespace;
+	// the formatted view's hidden markup takes no room
+	return BRSEditorHiddenAction(lm.textStorage, charIndex) ? NSControlCharacterActionZeroAdvancement : action;
 }
 
 - (NSRect)layoutManager:(NSLayoutManager *)lm
