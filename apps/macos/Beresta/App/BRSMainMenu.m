@@ -164,6 +164,8 @@ NSMenu *BRSMakeMainMenu(void) {
 	item(m, T(@"Show Sidebar"), @selector(toggleSidebar:), @"s", cmd | ctrl);
 	item(m, T(@"Show Toolbar"), @selector(toggleToolbarShown:), @"", 0); // ⌥⌘T is Insert Table, as in Notes
 	item(m, T(@"Enter Full Screen"), @selector(toggleFullScreen:), @"f", cmd | ctrl);
+	[m addItem:NSMenuItem.separatorItem];
+	item(m, T(@"Hide Markdown"), @selector(toggleMarkdown:), @"/", cmd); // "Show Markdown" in the formatted view
 
 	/* window */
 	m = submenu(bar, T(@"Window"));

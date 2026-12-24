@@ -5,6 +5,7 @@
 #import "App/BRSSnapshot.h"
 #import "Attachments/BRSAttachmentPresenter.h"
 #import "Core/BRSKeychain.h"
+#import "Editor/BRSEditorStyle.h"
 #import "Editor/BRSNoteWindowController.h"
 #import "Sync/BRSOnboardingWindowController.h"
 #import "Sync/BRSSyncWindows.h"
@@ -150,8 +151,17 @@ static const NSTimeInterval maintainCheck = 3600;
 		[BRSSyncWindows showPairingWithLibrary:_library sync:_sync];
 }
 
+- (IBAction)toggleMarkdown:(id)sender {
+	BRSEditorStyle.formatted = !BRSEditorStyle.formatted;
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
 	SEL a = item.action;
+	if (a == @selector(toggleMarkdown:)) {
+		item.title = BRSEditorStyle.formatted ? NSLocalizedStringFromTable(@"Show Markdown", @"Menu", nil)
+											  : NSLocalizedStringFromTable(@"Hide Markdown", @"Menu", nil);
+		return YES;
+	}
 	if (a == @selector(showSettings:) || a == @selector(showRecoveryKey:) || a == @selector(showPairing:))
 		return _library != nil;
 	if (a == @selector(syncNow:))

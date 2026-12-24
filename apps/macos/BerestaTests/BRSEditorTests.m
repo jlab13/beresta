@@ -4,6 +4,7 @@
 #import "Attachments/BRSAttachmentImport.h"
 #import "Core/BRSLibrary.h"
 #import "Editor/BRSEditorLayoutManager.h"
+#import "Editor/BRSEditorStyle.h"
 #import "Editor/BRSEditorTextView.h"
 #import "Editor/BRSEditorViewController.h"
 
@@ -278,6 +279,54 @@
 		[NSUserDefaults.standardUserDefaults setObject:saved forKey:key];
 	else
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+}
+
+- (void)testFormattedView {
+	NSString *note				= [self noteWithText:@"# Title\nsome **bold** text\n* item"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	BRSEditorStyle.formatted	= YES;
+	@try {
+		[self spin];
+		NSTextStorage *ts = tv.textStorage;
+		XCTAssertNotNil([ts attribute:BRSConcealAttribute atIndex:0 effectiveRange:NULL]); // "# "
+		const NSUInteger stars = [tv.string rangeOfString:@"**"].location;
+		XCTAssertNotNil([ts attribute:BRSConcealAttribute atIndex:stars effectiveRange:NULL]);
+		XCTAssertNil([ts attribute:BRSConcealAttribute atIndex:stars + 2 effectiveRange:NULL]);
+		XCTAssertEqualObjects([ts attribute:BRSConcealAttribute atIndex:[tv.string rangeOfString:@"* item"].location effectiveRange:NULL],
+				@(BRS_CONCEAL_BULLET));
+
+		// a caret never stands in hidden text: at the line start it goes after the markers
+		[tv setSelectedRange:NSMakeRange(0, 0)];
+		XCTAssertEqual(tv.selectedRange.location, 2u);
+		// typing after the bold continues it
+		const NSUInteger end = NSMaxRange([tv.string rangeOfString:@"bold**"]);
+		[tv setSelectedRange:NSMakeRange(end, 0)];
+		[self type:@"er" in:vc];
+		XCTAssertEqualObjects(tv.string, @"# Title\nsome **bolder** text\n* item");
+		// Right steps over the hidden markers and one character
+		[tv doCommandBySelector:@selector(moveRight:)];
+		XCTAssertEqualObjects([tv.string substringToIndex:tv.selectedRange.location], @"# Title\nsome **bolder** ");
+		// deleting all the bold takes its markers
+		[tv setSelectedRange:[tv.string rangeOfString:@"bolder"]];
+		[tv deleteBackward:nil];
+		XCTAssertEqualObjects(tv.string, @"# Title\nsome  text\n* item");
+		[self assertInStep:vc note:note];
+		// Backspace at the item's text takes the bullet
+		[tv setSelectedRange:NSMakeRange(tv.string.length - 4, 0)];
+		[tv deleteBackward:nil];
+		XCTAssertEqualObjects(tv.string, @"# Title\nsome  text\nitem");
+		// at the heading's text, the heading
+		[tv setSelectedRange:NSMakeRange(2, 0)];
+		[tv deleteBackward:nil];
+		XCTAssertEqualObjects(tv.string, @"Title\nsome  text\nitem");
+		[self spin];
+		[self assertInStep:vc note:note];
+	} @finally {
+		BRSEditorStyle.formatted = NO;
+	}
+	[self spin];
+	XCTAssertNil([tv.textStorage attribute:BRSConcealAttribute atIndex:0 effectiveRange:NULL]);
 }
 
 - (void)testToggleTask {

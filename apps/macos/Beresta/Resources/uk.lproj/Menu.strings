@@ -88,6 +88,8 @@
 "Go to Note" = "Перейти до нотатки";
 "Show Toolbar" = "Показати панель інструментів";
 "Enter Full Screen" = "Увімкнути повний екран";
+"Hide Markdown" = "Сховати Markdown";
+"Show Markdown" = "Показати Markdown";
 "Window" = "Вікно";
 "Minimize" = "Згорнути";
 "Zoom" = "Масштабувати";

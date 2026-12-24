@@ -6,12 +6,15 @@ NSAttributedStringKey const BRSQuoteAttribute				 = @"BRSQuote";
 NSAttributedStringKey const BRSRuleAttribute				 = @"BRSRule";
 NSAttributedStringKey const BRSTableAttribute				 = @"BRSTable";
 NSAttributedStringKey const BRSURLAttribute					 = @"BRSURL";
+NSAttributedStringKey const BRSConcealAttribute				 = @"BRSConceal";
+NSAttributedStringKey const BRSTablePipeAttribute			 = @"BRSTablePipe";
 NSNotificationName const BRSEditorStyleDidChangeNotification = @"BRSEditorStyleDidChange";
 
-static NSString *const fontSizeKey = @"BRSEditorFontSize";
-static const CGFloat defaultSize   = 15;
-static const CGFloat sizes[]	   = {10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36};
-static const size_t nsizes		   = sizeof sizes / sizeof sizes[0];
+static NSString *const fontSizeKey	= @"BRSEditorFontSize";
+static NSString *const formattedKey = @"BRSFormattedView";
+static const CGFloat defaultSize	= 15;
+static const CGFloat sizes[]		= {10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36};
+static const size_t nsizes			= sizeof sizes / sizeof sizes[0];
 
 
 /* ==== fonts ==== */
@@ -77,10 +80,25 @@ static NSURL *linkURL(NSString *s) {
 		[NSNotificationCenter.defaultCenter postNotificationName:BRSEditorStyleDidChangeNotification object:nil];
 }
 
-- (instancetype)initWithFontSize:(CGFloat)size {
++ (BOOL)formatted {
+	return [NSUserDefaults.standardUserDefaults boolForKey:formattedKey];
+}
+
++ (void)setFormatted:(BOOL)formatted {
+	if (formatted == [self formatted])
+		return;
+	if (formatted)
+		[NSUserDefaults.standardUserDefaults setBool:YES forKey:formattedKey];
+	else
+		[NSUserDefaults.standardUserDefaults removeObjectForKey:formattedKey];
+	[NSNotificationCenter.defaultCenter postNotificationName:BRSEditorStyleDidChangeNotification object:nil];
+}
+
+- (instancetype)initWithFontSize:(CGFloat)size formatted:(BOOL)formatted {
 	if (!(self = [super init]))
 		return nil;
-	_fontSize = size;
+	_fontSize  = size;
+	_formatted = formatted;
 
 	NSMutableParagraphStyle *p = [[NSMutableParagraphStyle alloc] init];
 	p.lineHeightMultiple	   = 1.2;
@@ -150,16 +168,34 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 			   }];
 }
 
-- (NSAttributedString *)styledString:(NSString *)text spans:(const struct brs_span_t *)spans count:(size_t)n {
+- (NSAttributedString *)styledString:(NSString *)text
+							   spans:(const struct brs_span_t *)spans
+							   count:(size_t)n
+						   concealed:(const struct brs_concealed_t *)hidden
+							   count:(size_t)nh {
 	NSMutableAttributedString *s   = [[NSMutableAttributedString alloc] initWithString:text attributes:_bodyAttributes];
 	const NSUInteger len		   = text.length;
 	const CGFloat size			   = _fontSize;
 	static const CGFloat heading[] = {1.6, 1.35, 1.18, 1.05, 1.0, 1.0};
+	NSRange table				   = NSMakeRange(NSNotFound, 0); // the table the spans are in
 	for (size_t i = 0; i < n; i++) {
 		const NSUInteger a = MIN(spans[i].start, len), b = MIN(spans[i].end, len);
 		if (a >= b)
 			continue;
 		const NSRange r = NSMakeRange(a, b - a);
+		if (spans[i].style == BRS_STYLE_TABLE)
+			table = r;
+		// the formatted view: what markers it does not hide look like text, the pipes of a table
+		// and the characters of a rule give way to lines
+		if (_formatted && (spans[i].style == BRS_STYLE_MARKER || spans[i].style == BRS_STYLE_TABLE_DELIM)) {
+			if (table.location != NSNotFound && NSLocationInRange(a, table))
+				for (NSUInteger k = a; k < b; k++)
+					if ([text characterAtIndex:k] == '|') {
+						[s addAttribute:NSForegroundColorAttributeName value:NSColor.clearColor range:NSMakeRange(k, 1)];
+						[s addAttribute:BRSTablePipeAttribute value:@YES range:NSMakeRange(k, 1)];
+					}
+			continue;
+		}
 		switch (spans[i].style) {
 		case BRS_STYLE_HEADING: {
 			const unsigned level = MAX(1u, MIN(spans[i].level, 6u));
@@ -243,7 +279,7 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 			});
 			break;
 		case BRS_STYLE_RULE:
-			[s addAttribute:NSForegroundColorAttributeName value:NSColor.tertiaryLabelColor range:r];
+			[s addAttribute:NSForegroundColorAttributeName value:_formatted ? NSColor.clearColor : NSColor.tertiaryLabelColor range:r];
 			[s addAttribute:BRSRuleAttribute value:@YES range:r];
 			break;
 		case BRS_STYLE_TAG:
@@ -266,6 +302,12 @@ static void mapFont(NSMutableAttributedString *s, NSRange r, NSFont * (^f)(NSFon
 				 if (v)
 					 snapToCells(s, r);
 			   }];
+	// outer ranges first: an inner one says what its characters are
+	for (size_t i = 0; _formatted && i < nh; i++) {
+		const NSUInteger a = MIN(hidden[i].start, len), b = MIN(hidden[i].end, len);
+		if (a < b)
+			[s addAttribute:BRSConcealAttribute value:@(hidden[i].kind) range:NSMakeRange(a, b - a)];
+	}
 	return s;
 }
 
@@ -278,7 +320,7 @@ static NSSet<NSAttributedStringKey> *ownedKeys(void) {
 	dispatch_once(&once, ^{
 	  keys = [NSSet setWithObjects:NSFontAttributeName, NSForegroundColorAttributeName, NSBackgroundColorAttributeName,
 			  NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, BRSTaskAttribute, BRSCodeBlockAttribute, BRSQuoteAttribute,
-			  BRSRuleAttribute, BRSURLAttribute, BRSTableAttribute, NSKernAttributeName, nil];
+			  BRSRuleAttribute, BRSURLAttribute, BRSTableAttribute, NSKernAttributeName, BRSConcealAttribute, BRSTablePipeAttribute, nil];
 	});
 	return keys;
 }

@@ -30,6 +30,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)textView:(BRSEditorTextView *)textView takeDrop:(id<NSDraggingInfo>)info atIndex:(NSUInteger)index;
 // the range an edit of range must change instead (a part of an attachment link takes the whole)
 - (NSRange)textView:(BRSEditorTextView *)textView rangeForEditOfRange:(NSRange)range;
+// the formatted view: YES if the host made this edit itself (a selection typed over or deleted:
+// the core decides what of the hidden markup goes); NSTextView's is refused then
+- (BOOL)textView:(BRSEditorTextView *)textView takeEditOfRange:(NSRange)range string:(NSString *)string;
+// the formatted view: Backspace or Delete with no selection; YES if the host made it
+- (BOOL)textView:(BRSEditorTextView *)textView deleteForward:(BOOL)forward;
 // an insertion point moved out of an attachment link (to its nearer edge)
 - (NSUInteger)textView:(BRSEditorTextView *)textView insertionIndexForIndex:(NSUInteger)index;
 - (void)undo:(nullable id)sender;

@@ -669,7 +669,7 @@ int brs_editor_concealed(brs_editor_t *ed, const struct brs_concealed_t **ranges
 			BRS_TRY(build_map(ed));
 		size_t k = 0;
 		for (size_t i = 0; i < count; i++) {
-			if (mc[i].end > ed->cps || mc[i].kind < BRS_CONCEAL_HIDE || mc[i].kind > BRS_CONCEAL_BOX)
+			if (mc[i].end > ed->cps || mc[i].kind < BRS_CONCEAL_HIDE || mc[i].kind > BRS_CONCEAL_LINE)
 				continue;
 			struct brs_concealed_t *h = &ed->hidden[k++];
 			h->start				  = ed->unit == BRS_UNIT_UTF16 ? ed->map[mc[i].start] : mc[i].start;
@@ -685,7 +685,8 @@ int brs_editor_concealed(brs_editor_t *ed, const struct brs_concealed_t **ranges
 }
 
 _Static_assert((int)BRS_CONCEAL_HIDE == (int)BRS_MD_HIDE && (int)BRS_CONCEAL_BULLET == (int)BRS_MD_BULLET &&
-					   (int)BRS_CONCEAL_DASH == (int)BRS_MD_DASH && (int)BRS_CONCEAL_BOX == (int)BRS_MD_BOX,
+					   (int)BRS_CONCEAL_DASH == (int)BRS_MD_DASH && (int)BRS_CONCEAL_BOX == (int)BRS_MD_BOX &&
+					   (int)BRS_CONCEAL_LINE == (int)BRS_MD_LINE,
 		"brs_conceal_t and brs_md_conceal_kind_t differ");
 
 int brs_editor_insert_point(brs_editor_t *ed, size_t pos, size_t *out) {

@@ -3,13 +3,23 @@
 
 /* =========================================================
  * the editor's layout manager (TextKit 1): draws what the text attributes of BRSEditorStyle
- * only mark: checkboxes over "[ ]", the background of code blocks, the bar of quotes, rules.
+ * only mark: checkboxes over "[ ]", the background of code blocks, the bar of quotes, rules, the
+ * grid of tables in the formatted view.
  * Its delegate is the attachment presenter's, never the editor's.
  * ========================================================= */
 
 #import <AppKit/AppKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+// the formatted view (docs/ui.md §5.1), for the delegate's glyph generation: the characters of
+// glyphs (n of them, from chars) under BRSConcealAttribute get null glyphs (hidden) or a bullet
+// or dash glyph in font (a list marker); NO if none of them is hidden
+BOOL BRSEditorConcealGlyphs(NSTextStorage *storage, const NSUInteger *chars, NSUInteger n, NSFont *font, CGGlyph *glyphs,
+		NSGlyphProperty *props);
+// whether a line fragment of glyphs is a line the formatted view hides whole (a fence line, a
+// setext underline, a table's delimiter row): it takes no room
+BOOL BRSEditorCollapsesLine(NSLayoutManager *lm, NSRange glyphs);
 
 @interface BRSEditorLayoutManager : NSLayoutManager
 // the checkbox drawn over the characters of a task's "[ ]", in text view coordinates (origin:

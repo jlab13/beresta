@@ -5,6 +5,7 @@
 
 #import "Attachments/BRSAttachmentImport.h"
 #import "Attachments/BRSAttachmentView.h"
+#import "Editor/BRSEditorLayoutManager.h"
 
 static const CGFloat kMaxImageHeight	 = 640; // a tall screenshot does not push the text a screen away
 static const CGFloat kChipWidth			 = 320;
@@ -485,6 +486,9 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 
 /* ==== the layout manager: the link's characters give one glyph, as big as the box ==== */
 
+// (it is the editor's layout manager's only delegate: the formatted view's glyphs and hidden
+// lines are decided here too, by BRSEditorLayoutManager's functions)
+
 - (NSUInteger)layoutManager:(NSLayoutManager *)lm
 		shouldGenerateGlyphs:(const CGGlyph *)glyphs
 				  properties:(const NSGlyphProperty *)props
@@ -492,16 +496,21 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 						font:(NSFont *)font
 			   forGlyphRange:(NSRange)glyphRange {
 	NSUInteger n = glyphRange.length;
-	if (!n || !_refs.count)
-		return 0;
-	NSUInteger k = [self firstRefEndingAfter:charIndexes[0]];
-	if (k == _refs.count || _refs[k]->range.location > charIndexes[n - 1])
+	if (!n)
 		return 0;
 	NSGlyphProperty *p = malloc(n * sizeof *p);
-	if (!p)
+	CGGlyph *g		   = malloc(n * sizeof *g);
+	if (!p || !g) {
+		free(p);
+		free(g);
 		return 0;
+	}
 	memcpy(p, props, n * sizeof *p);
-	for (NSUInteger i = 0; i < n; i++) {
+	memcpy(g, glyphs, n * sizeof *g);
+	// the formatted view's hidden markup first (the editor's), then the attachment links over it
+	BOOL changed = BRSEditorConcealGlyphs(lm.textStorage, charIndexes, n, font, g, p);
+	NSUInteger k = _refs.count ? [self firstRefEndingAfter:charIndexes[0]] : 0;
+	for (NSUInteger i = 0; k < _refs.count && i < n; i++) {
 		NSUInteger c = charIndexes[i];
 		while (k < _refs.count && NSMaxRange(_refs[k]->range) <= c)
 			k++;
@@ -511,11 +520,14 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 		if (c < r.location)
 			continue;
 		// the first character stands for the box; the rest take no room
-		p[i] = c == r.location && (i == 0 || charIndexes[i - 1] != c) ? NSGlyphPropertyControlCharacter : NSGlyphPropertyNull;
+		p[i]	= c == r.location && (i == 0 || charIndexes[i - 1] != c) ? NSGlyphPropertyControlCharacter : NSGlyphPropertyNull;
+		changed = YES;
 	}
-	[lm setGlyphs:glyphs properties:p characterIndexes:charIndexes font:font forGlyphRange:glyphRange];
+	if (changed)
+		[lm setGlyphs:g properties:p characterIndexes:charIndexes font:font forGlyphRange:glyphRange];
 	free(p);
-	return n;
+	free(g);
+	return changed ? n : 0;
 }
 
 - (NSControlCharacterAction)layoutManager:(NSLayoutManager *)lm
@@ -551,6 +563,13 @@ static NSImage *downsample(NSString *path, NSUInteger maxPixels) {
 				   baselineOffset:(inout CGFloat *)baseline
 				  inTextContainer:(NSTextContainer *)tc
 					forGlyphRange:(NSRange)glyphRange {
+	// a line the formatted view hides whole takes no room
+	if (BRSEditorCollapsesLine(lm, glyphRange)) {
+		rect->size.height	  = 0;
+		usedRect->size.height = 0;
+		*baseline			  = 0;
+		return YES;
+	}
 	if (!_refs.count)
 		return NO;
 	NSRange chars	= [lm characterRangeForGlyphRange:glyphRange actualGlyphRange:NULL];

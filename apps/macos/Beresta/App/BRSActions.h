@@ -78,6 +78,9 @@
 - (IBAction)sortByCreated:(id)sender;
 - (IBAction)sortByTitle:(id)sender;
 
+/* view (the app delegate): the formatted view of every editor (docs/ui.md §5.1) */
+- (IBAction)toggleMarkdown:(id)sender; // ⌘/
+
 /* view (the main window): the focus between its columns */
 - (IBAction)focusFolders:(id)sender;  // ⌘1; Shift-Tab in the list
 - (IBAction)focusNoteList:(id)sender; // ⌘2; ⌘Return in the note, Tab in the sidebar

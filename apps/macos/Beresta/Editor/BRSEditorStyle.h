@@ -2,8 +2,10 @@
 #define BRS_EDITOR_BRSEDITORSTYLE_H
 
 /* =========================================================
- * the look of the editor: the style spans of the core (docs/design.md §6, level "a": markers
- * shown, dimmed) turned into text attributes, and the user's text size
+ * the look of the editor: the style spans of the core turned into text attributes, in either
+ * view (docs/ui.md §5.1): the source with its markers dimmed (level "a"), or formatted (the
+ * markup not drawn: the layout manager's delegate turns the hidden ranges into null glyphs);
+ * the user's text size and view
  * ========================================================= */
 
 #import <AppKit/AppKit.h>
@@ -19,8 +21,10 @@ extern NSAttributedStringKey const BRSQuoteAttribute;	  // @YES: a block quote
 extern NSAttributedStringKey const BRSRuleAttribute;	  // @YES: a thematic break
 extern NSAttributedStringKey const BRSTableAttribute;	  // @YES: a pipe table (its keys are the core's table commands)
 extern NSAttributedStringKey const BRSURLAttribute;		  // NSURL: Command-click opens it
+extern NSAttributedStringKey const BRSConcealAttribute;	  // NSNumber: enum brs_conceal_t, text the formatted view does not draw as it is
+extern NSAttributedStringKey const BRSTablePipeAttribute; // @YES: a pipe of a table the formatted view draws as a grid line
 
-// the text size changed (Format > Font): every editor restyles itself
+// the text size or the view changed (Format > Font, View > Hide Markdown): every editor restyles itself
 extern NSNotificationName const BRSEditorStyleDidChangeNotification;
 
 @interface BRSEditorStyle : NSObject
@@ -31,13 +35,23 @@ extern NSNotificationName const BRSEditorStyleDidChangeNotification;
 // a step up or down the list of sizes (0: the default); posts BRSEditorStyleDidChangeNotification
 + (void)stepFontSize:(NSInteger)step;
 
-- (instancetype)initWithFontSize:(CGFloat)size;
+// the formatted view (View > Hide Markdown), kept in the user defaults; setting it posts
+// BRSEditorStyleDidChangeNotification
+@property(class) BOOL formatted;
+
+- (instancetype)initWithFontSize:(CGFloat)size formatted:(BOOL)formatted;
 @property(readonly) CGFloat fontSize;
+@property(readonly) BOOL formatted;
 // the plain text of a note (and what the user types)
 @property(readonly, copy) NSDictionary<NSAttributedStringKey, id> *bodyAttributes;
 
 // the text with the attributes of these spans (sorted, outer before inner; clamped to the text)
-- (NSAttributedString *)styledString:(NSString *)text spans:(const struct brs_span_t *_Nullable)spans count:(size_t)n;
+// and, in the formatted view, of the hidden ranges
+- (NSAttributedString *)styledString:(NSString *)text
+							   spans:(const struct brs_span_t *_Nullable)spans
+							   count:(size_t)n
+						   concealed:(const struct brs_concealed_t *_Nullable)hidden
+							   count:(size_t)nh;
 // gives storage the attributes of styled (the same characters) where they differ, so only what
 // changed is laid out again; attributes not ours (marked text, someone else's) are kept
 + (void)applyStyled:(NSAttributedString *)styled toStorage:(NSTextStorage *)storage;

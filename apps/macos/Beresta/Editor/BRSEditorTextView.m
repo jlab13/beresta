@@ -4,7 +4,8 @@
 
 @implementation BRSEditorTextView {
 	BOOL _expanding;
-	BOOL _hand; // the pointing hand is shown over a link
+	BOOL _composing; // in setMarkedText:
+	BOOL _hand;		 // the pointing hand is shown over a link
 	NSTrackingArea *_tracking;
 	id _flagsMonitor;
 }
@@ -27,7 +28,10 @@
 /* ==== marked text (IME) ==== */
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+	// the input method replaces what it replaces: the host takes no part of a composition
+	_composing = YES;
 	[super setMarkedText:string selectedRange:selectedRange replacementRange:replacementRange];
+	_composing = NO;
 	[self.host textViewMarkedTextDidChange:self];
 }
 
@@ -126,6 +130,8 @@
 - (BOOL)shouldChangeTextInRanges:(NSArray<NSValue *> *)ranges replacementStrings:(NSArray<NSString *> *)strings {
 	if (_expanding || !self.host || ranges.count != 1 || strings.count != 1 || self.hasMarkedText)
 		return [super shouldChangeTextInRanges:ranges replacementStrings:strings];
+	if (!_composing && [self.host textView:self takeEditOfRange:ranges[0].rangeValue string:strings[0]])
+		return NO;
 	const NSRange r = ranges[0].rangeValue, wide = [self.host textView:self rangeForEditOfRange:r];
 	if (NSEqualRanges(r, wide))
 		return [super shouldChangeTextInRanges:ranges replacementStrings:strings];
@@ -137,6 +143,24 @@
 	}
 	_expanding = NO;
 	return NO;
+}
+
+
+/* ==== deleting in the formatted view ==== */
+
+- (void)deleteBackward:(id)sender {
+	if (!self.host || ![self.host textView:self deleteForward:NO])
+		[super deleteBackward:sender];
+}
+
+- (void)deleteBackwardByDecomposingPreviousCharacter:(id)sender {
+	if (!self.host || ![self.host textView:self deleteForward:NO])
+		[super deleteBackwardByDecomposingPreviousCharacter:sender];
+}
+
+- (void)deleteForward:(id)sender {
+	if (!self.host || ![self.host textView:self deleteForward:YES])
+		[super deleteForward:sender];
 }
 
 

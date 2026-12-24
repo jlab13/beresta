@@ -58,7 +58,7 @@ static const char *visible(const char *text) {
 		bool hidden		 = false;
 		for (size_t j = 0; j < n; j++)
 			if (c[j].start <= cp && cp < c[j].end) {
-				if (c[j].kind == BRS_MD_HIDE)
+				if (c[j].kind == BRS_MD_HIDE || c[j].kind == BRS_MD_LINE)
 					hidden = true;
 				else if (cp == c[j].start && c[j].kind != BRS_MD_BOX)
 					draw = c[j].kind == BRS_MD_BULLET ? "\xe2\x80\xa2" : "\xe2\x80\x93";

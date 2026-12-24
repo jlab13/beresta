@@ -137,6 +137,7 @@ enum brs_md_conceal_kind_t {
 	BRS_MD_BULLET,	 // a "*" or "+" list marker and the white space after it: "•" for the marker
 	BRS_MD_DASH,	 // a "-" list marker and the white space after it: "–" for the marker
 	BRS_MD_BOX,		 // a task box and the white space after it: drawn by the view, laid out as text
+	BRS_MD_LINE,	 // not drawn, a whole line with a line break: the line it leaves empty takes no room
 };
 
 enum brs_md_conceal_role_t {

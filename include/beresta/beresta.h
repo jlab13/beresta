@@ -316,13 +316,16 @@ int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t * BRS_NULLABLE * 
 // The formatted view (docs/ui.md §5.1) shows the same text without its markup: these ranges are
 // not drawn as they are. HIDE: not drawn (a null glyph); BULLET, DASH: a list marker and the white
 // space after it, drawn as "•" or "–" in place of the marker; BOX: a task box and the white space
-// after it, drawn by the UI and laid out as text. Sorted by start; they may nest (the UI hides the
+// after it, drawn by the UI and laid out as text; LINE: not drawn, a whole line with a line break
+// (fences, a setext underline, a table's delimiter row): the line it leaves without text takes
+// no room. Sorted by start; they may nest (the UI hides the
 // union). The caret never stands inside them: brs_editor_insert_point() says where it goes
 enum BRS_CLOSED_ENUM brs_conceal_t {
 	BRS_CONCEAL_HIDE = 1,
 	BRS_CONCEAL_BULLET,
 	BRS_CONCEAL_DASH,
 	BRS_CONCEAL_BOX,
+	BRS_CONCEAL_LINE,
 };
 
 struct brs_concealed_t {

@@ -731,7 +731,7 @@ static int setext_heading(struct ctx *c, TSNode n) {
 		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
 	BRS_TRY(span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level));
 	if (text && under && ta < tb && tb <= break_before(c, ua))
-		BRS_TRY(conceal(c, break_before(c, ua), ub, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ta, tb));
+		BRS_TRY(conceal(c, break_before(c, ua), ub, BRS_MD_LINE, BRS_MD_ROLE_CLOSE, ta, tb));
 	return BRS_OK;
 }
 
@@ -756,8 +756,8 @@ static int fenced(struct ctx *c, TSNode n, uint32_t end) {
 	const uint32_t kb = nd == 2 ? break_before(c, d[1][0]) : end;
 	if (ka >= kb || ka > end)
 		return BRS_OK;
-	BRS_TRY(conceal(c, d[0][0], ka, BRS_MD_HIDE, BRS_MD_ROLE_BLOCK_OPEN, ka, kb));
-	return nd == 2 ? conceal(c, kb, trim_end(c, d[1][0], d[1][1]), BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ka, kb) : BRS_OK;
+	BRS_TRY(conceal(c, d[0][0], ka, BRS_MD_LINE, BRS_MD_ROLE_BLOCK_OPEN, ka, kb));
+	return nd == 2 ? conceal(c, kb, trim_end(c, d[1][0], d[1][1]), BRS_MD_LINE, BRS_MD_ROLE_CLOSE, ka, kb) : BRS_OK;
 }
 
 // a list marker: the formatted view draws "•" or "–" for "*", "+" and "-", and hides one before a
@@ -979,7 +979,7 @@ static int block_node(struct ctx *c, TSNode n, bool *descend) {
 		const TSNode table = ts_node_parent(n);
 		if (ts_node_is_null(table) || ts_node_symbol(table) != bs->table)
 			return BRS_OK;
-		return conceal(c, break_before(c, a), trim_end(c, a, e), BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ts_node_start_byte(table),
+		return conceal(c, break_before(c, a), trim_end(c, a, e), BRS_MD_LINE, BRS_MD_ROLE_CLOSE, ts_node_start_byte(table),
 				block_end(c, table));
 	}
 	if (t == bs->minus_meta || t == bs->plus_meta) {
