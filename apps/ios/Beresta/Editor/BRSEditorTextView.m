@@ -123,6 +123,13 @@
 	[host textViewMarkedTextDidChange:self];
 }
 
+// Backspace, asked about here for the same reason
+- (void)deleteBackward {
+	if (!self.markedTextRange && [self.host textViewDeleteBackward:self])
+		return;
+	[super deleteBackward];
+}
+
 
 /* ==== the system's text actions ==== */
 

@@ -24,6 +24,9 @@ NS_ASSUME_NONNULL_BEGIN
 // and Tab as the core's commands, an edit widened to a whole attachment link), so the view
 // types nothing
 - (BOOL)textView:(BRSEditorTextView *)textView handleTypedText:(NSString *)text;
+// Backspace (no marked text): YES if the host made it itself (the formatted view: the core
+// decides what of the hidden markup goes)
+- (BOOL)textViewDeleteBackward:(BRSEditorTextView *)textView;
 // paste what the pasteboard has (attachments, rich text as Markdown, text; only text when
 // plain); NO if nothing was pasted
 - (BOOL)textView:(BRSEditorTextView *)textView paste:(UIPasteboard *)pasteboard plain:(BOOL)plain;

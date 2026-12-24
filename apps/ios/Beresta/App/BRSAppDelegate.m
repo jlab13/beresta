@@ -6,6 +6,7 @@
 #import "App/BRSSeed.h"
 #import "App/BRSWindows.h"
 #import "Core/BRSKeychain.h"
+#import "Editor/BRSEditorStyle.h"
 #import "Sync/BRSSettingsViewController.h"
 #import "Sync/BRSSyncController+iOS.h"
 
@@ -150,7 +151,21 @@ static const uint64_t cacheLimit = 1ull << 30;
 	[_syncController syncNow];
 }
 
+// View > Hide Markdown / Show Markdown (⌘/): every editor, remembered on the device
+- (IBAction)toggleMarkdown:(id)sender {
+	BRSEditorStyle.formatted = !BRSEditorStyle.formatted;
+}
+
+- (void)validateCommand:(UICommand *)command {
+	[super validateCommand:command];
+	if (command.action == @selector(toggleMarkdown:))
+		command.title = BRSEditorStyle.formatted ? NSLocalizedStringFromTable(@"Show Markdown", @"Menu", nil)
+												 : NSLocalizedStringFromTable(@"Hide Markdown", @"Menu", nil);
+}
+
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+	if (action == @selector(toggleMarkdown:))
+		return YES;
 	if (action == @selector(newWindow:))
 		return BRSWindows.canOpenWindows && _library;
 	if (action == @selector(showSettings:) || action == @selector(showRecoveryKey:) || action == @selector(showPairing:))

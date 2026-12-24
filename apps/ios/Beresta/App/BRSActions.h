@@ -17,6 +17,7 @@
 /* app (BRSAppDelegate, Sync/) */
 - (IBAction)showSettings:(id)sender;
 - (IBAction)syncNow:(id)sender;
+- (IBAction)toggleMarkdown:(id)sender; // the formatted view of every editor (docs/ui.md §5.1)
 - (IBAction)showRecoveryKey:(id)sender;
 - (IBAction)showPairing:(id)sender;
 - (IBAction)newWindow:(id)sender; // another main window (iPad; ⌥⌘N, ⌘N being New Note)

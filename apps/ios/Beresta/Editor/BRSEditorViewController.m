@@ -306,7 +306,10 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 - (BRSEditorStyle *)newStyleFor:(UIView *)view {
-	return [[BRSEditorStyle alloc] initWithFontSize:[BRSEditorStyle fontSize] traits:view.traitCollection tint:view.tintColor];
+	return [[BRSEditorStyle alloc] initWithFontSize:BRSEditorStyle.fontSize
+											 traits:view.traitCollection
+											   tint:view.tintColor
+										  formatted:BRSEditorStyle.formatted];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -577,10 +580,20 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 - (void)styleDidChange:(NSNotification *)note {
 	if (!self.isViewLoaded)
 		return;
+	const BOOL was			   = _style.formatted;
 	_style					   = [self newStyleFor:self.view];
 	_textView.typingAttributes = _style.bodyAttributes;
-	if (_ed)
-		[self refreshStyles];
+	if (!_ed)
+		return;
+	[self refreshStyles];
+	if (was != _style.formatted) {
+		// the glyphs of hidden text change with the view, and the caret goes where it may stand
+		[_layout invalidateGlyphsForCharacterRange:NSMakeRange(0, _storage.length) changeInLength:0 actualCharacterRange:NULL];
+		[_layout invalidateLayoutForCharacterRange:NSMakeRange(0, _storage.length) actualCharacterRange:NULL];
+		[self keepSelectionOutOfHiddenText];
+		[self saveAnchors];
+		[self updateNavigation];
+	}
 }
 
 
@@ -821,8 +834,21 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	}
 	if (rc < 0)
 		return;
-	// the spans live until the next call: styled before asking for the attachments
-	NSAttributedString *styled = [_style styledString:_storage.string spans:spans count:n];
+	// the spans live until the next call: the hidden ranges are copied before them
+	NSData *hidden = nil;
+	if (_style.formatted) {
+		const struct brs_concealed_t *h = NULL;
+		size_t nh						= 0;
+		if (brs_editor_concealed(_ed, &h, &nh) == BRS_OK && nh)
+			hidden = [NSData dataWithBytes:h length:nh * sizeof *h];
+		if (brs_editor_spans(_ed, &spans, &n) < 0)
+			return;
+	}
+	NSAttributedString *styled = [_style styledString:_storage.string
+												spans:spans
+												count:n
+											concealed:hidden.bytes
+												count:hidden.length / sizeof(struct brs_concealed_t)];
 	_applyingRemote++;
 	[BRSEditorStyle applyStyled:styled toStorage:_storage];
 	_applyingRemote--;
@@ -872,6 +898,7 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return;
 	if (!tv.markedTextRange) {
 		[self keepSelectionOutOfAttachments];
+		[self keepSelectionOutOfHiddenText];
 		// what is typed looks like plain text until its spans come (the next turn)
 		tv.typingAttributes = _style.bodyAttributes;
 	}
@@ -936,6 +963,188 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 }
 
 
+/* ==== the formatted view (docs/ui.md §5.1) ==== */
+
+// whether the character at i is hidden text (or a list marker, a box: the caret does not stand in those either)
+- (BOOL)concealedAt:(NSUInteger)i {
+	return _style.formatted && i < _storage.length && [_storage attribute:BRSConcealAttribute atIndex:i effectiveRange:NULL] != nil;
+}
+
+// a caret that touches hidden text stands at its insertion point
+- (NSUInteger)caretPoint:(NSUInteger)pos {
+	size_t p = pos;
+	if (!_style.formatted || !_ed || brs_editor_insert_point(_ed, pos, &p) < 0)
+		return pos;
+	return MIN(p, _storage.length);
+}
+
+// the ends of a selection inside hidden text go out of it: the start back, the end on
+- (NSUInteger)hiddenStart:(NSUInteger)a {
+	if (a == 0 || ![self concealedAt:a] || ![self concealedAt:a - 1])
+		return a;
+	while (a > 0 && [self concealedAt:a - 1])
+		a--;
+	return a;
+}
+
+- (NSUInteger)hiddenEnd:(NSUInteger)b {
+	if (b == 0 || ![self concealedAt:b] || ![self concealedAt:b - 1])
+		return b;
+	while ([self concealedAt:b])
+		b++;
+	return b;
+}
+
+// the caret never stands in hidden text, nor the ends of a selection
+- (void)keepSelectionOutOfHiddenText {
+	if (!_style.formatted || !_ed || _textView.markedTextRange)
+		return;
+	const NSRange r = _textView.selectedRange;
+	NSUInteger a = r.location, b = NSMaxRange(r);
+	if (!r.length)
+		a = b = [self caretPoint:a];
+	else {
+		a = [self hiddenStart:a];
+		b = MAX(a, [self hiddenEnd:b]);
+	}
+	if (a != r.location || b != NSMaxRange(r))
+		[self selectQuietly:NSMakeRange(a, b - a)];
+}
+
+// ← and → of a keyboard: over the hidden text and one character, as on the screen; NO if the
+// text view moves the caret itself
+- (BOOL)stepCaretRight:(BOOL)right {
+	const NSRange sel = _textView.selectedRange;
+	if (!_style.formatted || !_ed || sel.length || _textView.markedTextRange)
+		return NO;
+	NSString *str		 = _storage.string;
+	const NSUInteger len = str.length;
+	NSUInteger q		 = sel.location;
+	if (right) {
+		while (q < len && [self concealedAt:q])
+			q++;
+		if (q < len)
+			q = NSMaxRange([str rangeOfComposedCharacterSequenceAtIndex:q]);
+	} else {
+		while (q > 0 && [self concealedAt:q - 1])
+			q--;
+		if (q > 0)
+			q = [str rangeOfComposedCharacterSequenceAtIndex:q - 1].location;
+	}
+	// an attachment link is one thing: past it in the direction of the move
+	const NSRange as = [self attachmentAround:q];
+	if (as.location != NSNotFound)
+		q = right ? NSMaxRange(as) : as.location;
+	// as a move by the user: undo breaks, the anchors follow
+	_textView.selectedRange = NSMakeRange([self caretPoint:q], 0);
+	[_textView scrollRangeToVisible:_textView.selectedRange];
+	return YES;
+}
+
+- (void)caretLeftKey:(id)sender {
+	[self stepCaretRight:NO];
+}
+
+- (void)caretRightKey:(id)sender {
+	[self stepCaretRight:YES];
+}
+
+// the core made an edit the view asked for: the caret goes where it said
+- (void)formattedEditDone:(int)rc caret:(size_t)caret {
+	if (rc == BRS_DONE) {
+		[self selectQuietly:NSMakeRange(MIN(caret, _storage.length), 0)];
+		[self saveAnchors];
+		return;
+	}
+	[self commandDone:rc start:caret end:caret];
+}
+
+// a range typed over or deleted through the core: it decides what of the hidden markup goes
+- (void)typeFormatted:(NSRange)range string:(NSString *)string {
+	NSData *d	 = [string dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	range		 = [self rangeForEditOfRange:range];
+	size_t caret = range.location;
+	_inCommand	 = YES;
+	const int rc = brs_editor_type(_ed, range.location, NSMaxRange(range), d.bytes, d.length, &caret);
+	_inCommand	 = NO;
+	[self formattedEditDone:rc caret:caret];
+}
+
+// Backspace: a block's markers go first, else the character before the hidden text
+- (void)deleteBackwardFormatted {
+	const NSUInteger at = _textView.selectedRange.location;
+	size_t out			= at;
+	_inCommand			= YES;
+	const int rc		= brs_editor_backspace(_ed, at, &out);
+	_inCommand			= NO;
+	if (rc != BRS_DONE) {
+		[self formattedEditDone:rc caret:out];
+		return;
+	}
+	if (out == 0 || out > _storage.length) {
+		[self beep];
+		return;
+	}
+	const NSRange ch = [_storage.string rangeOfComposedCharacterSequenceAtIndex:out - 1];
+	[self typeFormatted:NSMakeRange(ch.location, out - ch.location) string:@""];
+}
+
+// Delete (fn-Backspace): the character after the hidden text after the caret
+- (void)deleteForwardFormatted {
+	NSString *str		 = _storage.string;
+	const NSUInteger len = str.length;
+	NSUInteger q		 = _textView.selectedRange.location;
+	while (q < len && [self concealedAt:q])
+		q++;
+	if (q >= len) {
+		[self beep];
+		return;
+	}
+	[self typeFormatted:[str rangeOfComposedCharacterSequenceAtIndex:q] string:@""];
+}
+
+// an edit the text view would make in the formatted view: YES if made here. A deletion of the
+// character before the caret is Backspace, of the one after it Delete; an edit of more (the
+// selection typed over or deleted, a word deleted, a replacement) goes through the core whole.
+// Text typed at the caret is plain typing
+- (BOOL)takeFormattedEditOfRange:(NSRange)range string:(NSString *)string {
+	if (!_style.formatted || !range.length || ![self commandsAllowed])
+		return NO;
+	const NSRange sel = _textView.selectedRange;
+	if (!string.length && !sel.length) {
+		NSString *str = _storage.string;
+		if (NSMaxRange(range) == sel.location &&
+				range.location == [str rangeOfComposedCharacterSequenceAtIndex:sel.location - 1].location) {
+			[self deleteBackwardFormatted];
+			return YES;
+		}
+		if (range.location == sel.location && sel.location < str.length &&
+				NSEqualRanges(range, [str rangeOfComposedCharacterSequenceAtIndex:sel.location])) {
+			[self deleteForwardFormatted];
+			return YES;
+		}
+	}
+	[self typeFormatted:range string:string];
+	return YES;
+}
+
+
+- (BOOL)textViewDeleteBackward:(BRSEditorTextView *)tv {
+	if (!_ed || !_style.formatted || _typingPlain || _applyingRemote)
+		return NO;
+	if (![self commandsAllowed]) {
+		[self beep];
+		return YES;
+	}
+	const NSRange sel = tv.selectedRange;
+	if (sel.length)
+		[self typeFormatted:sel string:@""];
+	else
+		[self deleteBackwardFormatted];
+	return YES;
+}
+
+
 /* ==== typing: Return and Tab are the core's commands ==== */
 
 - (BOOL)textView:(BRSEditorTextView *)tv handleTypedText:(NSString *)text {
@@ -947,6 +1156,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 		return [self returnKey:NO];
 	if ([text isEqualToString:@"\t"])
 		return [self tabKey:YES];
+	if ([self takeFormattedEditOfRange:tv.selectedRange string:text])
+		return YES;
 	return [self widenEditOfRange:tv.selectedRange with:text];
 }
 
@@ -957,6 +1168,8 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	// the input method owns its keys while it composes; the editor's own typing is plain
 	if (_typingPlain || _applyingRemote || tv.markedTextRange)
 		return YES;
+	if ([self takeFormattedEditOfRange:range string:text])
+		return NO;
 	return ![self widenEditOfRange:range with:text];
 }
 
@@ -1771,6 +1984,9 @@ static BOOL isTypingKey(SEL a) {
 	// the keys of typing are the text view's while it composes
 	if (isTypingKey(a))
 		return _textView.isFirstResponder && [self commandsAllowed];
+	// ← and → step over hidden text in the formatted view; elsewhere they are the text view's
+	if (a == @selector(caretLeftKey:) || a == @selector(caretRightKey:))
+		return _style.formatted && _textView.isFirstResponder && !_textView.markedTextRange && !_textView.selectedRange.length;
 	if (a == @selector(attachFile:))
 		return [self commandsAllowed] && _attachmentPresenter && !_attachmentPresenter.inserting;
 	if (a == @selector(togglePinned:) || a == @selector(trashNote:))
@@ -1909,6 +2125,8 @@ static void collectKeys(NSArray<UIMenuElement *> *elements, NSMutableArray<UIKey
 			   @[ @"\r", @(UIKeyModifierAlternate), NSStringFromSelector(@selector(optionReturnKey:)) ],
 			   @[ @"\t", @(UIKeyModifierShift), NSStringFromSelector(@selector(shiftTabKey:)) ],
 			   @[ @"\t", @(UIKeyModifierAlternate), NSStringFromSelector(@selector(optionTabKey:)) ],
+			   @[ UIKeyInputLeftArrow, @0, NSStringFromSelector(@selector(caretLeftKey:)) ],
+			   @[ UIKeyInputRightArrow, @0, NSStringFromSelector(@selector(caretRightKey:)) ],
 		   ]) {
 		  UIKeyCommand *c = [UIKeyCommand keyCommandWithInput:k[0] modifierFlags:[k[1] integerValue] action:NSSelectorFromString(k[2])];
 		  c.wantsPriorityOverSystemBehavior = YES;
@@ -2089,6 +2307,14 @@ static void collectKeys(NSArray<UIMenuElement *> *elements, NSMutableArray<UIKey
 										  handler:^(UIAction *a) {
 											[weak.textView.findInteraction presentFindNavigatorShowingReplace:YES];
 										  }]];
+	// the view of every note (docs/ui.md §5.1)
+	const BOOL formatted = BRSEditorStyle.formatted;
+	[find addObject:[UIAction actionWithTitle:formatted ? T(@"Show Markdown") : T(@"Hide Markdown")
+										image:[UIImage systemImageNamed:formatted ? @"number" : @"textformat"]
+								   identifier:nil
+									  handler:^(UIAction *a) {
+										BRSEditorStyle.formatted = !formatted;
+									  }]];
 	NSMutableArray *note = [NSMutableArray array];
 	if (_note && !_note.trashed) {
 		[note addObject:[self action:_note.pinned ? T(@"Unpin Note") : T(@"Pin Note")

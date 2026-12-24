@@ -126,7 +126,9 @@ void BRSBuildMainMenu(id<UIMenuBuilder> builder) {
 								]];
 	[builder insertSiblingMenu:note afterMenuForIdentifier:UIMenuFormat];
 
-	/* view: sort, the columns, then the system's sidebar */
+	/* view: the formatted view, sort, the columns, then the system's sidebar */
+	[builder insertChildMenu:group(nil, @[ key(T(@"Hide Markdown"), @"/", cmd, @selector(toggleMarkdown:)) ])
+			atStartOfMenuForIdentifier:UIMenuView];
 	[builder insertChildMenu:group(nil,
 									 @[
 										 key(T(@"Go to Folders"), @"1", cmd, @selector(focusFolders:)),

@@ -24,6 +24,9 @@
 - (void)closeFormatPanel:(id)sender;
 - (BRSEditorFormatPanel *)panel;
 - (void)undoButton:(id)sender;
+- (void)caretRightKey:(id)sender;
+- (void)caretLeftKey:(id)sender;
+- (NSArray<UIMenuElement *> *)noteMenuElements;
 @end
 
 @interface BRSEditorGoneRecorder : NSObject <BRSEditorViewControllerDelegate>
@@ -349,6 +352,74 @@
 		[NSUserDefaults.standardUserDefaults setObject:saved forKey:key];
 	else
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+}
+
+// the formatted view (docs/ui.md §5.1): the markup not drawn, the caret never in it, deleting
+// through the core
+- (void)testFormattedView {
+	NSString *note				= [self noteWithText:@"# Title\n\nsome **bold** text\n* item"];
+	BRSEditorViewController *vc = [self editorOn:note];
+	UITextView *tv				= vc.textView;
+	BRSEditorStyle.formatted	= YES;
+	@try {
+		[self spin];
+		NSTextStorage *ts = tv.textStorage;
+		XCTAssertNotNil([ts attribute:BRSConcealAttribute atIndex:0 effectiveRange:NULL]); // "# "
+		const NSUInteger stars = [tv.text rangeOfString:@"**"].location;
+		XCTAssertNotNil([ts attribute:BRSConcealAttribute atIndex:stars effectiveRange:NULL]);
+		XCTAssertNil([ts attribute:BRSConcealAttribute atIndex:stars + 2 effectiveRange:NULL]);
+		XCTAssertEqualObjects([ts attribute:BRSConcealAttribute atIndex:[tv.text rangeOfString:@"* item"].location effectiveRange:NULL],
+				@(BRS_CONCEAL_BULLET));
+		// the hidden markers of a line lie in its own line, not in the blank one above
+		NSLayoutManager *lm = tv.layoutManager;
+		NSRange line;
+		const NSUInteger sub = [tv.text rangeOfString:@"some"].location;
+		[lm lineFragmentRectForGlyphAtIndex:[lm glyphIndexForCharacterAtIndex:0] effectiveRange:&line];
+		XCTAssertTrue(NSLocationInRange([lm glyphIndexForCharacterAtIndex:2], line));
+		[lm lineFragmentRectForGlyphAtIndex:[lm glyphIndexForCharacterAtIndex:sub - 1] effectiveRange:&line];
+		XCTAssertEqual(line.length, 1u); // the blank line
+
+		// a caret never stands in hidden text: at the line start it goes after the markers
+		tv.selectedRange = NSMakeRange(0, 0);
+		XCTAssertEqual(tv.selectedRange.location, 2u);
+		// typing after the bold continues it
+		const NSUInteger end = NSMaxRange([tv.text rangeOfString:@"bold**"]);
+		tv.selectedRange	 = NSMakeRange(end, 0);
+		[self type:@"er" in:vc];
+		XCTAssertEqualObjects(tv.text, @"# Title\n\nsome **bolder** text\n* item");
+		// → steps over the hidden markers and one character
+		XCTAssertTrue([vc canPerformAction:@selector(caretRightKey:) withSender:nil]);
+		[vc caretRightKey:nil];
+		XCTAssertEqualObjects([tv.text substringToIndex:tv.selectedRange.location], @"# Title\n\nsome **bolder** ");
+		// deleting all the bold takes its markers
+		tv.selectedRange = [tv.text rangeOfString:@"bolder"];
+		[tv deleteBackward];
+		XCTAssertEqualObjects(tv.text, @"# Title\n\nsome  text\n* item");
+		[self assertInStep:vc note:note];
+		// Backspace at the item's text takes the bullet
+		tv.selectedRange = NSMakeRange(tv.text.length - 4, 0);
+		[tv deleteBackward];
+		XCTAssertEqualObjects(tv.text, @"# Title\n\nsome  text\nitem");
+		// at the heading's text, the heading
+		tv.selectedRange = NSMakeRange(2, 0);
+		[tv deleteBackward];
+		XCTAssertEqualObjects(tv.text, @"Title\n\nsome  text\nitem");
+		// a plain character
+		tv.selectedRange = NSMakeRange(tv.text.length, 0);
+		[tv deleteBackward];
+		XCTAssertEqualObjects(tv.text, @"Title\n\nsome  text\nite");
+		[self spin];
+		[self assertInStep:vc note:note];
+		// the note's … menu switches back
+		XCTAssertTrue([[vc.noteMenuElements valueForKeyPath:@"children.title"] containsObject:@"Show Markdown"] ||
+					  [[[vc.noteMenuElements valueForKeyPath:@"children.title"] valueForKeyPath:@"@unionOfArrays.self"]
+							  containsObject:NSLocalizedStringFromTable(@"Show Markdown", @"Editor", nil)]);
+	} @finally {
+		BRSEditorStyle.formatted = NO;
+	}
+	[self spin];
+	XCTAssertNil([tv.textStorage attribute:BRSConcealAttribute atIndex:0 effectiveRange:NULL]);
+	XCTAssertFalse([vc canPerformAction:@selector(caretRightKey:) withSender:nil]);
 }
 
 - (void)testToggleTask {
