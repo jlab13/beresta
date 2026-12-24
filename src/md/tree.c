@@ -58,11 +58,53 @@ static int marker(struct ctx *c, uint32_t a, uint32_t b, bool sep) {
 	return hide(c, a, b, sep);
 }
 
-// the '>' of block quotes in a block quote marker or a block continuation
+// a range the formatted view hides (md.h), kept within the text
+static int conceal(struct ctx *c, uint32_t a, uint32_t b, enum brs_md_conceal_kind_t kind, enum brs_md_conceal_role_t role, uint32_t ka,
+		uint32_t kb) {
+	a = clip(c, a);
+	b = clip(c, b);
+	return a < b ? md_conceal_push(c->m, a, b, (uint8_t)kind, (uint8_t)role, clip(c, ka), clip(c, kb)) : BRS_OK;
+}
+
+// past the spaces and tabs at i
+static uint32_t skip_blank(const struct ctx *c, uint32_t i) {
+	const uint32_t len = clip(c, c->len);
+	while (i < len && (c->s[i] == ' ' || c->s[i] == '\t'))
+		i++;
+	return i;
+}
+
+// where the line break before the line of byte i starts (0 on the first line)
+static uint32_t break_before(const struct ctx *c, uint32_t i) {
+	while (i > 0 && c->s[i - 1] != '\n' && c->s[i - 1] != '\r')
+		i--;
+	if (i == 0)
+		return 0;
+	i--;
+	if (c->s[i] == '\n' && i > 0 && c->s[i - 1] == '\r')
+		i--;
+	return i;
+}
+
+// the end of the line of byte i, after its line break
+static uint32_t line_after(const struct ctx *c, uint32_t i) {
+	const uint32_t len = clip(c, c->len);
+	while (i < len && c->s[i] != '\n' && c->s[i] != '\r')
+		i++;
+	if (i < len && c->s[i] == '\r' && i + 1 < len && c->s[i + 1] == '\n')
+		i++;
+	return MIN(len, i + 1);
+}
+
+// the '>' of block quotes in a block quote marker or a block continuation; the formatted view
+// hides it with one space after it
 static int quote_markers(struct ctx *c, uint32_t a, uint32_t b) {
 	for (uint32_t i = a; i < b; i++)
-		if (c->s[i] == '>')
+		if (c->s[i] == '>') {
 			BRS_TRY(marker(c, i, i + 1, true));
+			const uint32_t end = i + 1 < clip(c, c->len) && (c->s[i + 1] == ' ' || c->s[i + 1] == '\t') ? i + 2 : i + 1;
+			BRS_TRY(conceal(c, i, end, BRS_MD_HIDE, BRS_MD_ROLE_PREFIX, 0, 0));
+		}
 	return BRS_OK;
 }
 
@@ -304,6 +346,11 @@ static int link(struct ctx *c, TSNode n, bool image, bool *descend) {
 		return BRS_OK;
 	const uint32_t hex = paren ? (dest ? blob_hex(c, dest_a, dest_b) : UINT32_MAX) : def->blob;
 	BRS_TRY(blob_ref(c, a, e, hex, image));
+	// the formatted view shows the text of the link alone (an attachment is drawn instead)
+	if (hex == UINT32_MAX && text && text_a < text_b) {
+		BRS_TRY(conceal(c, a, text_a, BRS_MD_HIDE, BRS_MD_ROLE_OPEN, text_a, text_b));
+		BRS_TRY(conceal(c, text_b, e, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE_OUT, text_a, text_b));
+	}
 	// attachments side by side are separate things: their names in the plain text (the list's
 	// preview, the search) get a space between them, as words
 	if (hex != UINT32_MAX && e < c->len && (c->s[e] == '[' || (c->s[e] == '!' && e + 1 < c->len && c->s[e + 1] == '[')))
@@ -336,6 +383,35 @@ static int link(struct ctx *c, TSNode n, bool image, bool *descend) {
 	return BRS_OK;
 }
 
+// an emphasis delimiter: hidden with what its emphasis, strong emphasis or strike-through holds
+// between the delimiters at both ends
+static int conceal_delim(struct ctx *c, TSNode n, uint32_t a, uint32_t e) {
+	const struct md_isyms *is = &c->m->is;
+	const TSNode p			  = ts_node_parent(n);
+	if (ts_node_is_null(p))
+		return BRS_OK;
+	const TSSymbol pt = ts_node_symbol(p);
+	if (pt != is->emphasis && pt != is->strong && pt != is->strike)
+		return BRS_OK;
+	uint32_t ka = ts_node_start_byte(p), kb = ts_node_end_byte(p);
+	const uint32_t nc = ts_node_child_count(p);
+	for (uint32_t i = 0; i < nc; i++) {
+		const TSNode ch = ts_node_child(p, i);
+		if (ts_node_symbol(ch) != is->emph_delim || ts_node_start_byte(ch) != ka)
+			break;
+		ka = ts_node_end_byte(ch);
+	}
+	for (uint32_t i = nc; i-- > 0;) {
+		const TSNode ch = ts_node_child(p, i);
+		if (ts_node_symbol(ch) != is->emph_delim || ts_node_end_byte(ch) != kb)
+			break;
+		kb = ts_node_start_byte(ch);
+	}
+	if (ka >= kb)
+		return BRS_OK;
+	return conceal(c, a, e, BRS_MD_HIDE, a < ka ? BRS_MD_ROLE_OPEN : BRS_MD_ROLE_CLOSE, ka, kb);
+}
+
 static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 	const struct md_isyms *is = &c->m->is;
 	const uint32_t a = ts_node_start_byte(n), e = ts_node_end_byte(n);
@@ -358,19 +434,34 @@ static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 	}
 	if (t == is->emph_delim) {
 		*descend = false;
-		return marker(c, a, e, false);
+		BRS_TRY(marker(c, a, e, false));
+		return conceal_delim(c, n, a, e);
 	}
 	if (t == is->code_span) {
 		*descend = false;
 		BRS_TRY(span(c, a, e, BRS_MD_CODE, 0));
 		BRS_TRY(opaque(c, a, e));
+		uint32_t open_a = 0, open_b = 0, close_a = 0, close_b = 0;
+		bool first = true;
 		ts_tree_cursor_reset(&c->aux, n);
 		if (ts_tree_cursor_goto_first_child(&c->aux))
 			do {
 				const TSNode ch = ts_tree_cursor_current_node(&c->aux);
-				if (ts_node_symbol(ch) == is->code_delim)
-					BRS_TRY(marker(c, ts_node_start_byte(ch), ts_node_end_byte(ch), false));
+				if (ts_node_symbol(ch) == is->code_delim) {
+					close_a = ts_node_start_byte(ch);
+					close_b = ts_node_end_byte(ch);
+					BRS_TRY(marker(c, close_a, close_b, false));
+					if (first) {
+						open_a = close_a;
+						open_b = close_b;
+						first  = false;
+					}
+				}
 			} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+		if (!first && open_b < close_a) {
+			BRS_TRY(conceal(c, open_a, open_b, BRS_MD_HIDE, BRS_MD_ROLE_OPEN, open_b, close_a));
+			BRS_TRY(conceal(c, close_a, close_b, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE_OUT, open_b, close_a));
+		}
 		return BRS_OK;
 	}
 	if (t == is->inline_link || t == is->shortcut_link || t == is->full_ref_link || t == is->collapsed_ref_link)
@@ -383,6 +474,10 @@ static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 		BRS_TRY(span(c, a + 1, e - 1, BRS_MD_LINK, 0));
 		BRS_TRY(marker(c, e - 1, e, false));
 		BRS_TRY(opaque(c, a, e));
+		if (t != is->uri_autolink || blob_hex(c, a + 1, e - 1) == UINT32_MAX) {
+			BRS_TRY(conceal(c, a, a + 1, BRS_MD_HIDE, BRS_MD_ROLE_OPEN, a + 1, e - 1));
+			BRS_TRY(conceal(c, e - 1, e, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE_OUT, a + 1, e - 1));
+		}
 		if (t != is->uri_autolink)
 			return BRS_OK;
 		BRS_TRY(blob_ref(c, a, e, blob_hex(c, a + 1, e - 1), false));
@@ -396,7 +491,11 @@ static int inline_node(struct ctx *c, TSNode n, bool *descend) {
 	}
 	if (t == is->escape || t == is->hard_break) {
 		*descend = false;
-		return c->s[a] == '\\' ? marker(c, a, a + 1, false) : BRS_OK;
+		if (c->s[a] != '\\')
+			return BRS_OK;
+		BRS_TRY(marker(c, a, a + 1, false));
+		// the escaped character (or the line break of a hard break) keeps the backslash
+		return e > a + 1 ? conceal(c, a, a + 1, BRS_MD_HIDE, BRS_MD_ROLE_OPEN, a + 1, e) : BRS_OK;
 	}
 	// the parts of a link that is no link (an undefined reference) are text
 	if (t == is->link_dest || t == is->link_title || t == is->link_label)
@@ -587,6 +686,7 @@ static int atx_heading(struct ctx *c, TSNode n) {
 	// the heading first: "#" alone is a heading and its marker, the heading outside
 	BRS_TRY(span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level));
 	BRS_TRY(marker(c, ma, mb, true));
+	BRS_TRY(conceal(c, ma, skip_blank(c, mb), BRS_MD_HIDE, BRS_MD_ROLE_PREFIX, 0, 0));
 	if (!has_inline)
 		return BRS_OK;
 	// the optional closing sequence: "# Title ##", the #s after a space at the end
@@ -600,19 +700,80 @@ static int atx_heading(struct ctx *c, TSNode n) {
 		c->adj_start = ia;
 		c->adj_end	 = trim_end(c, ia, p);
 		c->adj_skip	 = c->adj_end == ia;
+		if (!c->adj_skip)
+			BRS_TRY(conceal(c, c->adj_end, q, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ia, c->adj_end));
 	}
 	return BRS_OK;
 }
 
+// the formatted view hides the underline with the line break before it
 static int setext_heading(struct ctx *c, TSNode n) {
-	uint16_t level = 1;
+	const struct md_bsyms *bs = &c->m->bs;
+	uint16_t level			  = 1;
+	uint32_t ta = 0, tb = 0, ua = 0, ub = 0;
+	bool text = false, under = false;
 	ts_tree_cursor_reset(&c->aux, n);
 	if (ts_tree_cursor_goto_first_child(&c->aux))
 		do {
-			if (ts_node_symbol(ts_tree_cursor_current_node(&c->aux)) == c->m->bs.setext_u2)
+			const TSNode ch	 = ts_tree_cursor_current_node(&c->aux);
+			const TSSymbol t = ts_node_symbol(ch);
+			if (t == bs->setext_u2)
 				level = 2;
+			if (t == bs->setext_u1 || t == bs->setext_u2) {
+				under = true;
+				ua	  = ts_node_start_byte(ch);
+				ub	  = trim_end(c, ua, ts_node_end_byte(ch));
+			} else if (t == bs->paragraph) {
+				text = true;
+				ta	 = ts_node_start_byte(ch);
+				tb	 = trim_end(c, ta, ts_node_end_byte(ch));
+			}
 		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
-	return span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level);
+	BRS_TRY(span(c, ts_node_start_byte(n), block_end(c, n), BRS_MD_HEADING, level));
+	if (text && under && ta < tb && tb <= break_before(c, ua))
+		BRS_TRY(conceal(c, break_before(c, ua), ub, BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ta, tb));
+	return BRS_OK;
+}
+
+// the formatted view hides the fence lines of a code block with text: the opening one with its
+// line break, the closing one with the line break before it
+static int fenced(struct ctx *c, TSNode n, uint32_t end) {
+	const struct md_bsyms *bs = &c->m->bs;
+	uint32_t d[2][2], nd = 0;
+	ts_tree_cursor_reset(&c->aux, n);
+	if (ts_tree_cursor_goto_first_child(&c->aux))
+		do {
+			const TSNode ch = ts_tree_cursor_current_node(&c->aux);
+			if (ts_node_symbol(ch) == bs->fence_delim && nd < 2) {
+				d[nd][0] = ts_node_start_byte(ch);
+				d[nd][1] = ts_node_end_byte(ch);
+				nd++;
+			}
+		} while (ts_tree_cursor_goto_next_sibling(&c->aux));
+	if (nd == 0)
+		return BRS_OK;
+	const uint32_t ka = line_after(c, d[0][0]);
+	const uint32_t kb = nd == 2 ? break_before(c, d[1][0]) : end;
+	if (ka >= kb || ka > end)
+		return BRS_OK;
+	BRS_TRY(conceal(c, d[0][0], ka, BRS_MD_HIDE, BRS_MD_ROLE_BLOCK_OPEN, ka, kb));
+	return nd == 2 ? conceal(c, kb, trim_end(c, d[1][0], d[1][1]), BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ka, kb) : BRS_OK;
+}
+
+// a list marker: the formatted view draws "•" or "–" for "*", "+" and "-", and hides one before a
+// task box; numbers stay. The box is the view's to draw
+static int conceal_list_marker(struct ctx *c, uint32_t a, uint32_t me) {
+	const uint32_t cs = skip_blank(c, me), len = clip(c, c->len);
+	const uint8_t *s  = c->s;
+	const bool bullet = me == a + 1 && (s[a] == '-' || s[a] == '*' || s[a] == '+');
+	if (cs + 2 < len && s[cs] == '[' && s[cs + 2] == ']' && strchr(" \txX", s[cs + 1]) && (cs + 3 == len || is_ws(s[cs + 3]))) {
+		if (bullet)
+			BRS_TRY(conceal(c, a, cs, BRS_MD_HIDE, BRS_MD_ROLE_PREFIX, 0, 0));
+		return conceal(c, cs, skip_blank(c, cs + 3), BRS_MD_BOX, BRS_MD_ROLE_PREFIX, 0, 0);
+	}
+	if (!bullet)
+		return BRS_OK;
+	return conceal(c, a, cs, s[a] == '-' ? BRS_MD_DASH : BRS_MD_BULLET, BRS_MD_ROLE_PREFIX, 0, 0);
 }
 
 // a task checkbox "[ ]" or "[x]" at [a, a + 3)
@@ -773,14 +934,16 @@ static int block_node(struct ctx *c, TSNode n, bool *descend) {
 		return list_item(c, n);
 	if (is_list_marker(bs, t)) {
 		BRS_TRY(span(c, a, trim_end(c, a, e), BRS_MD_LIST_MARKER, 0));
-		return marker(c, a, trim_end(c, a, e), true);
+		BRS_TRY(marker(c, a, trim_end(c, a, e), true));
+		return conceal_list_marker(c, a, trim_end(c, a, e));
 	}
 	if (t == bs->task_on || t == bs->task_off)
 		return task(c, a, e, t == bs->task_on);
 	if (t == bs->fenced || t == bs->indented) {
 		const uint32_t end = block_end(c, n);
 		BRS_TRY(span(c, a, end, BRS_MD_CODE_BLOCK, 0));
-		return opaque(c, a, end);
+		BRS_TRY(opaque(c, a, end));
+		return t == bs->fenced ? fenced(c, n, end) : BRS_OK;
 	}
 	if (t == bs->info_string) {
 		*descend = false;
@@ -811,7 +974,13 @@ static int block_node(struct ctx *c, TSNode n, bool *descend) {
 	if (t == bs->table_delim) {
 		*descend = false;
 		BRS_TRY(span(c, a, trim_end(c, a, e), BRS_MD_TABLE_DELIM, 0));
-		return marker(c, a, trim_end(c, a, e), true);
+		BRS_TRY(marker(c, a, trim_end(c, a, e), true));
+		// the formatted view draws a line under the header instead, so the row goes with its line break
+		const TSNode table = ts_node_parent(n);
+		if (ts_node_is_null(table) || ts_node_symbol(table) != bs->table)
+			return BRS_OK;
+		return conceal(c, break_before(c, a), trim_end(c, a, e), BRS_MD_HIDE, BRS_MD_ROLE_CLOSE, ts_node_start_byte(table),
+				block_end(c, table));
 	}
 	if (t == bs->minus_meta || t == bs->plus_meta) {
 		*descend = false;

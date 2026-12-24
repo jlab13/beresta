@@ -154,6 +154,11 @@ struct brs_md_t {
 	MD_VEC(struct brs_md_blob_ref_t) refs;
 	// the link reference definitions, sorted by hash, then position
 	MD_VEC(struct md_label) labels;
+	// the formatted view's hidden ranges in bytes (sorted after the walk), the same in code points
+	// for the API, and their union (sorted, merged when they touch)
+	MD_VEC(struct brs_md_conceal_t) conceal_b;
+	MD_VEC(struct brs_md_conceal_t) conceal;
+	struct md_ranges runs;
 
 	// scratch
 	MD_VEC(uint32_t) bounds;
@@ -170,6 +175,9 @@ int md_prepare_scan(brs_md_t *m);
 // bare URLs, then tags: URL and TAG spans, tag ranges, more opaque ranges
 int md_scan(brs_md_t *m);
 
+int md_conceal_push(brs_md_t *m, uint32_t start, uint32_t end, uint8_t kind, uint8_t role, uint32_t keep_start, uint32_t keep_end);
+// sorts the hidden ranges, makes their union and the code point copy (cp converts a byte offset)
+int md_conceal_finish(brs_md_t *m, uint32_t (*cp)(const brs_md_t *, uint32_t));
 int md_raw_push(brs_md_t *m, uint32_t start, uint32_t end, enum brs_md_kind_t kind, uint16_t level);
 int md_range_push(struct md_ranges *r, uint32_t start, uint32_t end, uint32_t sep);
 // sort ranges by start and merge those that overlap (adjacent ones too if adjacent)

@@ -313,6 +313,43 @@ int brs_editor_replace(brs_editor_t *ed, size_t pos, size_t del, const char *BRS
 // on the library or any of its handles
 int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t * BRS_NULLABLE * BRS_NONNULL spans, size_t *n);
 
+// The formatted view (docs/ui.md §5.1) shows the same text without its markup: these ranges are
+// not drawn as they are. HIDE: not drawn (a null glyph); BULLET, DASH: a list marker and the white
+// space after it, drawn as "•" or "–" in place of the marker; BOX: a task box and the white space
+// after it, drawn by the UI and laid out as text. Sorted by start; they may nest (the UI hides the
+// union). The caret never stands inside them: brs_editor_insert_point() says where it goes
+enum BRS_CLOSED_ENUM brs_conceal_t {
+	BRS_CONCEAL_HIDE = 1,
+	BRS_CONCEAL_BULLET,
+	BRS_CONCEAL_DASH,
+	BRS_CONCEAL_BOX,
+};
+
+struct brs_concealed_t {
+	size_t start;
+	size_t end;
+	enum brs_conceal_t kind;
+};
+
+// valid until the next call on the library or any of its handles
+int brs_editor_concealed(brs_editor_t *ed, const struct brs_concealed_t * BRS_NULLABLE * BRS_NONNULL ranges, size_t *n);
+// where a caret at pos stands in the formatted view and what is typed there goes: pos unless it
+// touches hidden text; inside bold that ends there, before bold that starts there, after a link or
+// code that ends there, after the markers at the start of a line
+int brs_editor_insert_point(brs_editor_t *ed, size_t pos, size_t *out);
+// the formatted view types ins over [start, end) (an empty ins deletes): the core works out the
+// edit (hidden markup stays unless all it formats goes; typed text keeps the formatting of the
+// start; joined lines keep the first line's block markers) and makes it; the UI hears of it in
+// the remote-edit callback like of any other and then puts the caret at *caret. BRS_DONE:
+// nothing to change. Part of the typing's undo group
+int brs_editor_type(brs_editor_t *ed, size_t start, size_t end, const char *BRS_NULLABLE ins, size_t ins_len, size_t *BRS_NULLABLE caret);
+// Backspace in the formatted view: at the start of the text of a heading, list item, quote or
+// code block (whose markers are hidden) the block goes, a nested item moves out first (BRS_OK,
+// the caret at *out, a step of undo of its own). Otherwise BRS_DONE and *out is where the
+// character to delete ends, past the hidden text before the caret: the UI deletes the grapheme
+// before *out with brs_editor_type()
+int brs_editor_backspace(brs_editor_t *ed, size_t caret, size_t *BRS_NULLABLE out);
+
 // undo and redo own edits (never another device's); the UI's own undo manager stays off.
 // BRS_DONE when there is nothing to undo / redo. [*start, *end) is the text that came back (empty
 // where text went away): the UI selects it, or puts the caret at *end

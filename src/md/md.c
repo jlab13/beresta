@@ -219,6 +219,9 @@ void brs_md_free(brs_md_t *m) {
 	free(m->blobs.v);
 	free(m->refs.v);
 	free(m->labels.v);
+	free(m->conceal_b.v);
+	free(m->conceal.v);
+	free(m->runs.v);
 	free(m->bounds.v);
 	free(m->stack.v);
 	free(m->ranges.v);
@@ -234,16 +237,19 @@ void brs_md_free(brs_md_t *m) {
 
 static void reset(brs_md_t *m) {
 	brs_buf_reset(&m->text);
-	m->raw.n	= 0;
-	m->spans.n	= 0;
-	m->tasks.n	= 0;
-	m->hidden.n = 0;
-	m->opaque.n = 0;
-	m->tags.n	= 0;
-	m->blobs.n	= 0;
-	m->refs.n	= 0;
-	m->labels.n = 0;
-	m->bounds.n = 0;
+	m->raw.n	   = 0;
+	m->spans.n	   = 0;
+	m->tasks.n	   = 0;
+	m->hidden.n	   = 0;
+	m->opaque.n	   = 0;
+	m->tags.n	   = 0;
+	m->blobs.n	   = 0;
+	m->refs.n	   = 0;
+	m->labels.n	   = 0;
+	m->bounds.n	   = 0;
+	m->conceal_b.n = 0;
+	m->conceal.n   = 0;
+	m->runs.n	   = 0;
 }
 
 static int raw_cmp(const void *pa, const void *pb) {
@@ -330,7 +336,7 @@ static int finish(brs_md_t *m) {
 		m->refs.v[i].start = to_cp(m, m->refs.v[i].start);
 		m->refs.v[i].end   = to_cp(m, m->refs.v[i].end);
 	}
-	return BRS_OK;
+	return md_conceal_finish(m, to_cp);
 }
 
 int brs_md_parse(brs_md_t *m, const char *utf8, size_t len) {
@@ -368,6 +374,11 @@ const struct brs_md_span_t *brs_md_spans(const brs_md_t *m, size_t *n) {
 const struct brs_md_blob_ref_t *brs_md_blob_refs(const brs_md_t *m, size_t *n) {
 	*n = m->refs.n;
 	return m->refs.v;
+}
+
+const struct brs_md_conceal_t *brs_md_conceal(const brs_md_t *m, size_t *n) {
+	*n = m->conceal.n;
+	return m->conceal.v;
 }
 
 const struct brs_md_task_t *brs_md_tasks(const brs_md_t *m, size_t *n) {

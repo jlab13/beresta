@@ -69,6 +69,9 @@ struct brs_editor_t {
 	char (*ref_ids)[BRS_ID_LEN + 1];   // their ids
 	size_t n_refs, cap_refs;
 	bool refs_ok;
+	struct brs_concealed_t *hidden; // the formatted view's, in the editor's unit, valid while hidden_ok
+	size_t n_hidden, cap_hidden;
+	bool hidden_ok;
 };
 
 
@@ -95,6 +98,7 @@ static int mirror_reset(brs_editor_t *ed) {
 	const char *text = brs_doc_text(ed->doc->doc, &len);
 	ed->spans_ok	 = false;
 	ed->refs_ok		 = false;
+	ed->hidden_ok	 = false;
 	if (!text)
 		return BRS_ERR_NOMEM;
 	brs_buf_reset(&ed->text);
@@ -124,6 +128,7 @@ static int mirror_splice(brs_editor_t *ed, size_t pos, size_t del, const char *i
 	ed->u16						= ed->u16 - gone + brs_utf16_len(ins, len);
 	ed->spans_ok				= false;
 	ed->refs_ok					= false;
+	ed->hidden_ok				= false;
 	return BRS_OK;
 }
 
@@ -382,6 +387,7 @@ void brs_editor_close(brs_editor_t *ed) {
 	free(ed->map);
 	free(ed->refs);
 	free(ed->ref_ids);
+	free(ed->hidden);
 	free(ed);
 }
 
@@ -551,19 +557,28 @@ static uint64_t fnv1a(const char *s, size_t len) {
 	return h;
 }
 
+// the document's own parse of the mirror's text, made again when the text differs
+static int md_of(brs_editor_t *ed, brs_md_t **out) {
+	struct api_doc_t *doc = ed->doc;
+	const uint64_t hash	  = fnv1a(mirror(ed), ed->text.len);
+	if (!doc->md || doc->md_len != ed->text.len || doc->md_hash != hash) {
+		if (!doc->md && !(doc->md = brs_md_new()))
+			return BRS_ERR_NOMEM;
+		doc->md_len = SIZE_MAX; // until it parsed
+		BRS_TRY(brs_md_parse(doc->md, mirror(ed), ed->text.len));
+		doc->md_len	 = ed->text.len;
+		doc->md_hash = hash;
+	}
+	*out = doc->md;
+	return BRS_OK;
+}
+
 int brs_editor_attachments(brs_editor_t *ed, const struct brs_attachment_ref_t **refs, size_t *n) {
 	BRS_TRY(ready(ed));
 	if (!ed->refs_ok) {
 		struct api_doc_t *doc = ed->doc;
-		const uint64_t hash	  = fnv1a(mirror(ed), ed->text.len);
-		if (!doc->md || doc->md_len != ed->text.len || doc->md_hash != hash) {
-			if (!doc->md && !(doc->md = brs_md_new()))
-				return BRS_ERR_NOMEM;
-			doc->md_len = SIZE_MAX; // until it parsed
-			BRS_TRY(brs_md_parse(doc->md, mirror(ed), ed->text.len));
-			doc->md_len	 = ed->text.len;
-			doc->md_hash = hash;
-		}
+		brs_md_t *md;
+		BRS_TRY(md_of(ed, &md));
 		size_t count;
 		const struct brs_md_blob_ref_t *mr = brs_md_blob_refs(doc->md, &count);
 		if (ed->cap_refs < count) {
@@ -631,6 +646,126 @@ int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *
 	return BRS_OK;
 }
 
+
+/* =========================================================
+ * the formatted view (docs/ui.md §5.1)
+ * ========================================================= */
+
+int brs_editor_concealed(brs_editor_t *ed, const struct brs_concealed_t **ranges, size_t *n) {
+	BRS_TRY(ready(ed));
+	if (!ed->hidden_ok) {
+		brs_md_t *md;
+		BRS_TRY(md_of(ed, &md));
+		size_t count;
+		const struct brs_md_conceal_t *mc = brs_md_conceal(md, &count);
+		if (ed->cap_hidden < count) {
+			struct brs_concealed_t *h = realloc(ed->hidden, count * sizeof *h);
+			if (!h)
+				return BRS_ERR_NOMEM;
+			ed->hidden	   = h;
+			ed->cap_hidden = count;
+		}
+		if (ed->unit == BRS_UNIT_UTF16)
+			BRS_TRY(build_map(ed));
+		size_t k = 0;
+		for (size_t i = 0; i < count; i++) {
+			if (mc[i].end > ed->cps || mc[i].kind < BRS_CONCEAL_HIDE || mc[i].kind > BRS_CONCEAL_BOX)
+				continue;
+			struct brs_concealed_t *h = &ed->hidden[k++];
+			h->start				  = ed->unit == BRS_UNIT_UTF16 ? ed->map[mc[i].start] : mc[i].start;
+			h->end					  = ed->unit == BRS_UNIT_UTF16 ? ed->map[mc[i].end] : mc[i].end;
+			h->kind					  = (enum brs_conceal_t)mc[i].kind;
+		}
+		ed->n_hidden  = k;
+		ed->hidden_ok = true;
+	}
+	*ranges = ed->hidden;
+	*n		= ed->n_hidden;
+	return BRS_OK;
+}
+
+_Static_assert((int)BRS_CONCEAL_HIDE == (int)BRS_MD_HIDE && (int)BRS_CONCEAL_BULLET == (int)BRS_MD_BULLET &&
+					   (int)BRS_CONCEAL_DASH == (int)BRS_MD_DASH && (int)BRS_CONCEAL_BOX == (int)BRS_MD_BOX,
+		"brs_conceal_t and brs_md_conceal_kind_t differ");
+
+int brs_editor_insert_point(brs_editor_t *ed, size_t pos, size_t *out) {
+	BRS_TRY(ready(ed));
+	size_t cp;
+	BRS_TRY(unit_to_cp(ed, pos, &cp));
+	brs_md_t *md;
+	BRS_TRY(md_of(ed, &md));
+	*out = cp_to_unit(ed, brs_md_insert_point(md, (uint32_t)cp));
+	return BRS_OK;
+}
+
+// an edit worked out for what the user did (typed, deleted): part of the typing's undo group,
+// and every editor of the note hears of it, this one too
+static int user_edit(brs_editor_t *ed, const struct brs_md_edit_t *e, const brs_buf_t *ins, size_t *caret) {
+	if ((size_t)e->pos + e->del > ed->cps)
+		return BRS_ERR_CORRUPT; // not an edit of this text
+	struct api_doc_t *doc = ed->doc;
+	const char *text	  = ins->len ? (const char *)ins->data : "";
+	doc->quiet			  = true;
+	const int rc		  = brs_doc_edit(doc->doc, e->pos, e->del, text, ins->len);
+	doc->quiet			  = false;
+	if (rc >= 0)
+		for (brs_editor_t *o = doc->editors; o; o = o->next)
+			report(o, e->pos, e->del, text, ins->len);
+	doc_settle(doc, rc < 0);
+	if (rc < 0)
+		return rc;
+	if (caret)
+		*caret = cp_to_unit(ed, e->sel_start);
+	return BRS_OK;
+}
+
+int brs_editor_type(brs_editor_t *ed, size_t start, size_t end, const char *ins, size_t ins_len, size_t *caret) {
+	BRS_TRY(ready(ed));
+	if (!ins && ins_len)
+		return BRS_ERR_INVALID;
+	if (!ins)
+		ins = "";
+	if (!brs_utf8_valid(ins, ins_len))
+		return BRS_ERR_INVALID;
+	size_t s, e;
+	if (start > end)
+		return BRS_ERR_RANGE;
+	BRS_TRY(unit_to_cp(ed, start, &s));
+	BRS_TRY(unit_to_cp(ed, end, &e));
+	brs_md_t *md;
+	BRS_TRY(md_of(ed, &md));
+	struct brs_md_edit_t edit;
+	brs_buf_t out = BRS_BUF_INIT;
+	int rc		  = brs_md_type(md, (uint32_t)s, (uint32_t)e, ins, ins_len, &edit, &out);
+	if (rc == BRS_OK)
+		rc = user_edit(ed, &edit, &out, caret);
+	else if (rc == BRS_DONE && caret)
+		*caret = start;
+	brs_buf_free(&out);
+	return rc;
+}
+
+int brs_editor_backspace(brs_editor_t *ed, size_t caret, size_t *out) {
+	BRS_TRY(ready(ed));
+	size_t c;
+	BRS_TRY(unit_to_cp(ed, caret, &c));
+	brs_md_t *md;
+	BRS_TRY(md_of(ed, &md));
+	struct brs_md_edit_t edit;
+	brs_buf_t ins = BRS_BUF_INIT;
+	uint32_t pos  = (uint32_t)c;
+	int rc		  = brs_md_backspace(md, (uint32_t)c, &edit, &ins, &pos);
+	// removing a block is a step of undo of its own, like the commands
+	if (rc == BRS_OK) {
+		brs_doc_undo_boundary(ed->doc->doc);
+		rc = user_edit(ed, &edit, &ins, out);
+		if (rc >= 0)
+			brs_doc_undo_boundary(ed->doc->doc);
+	} else if (rc == BRS_DONE && out)
+		*out = cp_to_unit(ed, pos);
+	brs_buf_free(&ins);
+	return rc;
+}
 
 /* =========================================================
  * undo, tasks, attachments, cursors

@@ -1,6 +1,7 @@
 #ifndef BRS_MD_MD_H
 #define BRS_MD_MD_H
 
+#include "md/edit.h"
 #include "util/buf.h"
 #include "util/id.h"
 
@@ -114,5 +115,69 @@ struct brs_md_blob_ref_t {
 // the attachment links in text order (by start, an outer link before an image inside it), every
 // occurrence; definitions are not links. Valid until the next parse
 const struct brs_md_blob_ref_t *brs_md_blob_refs(const brs_md_t *m, size_t *n);
+
+
+/* =========================================================
+ * the formatted view (docs/ui.md §5.1): the text stays the same, its markup is not drawn
+ *
+ * The parse says which ranges of the text the view hides and what each one is to the text
+ * around it. A view hides the union of the ranges (they may nest: the "> " of a quote inside the
+ * hidden line break before a closing fence). Not hidden: ordered list numbers, task boxes and
+ * thematic breaks (the view draws them), HTML, link reference definitions, attachment links
+ * (the view draws the attachment), table pipes (the view draws a grid over them).
+ *
+ * The functions below edit as the formatted view does: the caret never stands inside hidden
+ * text, typed text goes where it continues the formatting of the text before it, and deleting
+ * visible text takes markup with it only when nothing of what it formats is left. Positions are
+ * code points; results as in md/edit.h.
+ * ========================================================= */
+
+enum brs_md_conceal_kind_t {
+	BRS_MD_HIDE = 1, // not drawn
+	BRS_MD_BULLET,	 // a "*" or "+" list marker and the white space after it: "•" for the marker
+	BRS_MD_DASH,	 // a "-" list marker and the white space after it: "–" for the marker
+	BRS_MD_BOX,		 // a task box and the white space after it: drawn by the view, laid out as text
+};
+
+enum brs_md_conceal_role_t {
+	BRS_MD_ROLE_OPEN = 1,	// opens inline formatting (**, `, [, <, the \ of an escape): text typed at it goes before it
+	BRS_MD_ROLE_CLOSE,		// closes formatting that typing continues (**, ~~, a closing fence, a setext underline): before it
+	BRS_MD_ROLE_CLOSE_OUT,	// closes formatting that typing does not continue (](url), `, >): after it
+	BRS_MD_ROLE_PREFIX,		// a block marker at the start of a line (#, >, a list marker): after it
+	BRS_MD_ROLE_BLOCK_OPEN, // an opening fence line with its line break: after it
+};
+
+struct brs_md_conceal_t {
+	uint32_t start;
+	uint32_t end;
+	// what the markup formats (not for PREFIX): it goes when all of this is deleted
+	uint32_t keep_start;
+	uint32_t keep_end;
+	uint8_t kind; // enum brs_md_conceal_kind_t
+	uint8_t role; // enum brs_md_conceal_role_t
+};
+
+// the hidden ranges, sorted by start, then by end descending. Valid until the next parse
+const struct brs_md_conceal_t *brs_md_conceal(const brs_md_t *m, size_t *n);
+
+// where text typed at pos goes: pos itself unless it touches hidden text; then the place in that
+// hidden run that the roles give (inside bold that ends there, after the markers of a line)
+uint32_t brs_md_insert_point(const brs_md_t *m, uint32_t pos);
+
+// replace the visible text of [start, end) with ins (UTF-8, ins_len bytes) in the text of the
+// last parse, as typing or deleting in the formatted view. Hidden text in the range stays unless
+// what it formats goes entirely; typed text keeps the formatting of the start of the range and
+// goes to its insertion point. Lines joined by the deletion take the block markers of the first
+// one, unless the range starts at the start of a line (a deleted line takes its markers with it).
+// The caret goes after ins. BRS_DONE if nothing changes
+int brs_md_type(const brs_md_t *m, uint32_t start, uint32_t end, const char *ins, size_t ins_len, struct brs_md_edit_t *edit,
+		brs_buf_t *out);
+
+// Backspace at the caret: at the start of the text of a block whose markers are hidden (a heading,
+// a list item, a quote, a code block) the block goes: a nested item moves out a level, anything
+// else becomes body text (BRS_OK with the edit). Otherwise BRS_DONE and *pos is where the
+// character to delete ends: before the hidden text right before the caret; the UI deletes the
+// character (grapheme) before *pos with brs_md_type()
+int brs_md_backspace(const brs_md_t *m, uint32_t caret, struct brs_md_edit_t *edit, brs_buf_t *out, uint32_t *pos);
 
 #endif // BRS_MD_MD_H

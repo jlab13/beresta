@@ -966,6 +966,73 @@ TEST(editor_undo_and_spans) {
 
 // another device edits the note while it is open here: the UI gets UTF-16 deltas that keep its
 // text equal to the note's, and the cursor follows
+TEST(editor_formatted) {
+	brs_lib_t *lib = open_lib("formatted");
+	CHECK(lib);
+	char note[BRS_ID_LEN + 1];
+	CHECK_OK(brs_note_create(lib, NULL, "", note));
+	brs_editor_t *ed;
+	CHECK_OK(brs_editor_open(lib, note, BRS_UNIT_UTF16, &ed));
+	struct remote_t r = {.ui = BRS_BUF_INIT, .unit = BRS_UNIT_UTF16};
+	brs_editor_on_remote_edit(ed, on_remote, &r);
+	// "🍎" is two UTF-16 units: the ranges and positions are in the editor's unit
+	const char *init = "# 🍎 **bold**\n* item";
+	CHECK_OK(brs_editor_replace(ed, 0, 0, init, strlen(init)));
+	apply_units(&r.ui, BRS_UNIT_UTF16, 0, 0, init, strlen(init));
+	brs_editor_break_undo(ed);
+
+	const struct brs_concealed_t *h;
+	size_t n;
+	CHECK_OK(brs_editor_concealed(ed, &h, &n));
+	// each '*' of "**" is a range of its own: the UI hides the union
+	char shown[32] = {0};
+	for (size_t i = 0; i < n; i++)
+		for (size_t k = h[i].start; k < h[i].end && k < sizeof shown - 1; k++)
+			shown[k] = h[i].kind == BRS_CONCEAL_HIDE ? 'h' : 'b';
+	for (size_t k = 0; k < 16; k++)
+		if (!shown[k])
+			shown[k] = '.';
+	CHECK_EQ_STR(shown, "hh...hh....hh.bb"); // "🍎 " is three units
+
+	size_t p;
+	CHECK_OK(brs_editor_insert_point(ed, 0, &p));
+	CHECK_EQ_INT((int)p, 2);
+	CHECK_OK(brs_editor_insert_point(ed, 13, &p));
+	CHECK_EQ_INT((int)p, 11); // inside the bold
+
+	// deleting "bold" takes its markers; the UI hears of the edit and puts the caret at 5
+	size_t caret;
+	r.calls = 0;
+	CHECK_OK(brs_editor_type(ed, 7, 11, "", 0, &caret));
+	CHECK_EQ_INT(r.calls, 1);
+	CHECK_EQ_INT((int)caret, 5);
+	check_ui(ed, &r);
+	const char *text;
+	CHECK_OK(brs_editor_text(ed, &text, NULL));
+	CHECK_EQ_STR(text, "# 🍎 \n* item");
+
+	// Backspace at the item's text: the bullet goes; then before the line break
+	CHECK_OK(brs_editor_backspace(ed, 8, &caret));
+	CHECK_EQ_INT((int)caret, 6);
+	check_ui(ed, &r);
+	CHECK_OK(brs_editor_text(ed, &text, NULL));
+	CHECK_EQ_STR(text, "# 🍎 \nitem");
+	CHECK_EQ_INT(brs_editor_backspace(ed, 6, &caret), BRS_DONE);
+	CHECK_EQ_INT((int)caret, 6);
+	// undo brings the bullet back
+	CHECK_OK(brs_editor_undo(ed, NULL, NULL));
+	check_ui(ed, &r);
+	CHECK_OK(brs_editor_text(ed, &text, NULL));
+	CHECK_EQ_STR(text, "# 🍎 \n* item");
+	CHECK_EQ_INT(brs_editor_type(ed, 1, 1, "", 0, NULL), BRS_DONE);
+	CHECK_EQ_INT(brs_editor_type(ed, 3, 2, "", 0, NULL), BRS_ERR_RANGE);
+	CHECK_EQ_INT(brs_editor_type(ed, 1, 1, "\xff", 1, NULL), BRS_ERR_INVALID);
+	CHECK_EQ_INT(brs_editor_insert_point(ed, 3, &p), BRS_ERR_RANGE); // inside the surrogate pair
+	brs_buf_free(&r.ui);
+	brs_editor_close(ed);
+	brs_lib_close(lib);
+}
+
 TEST(editor_remote) {
 	brs_lib_t *a = open_lib("remote-a");
 	brs_lib_t *b = open_lib("remote-b");
@@ -2041,6 +2108,7 @@ int main(void) {
 	RUN(editor_notes_commands);
 	RUN(editor_table);
 	RUN(editor_undo_and_spans);
+	RUN(editor_formatted);
 	RUN(editor_remote);
 	RUN(editor_surrogates);
 	RUN(editor_failed_edit);
