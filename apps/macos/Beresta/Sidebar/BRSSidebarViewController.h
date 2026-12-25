@@ -13,6 +13,7 @@
 #import <AppKit/AppKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,6 +29,8 @@ NS_ASSUME_NONNULL_BEGIN
 // the selected source is kept in defaults (tests pass a suite of their own)
 - (instancetype)initWithLibrary:(BRSLibrary *)library defaults:(NSUserDefaults *)defaults;
 @property(weak, nullable) id<BRSSidebarDelegate> delegate;
+// what deletes the notes dropped on Recently Deleted and brings them back (the window's)
+@property(nonatomic) BRSTrashUndo *trashUndo;
 @property(readonly, copy) BRSSource *selectedSource;
 // selects it without telling the delegate
 - (void)selectSource:(BRSSource *)source;

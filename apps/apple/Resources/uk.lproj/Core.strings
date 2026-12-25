@@ -12,3 +12,11 @@
 "The storage refused the credentials." = "Сховище не прийняло облікові дані.";
 "A folder with this name already exists." = "Папка з такою назвою вже існує.";
 "Something went wrong (%s)." = "Щось пішло не так (%s).";
+
+/* undo of deleting notes: "Undo Delete Note", the action's name in the middle of the title */
+"Undo" = "Відмінити";
+"Redo" = "Повторити";
+"Undo %@" = "Відмінити %@";
+"Redo %@" = "Повторити %@";
+"Delete Note" = "видалення нотатки";
+"Delete Notes" = "видалення нотаток";

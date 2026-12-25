@@ -1292,7 +1292,11 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 /* ==== actions ==== */
 
 - (void)undo:(id)sender {
-	[self undoRedo:NO];
+	// a note in the trash is read-only: there ⌘Z can only mean the deletion
+	if (_note.trashed && self.trashUndo.canUndo)
+		[self.trashUndo undo];
+	else
+		[self undoRedo:NO];
 }
 
 - (void)redo:(id)sender {
@@ -1508,9 +1512,16 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	[self refreshNote];
 }
 
+// the window gives its parts one; alone, a part has its own
+- (BRSTrashUndo *)trashUndo {
+	if (!_trashUndo)
+		_trashUndo = [[BRSTrashUndo alloc] initWithLibrary:_library];
+	return _trashUndo;
+}
+
 - (IBAction)trashNote:(id)sender {
 	NSError *error = nil;
-	if (_note && ![_library trashNote:_noteID error:&error])
+	if (_note && ![self.trashUndo trashNotes:@[ _noteID ] error:&error])
 		[self presentFailure:error];
 	[self refreshNote];
 }
@@ -1561,10 +1572,16 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 /* ==== validation ==== */
 
 - (BOOL)validateAction:(SEL)a menuItem:(NSMenuItem *)item {
-	if (a == @selector(undo:))
-		return [self commandsAllowed] && _canUndo;
-	if (a == @selector(redo:))
+	// the titles are plain again after a deletion's ("Undo Delete Note") in the list
+	if (a == @selector(undo:)) {
+		const BOOL deletion = _note.trashed && self.trashUndo.canUndo;
+		item.title			= deletion ? self.trashUndo.undoMenuItemTitle : NSLocalizedStringFromTable(@"Undo", @"Menu", nil);
+		return deletion || ([self commandsAllowed] && _canUndo);
+	}
+	if (a == @selector(redo:)) {
+		item.title = NSLocalizedStringFromTable(@"Redo", @"Menu", nil);
 		return [self commandsAllowed] && _canRedo;
+	}
 	if (a == @selector(togglePinned:)) {
 		item.title = _note.pinned ? T(@"Unpin Note") : T(@"Pin Note");
 		return _note && !_note.trashed;

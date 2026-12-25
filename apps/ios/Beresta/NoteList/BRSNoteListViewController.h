@@ -17,6 +17,7 @@
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -41,6 +42,8 @@ extern NSString *const BRSNotePasteboardType;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 
 @property(weak, nullable) id<BRSNoteListDelegate> delegate;
+// what deletes the notes and brings them back (the window's)
+@property(nonatomic) BRSTrashUndo *trashUndo;
 // a new source ends the search; it selects its first note while keepsSelection
 @property(nonatomic, copy) BRSSource *source;
 // the source's name: the list's title
@@ -66,11 +69,16 @@ extern NSString *const BRSNotePasteboardType;
 @property(readonly, copy) NSArray<NSString *> *selectedNoteIDs;
 // selects it (and tells the delegate, as opened when open)
 - (void)selectNoteID:(nullable NSString *)noteID open:(BOOL)open;
+// reads the list again; is the note in it?
+- (BOOL)reloadAndFindNote:(NSString *)noteID;
 // New Note works here: not in Recently Deleted, unless searching
 @property(readonly) BOOL canCreateNote;
 // a new empty note where the source puts it (a tag source: "#tag" in its text), selected and
 // opened; nil on error (shown)
 - (nullable NSString *)createNote;
+
+// an alert over the list; nil: "The note could not be changed."
+- (void)showError:(nullable NSError *)error;
 
 /* what the menus do, without their sheets and alerts */
 
@@ -78,6 +86,7 @@ extern NSString *const BRSNotePasteboardType;
 @property(nonatomic) BRSNoteOrder order;
 // pins them all unless all are pinned (then unpins them); notes in the trash are skipped
 - (BOOL)togglePinnedNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error;
+// one step of trashUndo
 - (BOOL)trashNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error;
 - (BOOL)restoreNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error;
 - (BOOL)purgeNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error;

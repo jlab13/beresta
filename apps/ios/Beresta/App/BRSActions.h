@@ -14,6 +14,10 @@
 @protocol BRSActions <NSObject>
 @optional
 
+/* UIKit's own, not declared in its headers */
+- (IBAction)undo:(id)sender;
+- (IBAction)redo:(id)sender;
+
 /* app (BRSAppDelegate, Sync/) */
 - (IBAction)showSettings:(id)sender;
 - (IBAction)syncNow:(id)sender;

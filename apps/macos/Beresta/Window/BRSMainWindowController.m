@@ -18,14 +18,65 @@ static NSToolbarItemIdentifier const itemSearch	   = @"search";
 static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 
 
-@interface BRSMainWindowController () <BRSSidebarDelegate, BRSNoteListDelegate, BRSEditorViewControllerDelegate, NSToolbarDelegate,
-		NSSearchFieldDelegate, NSMenuItemValidation, BRSActions>
+/* ==== undo of a deletion ==== */
+
+// ⌘Z and ⇧⌘Z out of the text (the folders, the list) are for the notes deleted; the text view
+// takes them before for its own text. Here and not in the window controller: NSWindow has undo:
+// of its own, and it comes first
+@interface BRSMainSplitController : NSSplitViewController <NSMenuItemValidation, BRSActions>
+@property BRSTrashUndo *trashUndo;
+@end
+
+@implementation BRSMainSplitController
+
+// a name being typed (a folder's) keeps the undo of its field: NSWindow's
+- (BOOL)typing {
+	NSResponder *first = self.view.window.firstResponder;
+	return [first isKindOfClass:NSText.class] && ((NSText *)first).isFieldEditor;
+}
+
+- (void)undo:(id)sender {
+	if (self.typing)
+		[self.view.window tryToPerform:_cmd with:sender];
+	else if (self.trashUndo.canUndo)
+		[self.trashUndo undo];
+	else
+		NSBeep();
+}
+
+- (void)redo:(id)sender {
+	if (self.typing)
+		[self.view.window tryToPerform:_cmd with:sender];
+	else if (self.trashUndo.canRedo)
+		[self.trashUndo redo];
+	else
+		NSBeep();
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+	const BOOL undo = item.action == @selector(undo:);
+	if (!undo && item.action != @selector(redo:))
+		return YES;
+	if (self.typing)
+		return [self.view.window validateMenuItem:item];
+	item.title = undo ? self.trashUndo.undoMenuItemTitle : self.trashUndo.redoMenuItemTitle;
+	return undo ? self.trashUndo.canUndo : self.trashUndo.canRedo;
+}
+
+@end
+
+
+/* ==== the window ==== */
+
+@interface BRSMainWindowController () <BRSTrashUndoDelegate, BRSSidebarDelegate, BRSNoteListDelegate, BRSEditorViewControllerDelegate,
+		NSToolbarDelegate, NSSearchFieldDelegate, NSMenuItemValidation, BRSActions>
 @end
 
 @implementation BRSMainWindowController {
 	NSString *_shownNoteID; // what the list last gave the editor
 	BRSLibrary *_library;
-	NSSplitViewController *_split;
+	BRSMainSplitController *_split;
+	BRSTrashUndo *_trashUndo;
 	NSSplitViewItem *_sideItem;
 	BRSSidebarViewController *_sidebar;
 	BRSNoteListViewController *_list;
@@ -57,7 +108,14 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 	_list.delegate	 = self;
 	_editor.delegate = self;
 
-	_split						  = [[NSSplitViewController alloc] init];
+	_trashUndo			= [[BRSTrashUndo alloc] initWithLibrary:library];
+	_trashUndo.delegate = self;
+	_sidebar.trashUndo	= _trashUndo;
+	_list.trashUndo		= _trashUndo;
+	_editor.trashUndo	= _trashUndo;
+
+	_split						  = [[BRSMainSplitController alloc] init];
+	_split.trashUndo			  = _trashUndo;
 	NSSplitViewItem *side		  = [NSSplitViewItem sidebarWithViewController:_sidebar];
 	side.minimumThickness		  = 160;
 	side.maximumThickness		  = 320;
@@ -114,6 +172,36 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 - (void)editorViewControllerNoteDidGoAway:(BRSEditorViewController *)editor {
 	if (_shownNoteID && [_list.selectedNoteID isEqualToString:_shownNoteID])
 		[_list selectNoteID:nil];
+}
+
+
+/* ==== a deletion and its undo ==== */
+
+// the focus goes to the list, so that ⌘Z is for the deletion, not for the text of the note that
+// took its place (the folders keep it: ⌘Z is the same there)
+- (void)trashUndoDidTrash:(BRSTrashUndo *)undo {
+	NSResponder *first = self.window.firstResponder;
+	for (NSView *part in @[ _list.view, _sidebar.view ])
+		if ([first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:part])
+			return;
+	[self.window makeFirstResponder:_list.tableView];
+}
+
+// where they are listed already (a search too), else in the folder of the last one
+- (void)trashUndo:(BRSTrashUndo *)undo didRestoreNotes:(NSArray<NSString *> *)noteIDs {
+	if ([_list selectListedNotes:noteIDs])
+		return;
+	BRSNote *note = [_library noteWithID:noteIDs.lastObject];
+	if (!note)
+		return;
+	BRSSource *source = [BRSSource folder:note.folderID];
+	[_sidebar selectSource:source];
+	[self sidebar:_sidebar didSelectSource:source];
+	[_list selectListedNotes:noteIDs];
+}
+
+- (void)trashUndo:(BRSTrashUndo *)undo didFailWithError:(NSError *)error {
+	[self presentError:error modalForWindow:self.window delegate:nil didPresentSelector:NULL contextInfo:NULL];
 }
 
 

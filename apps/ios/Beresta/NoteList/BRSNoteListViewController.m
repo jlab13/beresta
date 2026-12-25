@@ -178,6 +178,14 @@ static NSString *const notesSection	 = @"notes";
 		[self select:nil note:nil index:-1 scroll:NO open:NO];
 	if (_searchOnAppear)
 		[self beginSearch];
+	// back in the list: a shake is for the deletion again
+	else if (self.trashUndo.canUndo && !_search.searchBar.searchTextField.isFirstResponder)
+		[self becomeFirstResponder];
+}
+
+// after a deletion the list takes the focus, so that a shake or ⌘Z finds the window's undo
+- (BOOL)canBecomeFirstResponder {
+	return YES;
 }
 
 
@@ -618,6 +626,11 @@ static void invertOnTint(UICollectionViewCell *cell, UICellConfigurationState *s
 	[self updateBars];
 	if (keeps && !_selectedNoteID && !self.isEditing)
 		[self selectFirst];
+}
+
+- (BOOL)reloadAndFindNote:(NSString *)noteID {
+	[self reload];
+	return [self findNote:noteID] >= 0;
 }
 
 - (void)selectNoteID:(NSString *)noteID open:(BOOL)open {
@@ -1118,11 +1131,15 @@ static BOOL allPinned(NSArray<BRSNote *> *notes) {
 	});
 }
 
+// the window gives its parts one; alone, a part has its own
+- (BRSTrashUndo *)trashUndo {
+	if (!_trashUndo)
+		_trashUndo = [[BRSTrashUndo alloc] initWithLibrary:_library];
+	return _trashUndo;
+}
+
 - (BOOL)trashNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error {
-	BRSLibrary *lib = _library;
-	return forNotes([self notesWithIDs:noteIDs], error, ^BOOL(BRSNote *note, NSError **e) {
-	  return note.trashed || [lib trashNote:note.noteID error:e];
-	});
+	return [self.trashUndo trashNotes:noteIDs error:error];
 }
 
 - (BOOL)restoreNotes:(NSArray<NSString *> *)noteIDs error:(NSError **)error {

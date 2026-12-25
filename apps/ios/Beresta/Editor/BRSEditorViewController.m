@@ -1937,9 +1937,16 @@ static void undo_state_cb(void *arg, bool can_undo, bool can_redo) {
 	[self refreshNote];
 }
 
+// the window gives its parts one; alone, a part has its own
+- (BRSTrashUndo *)trashUndo {
+	if (!_trashUndo)
+		_trashUndo = [[BRSTrashUndo alloc] initWithLibrary:_library];
+	return _trashUndo;
+}
+
 - (IBAction)trashNote:(id)sender {
 	NSError *error = nil;
-	if (_note && ![_library trashNote:_noteID error:&error])
+	if (_note && ![self.trashUndo trashNotes:@[ _noteID ] error:&error])
 		[self presentFailure:error];
 	[self refreshNote];
 }

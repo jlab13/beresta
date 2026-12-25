@@ -184,6 +184,17 @@ static BRSSource *_Nullable sourceFromPlist(NSDictionary *d) {
 	_tagsCollapsed = collapsed;
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+	[super viewDidAppear:animated];
+	// from the list, a note just deleted: a shake still brings it back
+	if (_trashUndo.canUndo && _compact)
+		[self becomeFirstResponder];
+}
+
+- (BOOL)canBecomeFirstResponder {
+	return YES;
+}
+
 - (void)viewWillAppear:(BOOL)animated {
 	[super viewWillAppear:animated];
 	[self.navigationController setToolbarHidden:NO animated:animated];

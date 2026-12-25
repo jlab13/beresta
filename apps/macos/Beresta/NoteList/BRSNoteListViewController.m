@@ -535,6 +535,22 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	[self select:noteID note:note row:row scroll:YES];
 }
 
+- (BOOL)selectListedNotes:(NSArray<NSString *> *)noteIDs {
+	[self reload];
+	NSMutableArray<NSString *> *listed = [NSMutableArray array];
+	for (NSString *noteID in noteIDs)
+		if ([self rowOfNote:noteID hint:-1] >= 0)
+			[listed addObject:noteID];
+	NSString *last = listed.lastObject;
+	if (!last)
+		return NO;
+	[_others removeAllObjects];
+	[_others addObjectsFromArray:listed];
+	const NSInteger row = [self rowOfNote:last hint:-1];
+	[self select:last note:[self noteAtRow:row] row:row scroll:YES];
+	return YES;
+}
+
 - (void)setOrder:(BRSNoteOrder)order {
 	_order = order;
 	[_defaults setInteger:order forKey:orderKey];
@@ -802,6 +818,13 @@ static NSImage *_Nullable square(NSImage *image) {
 				}];
 }
 
+// the window gives its parts one; alone, a part has its own
+- (BRSTrashUndo *)trashUndo {
+	if (!_trashUndo)
+		_trashUndo = [[BRSTrashUndo alloc] initWithLibrary:_library];
+	return _trashUndo;
+}
+
 - (IBAction)trashNote:(id)sender {
 	NSArray<BRSNote *> *notes = [self notesFor:sender];
 	if (!notes.count)
@@ -811,11 +834,9 @@ static NSImage *_Nullable square(NSImage *image) {
 		[self purgeNote:sender];
 		return;
 	}
-	BRSLibrary *lib = _library;
-	[self forNotes:notes
-				do:^BOOL(BRSNote *note, NSError **error) {
-				  return note.trashed || [lib trashNote:note.noteID error:error];
-				}];
+	NSError *error = nil;
+	if (![self.trashUndo trashNotes:[notes valueForKey:@"noteID"] error:&error])
+		[self showError:error];
 }
 
 - (IBAction)delete:(id)sender {

@@ -19,6 +19,7 @@
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 #import "Editor/BRSEditorAttachments.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -47,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)enterText;
 
 @property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
+// what deletes the note and brings it back (the window's)
+@property(nonatomic) BRSTrashUndo *trashUndo;
 // the text view (tests); its accessibility identifier is "editor"
 @property(readonly) UITextView *textView;
 

@@ -14,6 +14,7 @@
 #import <AppKit/AppKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -38,6 +39,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)enterText;
 
 @property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
+// what deletes the note and brings it back: the main window's, or (a note's own window) its own
+@property(nonatomic) BRSTrashUndo *trashUndo;
 // the text view (its window's first responder when the editor has the focus; tests)
 @property(readonly) NSTextView *textView;
 @end

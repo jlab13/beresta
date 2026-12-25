@@ -346,6 +346,105 @@ static NSData *pngOfSize(NSInteger width, NSInteger height) {
 	[main close];
 }
 
+static id<NSMenuItemValidation, BRSActions> targetOf(NSWindow *w, SEL action) {
+	NSResponder *r = w.firstResponder;
+	while (r && ![r respondsToSelector:action])
+		r = r.nextResponder;
+	return (id)r;
+}
+
+// the tests run in the system's language
+#define TITLE(action, name)                                                                                                                \
+	([NSString stringWithFormat:NSLocalizedStringFromTable(@action " %@", @"Core", nil), NSLocalizedStringFromTable(@name, @"Core", nil)])
+
+// the title of Edit > Undo or Redo for the focus of the window; nil: disabled
+static NSString *undoTitle(NSWindow *w, SEL action) {
+	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"?" action:action keyEquivalent:@""];
+	return [targetOf(w, action) validateMenuItem:item] ? item.title : nil;
+}
+
+// ⌘Z out of the text brings the notes deleted last back, selected; ⇧⌘Z deletes them again
+- (void)testUndoOfADeletion {
+	NSString *work = [_lib createFolderNamed:@"work" error:NULL];
+	NSString *a = [self note:@"a" in:work], *b = [self note:@"b" in:work], *c = [self note:@"c" in:work];
+	NSUserDefaults *defaults		= NSUserDefaults.standardUserDefaults;
+	NSDictionary *source			= [defaults dictionaryForKey:@"BRSSidebarSource"];
+	BRSMainWindowController *main	= [[BRSMainWindowController alloc] initWithLibrary:_lib sync:nil];
+	NSWindow *w						= main.window;
+	BRSNoteListViewController *list = [main supplementalTargetForAction:@selector(trashNote:) sender:nil];
+	BRSSidebarViewController *side	= [main supplementalTargetForAction:@selector(newFolder:) sender:nil];
+	[side selectSource:BRSSource.all];
+	list.source = BRSSource.all;
+	[(id<BRSActions>)main focusNoteList:nil];
+	XCTAssertNil(undoTitle(w, @selector(undo:)));
+
+	// from the text of the note: the focus goes to the list, so ⌘Z is the deletion's
+	[list selectNoteID:b];
+	[(id<BRSActions>)main focusNote:nil];
+	NSTextView *text = (NSTextView *)w.firstResponder;
+	[text insertText:@"x" replacementRange:text.selectedRange];
+	XCTAssertEqualObjects(undoTitle(w, @selector(undo:)), NSLocalizedStringFromTable(@"Undo", @"Core", nil));
+	[targetOf(w, @selector(trashNote:)) trashNote:nil];
+	[self spin];
+	XCTAssertTrue([_lib noteWithID:b].trashed);
+	XCTAssertEqual(w.firstResponder, list.tableView);
+	XCTAssertNotEqualObjects(list.selectedNoteID, b);
+	XCTAssertEqualObjects(undoTitle(w, @selector(undo:)), TITLE("Undo", "Delete Note"));
+	XCTAssertNil(undoTitle(w, @selector(redo:)));
+	// in the text ⌘Z stays the text's
+	[(id<BRSActions>)main focusNote:nil];
+	XCTAssertNil(undoTitle(w, @selector(undo:)));
+	[(id<BRSActions>)main focusNoteList:nil];
+	[targetOf(w, @selector(undo:)) undo:nil];
+	XCTAssertFalse([_lib noteWithID:b].trashed);
+	XCTAssertEqualObjects([_lib noteWithID:b].folderID, work);
+	XCTAssertEqualObjects(list.selectedNoteID, b);
+	[self spin];
+	XCTAssertEqualObjects(list.selectedNoteID, b);
+	XCTAssertEqualObjects(undoTitle(w, @selector(redo:)), TITLE("Redo", "Delete Note"));
+
+	// several at once are one step, and the folders' ⌘Z is the same
+	[list.tableView selectAll:nil];
+	[list trashNote:nil];
+	[self spin];
+	XCTAssertEqual(list.numberOfNotes, 0u);
+	[(id<BRSActions>)main focusFolders:nil];
+	XCTAssertEqualObjects(undoTitle(w, @selector(undo:)), TITLE("Undo", "Delete Notes"));
+	[targetOf(w, @selector(undo:)) undo:nil];
+	XCTAssertEqual(list.numberOfNotes, 3u);
+	XCTAssertEqual(list.selectedNoteIDs.count, 3u);
+	[self spin];
+	XCTAssertEqual(list.selectedNoteIDs.count, 3u);
+	[targetOf(w, @selector(redo:)) redo:nil];
+	XCTAssertTrue([_lib noteWithID:a].trashed && [_lib noteWithID:b].trashed && [_lib noteWithID:c].trashed);
+	[self spin];
+
+	// from Recently Deleted: the folder of the note shows it. A purged note is passed over
+	[side selectSource:BRSSource.trash];
+	list.source = BRSSource.trash;
+	XCTAssertTrue([_lib purgeNote:c error:NULL]);
+	[targetOf(w, @selector(undo:)) undo:nil];
+	[self spin];
+	XCTAssertEqualObjects(list.source, [BRSSource folder:work]);
+	XCTAssertEqual(list.numberOfNotes, 2u);
+
+	// recovered by hand: nothing is left to undo
+	[list selectNoteID:a];
+	[list trashNote:nil];
+	XCTAssertTrue([_lib restoreNote:a error:NULL]);
+	XCTAssertNil(undoTitle(w, @selector(undo:)));
+
+	// dropped onto Recently Deleted
+	XCTAssertTrue([side dropNotes:@[ a ] onSource:BRSSource.trash]);
+	XCTAssertEqualObjects(undoTitle(w, @selector(undo:)), TITLE("Undo", "Delete Note"));
+	[main close];
+	[self spin];
+	if (source)
+		[defaults setObject:source forKey:@"BRSSidebarSource"];
+	else
+		[defaults removeObjectForKey:@"BRSSidebarSource"];
+}
+
 static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventModifierFlags mods) {
 	return [NSEvent keyEventWithType:NSEventTypeKeyDown
 							   location:NSZeroPoint

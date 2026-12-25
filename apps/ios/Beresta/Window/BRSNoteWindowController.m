@@ -8,7 +8,7 @@
 #define T(s) NSLocalizedStringFromTable(s, @"Window", nil)
 
 
-@interface BRSNoteWindowController () <BRSEditorViewControllerDelegate, BRSActions>
+@interface BRSNoteWindowController () <BRSEditorViewControllerDelegate, BRSTrashUndoDelegate, BRSActions>
 @end
 
 @implementation BRSNoteWindowController {
@@ -21,10 +21,11 @@
 	editor.attachmentPresenter = [[BRSAttachmentPresenter alloc] initWithLibrary:library];
 	if (!(self = [super initWithRootViewController:editor]))
 		return nil;
-	_library		 = library;
-	_noteID			 = [noteID copy];
-	_editor			 = editor;
-	_editor.delegate = self;
+	_library				   = library;
+	_noteID					   = [noteID copy];
+	_editor					   = editor;
+	_editor.delegate		   = self;
+	_editor.trashUndo.delegate = self;
 	// a purged note: the editor says so on the next turn (editorViewControllerNoteDidGoAway:)
 	_editor.noteID = noteID;
 	[self updateTitle];
@@ -74,6 +75,50 @@
 }
 
 
+/* ==== undo of a deletion ==== */
+
+// a shake, the gestures and ⌘Z out of the text: up the responder chain to here. The text has the
+// core's undo of its own
+- (NSUndoManager *)undoManager {
+	return _editor.trashUndo;
+}
+
+// the focus is in a text with an undo of its own (in Recently Deleted it is read-only: none)
+- (BOOL)typing {
+	return _editor.textView.isFirstResponder && _editor.textView.isEditable;
+}
+
+- (void)undo:(id)sender {
+	[_editor.trashUndo undo];
+}
+
+- (void)redo:(id)sender {
+	[_editor.trashUndo redo];
+}
+
+// the note stays in its window, read-only: the text has nothing for the focus any more
+- (BOOL)canBecomeFirstResponder {
+	return YES;
+}
+
+- (void)trashUndoDidTrash:(BRSTrashUndo *)undo {
+	[self becomeFirstResponder];
+	[UIMenuSystem.mainSystem setNeedsRevalidate];
+}
+
+- (void)trashUndo:(BRSTrashUndo *)undo didRestoreNotes:(NSArray<NSString *> *)noteIDs {
+	[UIMenuSystem.mainSystem setNeedsRevalidate];
+}
+
+- (void)trashUndo:(BRSTrashUndo *)undo didFailWithError:(NSError *)error {
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:error.localizedDescription
+																   message:nil
+															preferredStyle:UIAlertControllerStyleAlert];
+	[alert addAction:[UIAlertAction actionWithTitle:T(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+	[self presentViewController:alert animated:YES completion:nil];
+}
+
+
 /* ==== actions ==== */
 
 // a note beside this one, in a window of its own (one note per window)
@@ -85,6 +130,14 @@
 		[BRSWindows openNote:noteID library:_library from:self.view.window.windowScene];
 }
 
+- (void)validateCommand:(UICommand *)command {
+	[super validateCommand:command];
+	if (command.action == @selector(undo:))
+		command.title = _editor.trashUndo.undoMenuItemTitle;
+	else if (command.action == @selector(redo:))
+		command.title = _editor.trashUndo.redoMenuItemTitle;
+}
+
 - (IBAction)focusNote:(id)sender {
 	[_editor enterText];
 }
@@ -94,6 +147,10 @@
 		return BRSWindows.canOpenWindows;
 	if (action == @selector(focusNote:))
 		return _editor.noteID != nil;
+	if (action == @selector(undo:))
+		return !self.typing && _editor.trashUndo.canUndo;
+	if (action == @selector(redo:))
+		return !self.typing && _editor.trashUndo.canRedo;
 	return [super canPerformAction:action withSender:sender];
 }
 

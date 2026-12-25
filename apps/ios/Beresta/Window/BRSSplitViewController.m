@@ -8,12 +8,13 @@
 
 
 @interface BRSSplitViewController () <UISplitViewControllerDelegate, BRSSidebarDelegate, BRSNoteListDelegate,
-		BRSEditorViewControllerDelegate, BRSActions>
+		BRSEditorViewControllerDelegate, BRSTrashUndoDelegate, BRSActions>
 @end
 
 @implementation BRSSplitViewController {
 	// the column the focus is to go to (⌘1, ⌘2), while the focus moves
 	UIViewController *_focusTarget;
+	BRSTrashUndo *_trashUndo;
 }
 
 - (instancetype)initWithLibrary:(BRSLibrary *)library {
@@ -31,6 +32,11 @@
 	_sidebar.delegate			  = self;
 	_noteList.delegate			  = self;
 	_editor.delegate			  = self;
+	_trashUndo					  = [[BRSTrashUndo alloc] initWithLibrary:library];
+	_trashUndo.delegate			  = self;
+	_sidebar.trashUndo			  = _trashUndo;
+	_noteList.trashUndo			  = _trashUndo;
+	_editor.trashUndo			  = _trashUndo;
 	_noteList.source			  = _sidebar.selectedSource;
 	self.delegate				  = self;
 	self.primaryBackgroundStyle	  = UISplitViewControllerBackgroundStyleSidebar;
@@ -158,6 +164,56 @@ static BOOL sourceLists(BRSSource *source, BRSNote *note) {
 }
 
 
+/* ==== undo of a deletion ==== */
+
+// a shake, the gestures and ⌘Z out of the text: up the responder chain to here. The text has the
+// core's undo of its own
+- (NSUndoManager *)undoManager {
+	return _trashUndo;
+}
+
+// the focus is in a text with an undo of its own (in Recently Deleted it is read-only: none)
+- (BOOL)typing {
+	return _editor.textView.isFirstResponder && _editor.textView.isEditable;
+}
+
+- (void)undo:(id)sender {
+	[_trashUndo undo];
+}
+
+- (void)redo:(id)sender {
+	[_trashUndo redo];
+}
+
+// the focus leaves the text (of the note that took the deleted one's place, on iPad) and a search
+// field; on iPhone the list is not on screen yet after Delete Note in the editor: it takes the
+// focus when it appears
+- (void)trashUndoDidTrash:(BRSTrashUndo *)undo {
+	if (_editor.textView.isFirstResponder)
+		[_editor.textView resignFirstResponder];
+	if (_noteList.viewIfLoaded.window)
+		[_noteList becomeFirstResponder];
+	[UIMenuSystem.mainSystem setNeedsRevalidate];
+}
+
+// side by side the note is selected again, in its folder if the list shows another place; on
+// iPhone it is only back in the list
+- (void)trashUndo:(BRSTrashUndo *)undo didRestoreNotes:(NSArray<NSString *> *)noteIDs {
+	[UIMenuSystem.mainSystem setNeedsRevalidate];
+	BRSNote *note = [_library noteWithID:noteIDs.lastObject];
+	if (!note || !_noteList.keepsSelection)
+		return;
+	if ([_noteList reloadAndFindNote:note.noteID])
+		[_noteList selectNoteID:note.noteID open:NO];
+	else
+		[self showSource:[BRSSource folder:note.folderID] note:note.noteID open:NO];
+}
+
+- (void)trashUndo:(BRSTrashUndo *)undo didFailWithError:(NSError *)error {
+	[_noteList showError:error];
+}
+
+
 /* ==== actions ==== */
 
 - (IBAction)newNote:(id)sender {
@@ -242,10 +298,23 @@ static BOOL sourceLists(BRSSource *source, BRSNote *note) {
 		return _noteList.canCreateNote;
 	if (action == @selector(focusNote:))
 		return _editor.noteID != nil;
+	// in the text ⌘Z is the text's, also when it has nothing to undo
+	if (action == @selector(undo:))
+		return !self.typing && _trashUndo.canUndo;
+	if (action == @selector(redo:))
+		return !self.typing && _trashUndo.canRedo;
 	if (action == @selector(focusSearch:) || action == @selector(focusFolders:) || action == @selector(focusNoteList:) ||
 			action == @selector(find:))
 		return YES;
 	return [super canPerformAction:action withSender:sender];
+}
+
+- (void)validateCommand:(UICommand *)command {
+	[super validateCommand:command];
+	if (command.action == @selector(undo:))
+		command.title = _trashUndo.undoMenuItemTitle;
+	else if (command.action == @selector(redo:))
+		command.title = _trashUndo.redoMenuItemTitle;
 }
 
 // what the chain from the focus does not handle (New Folder, the sort, a note action the editor

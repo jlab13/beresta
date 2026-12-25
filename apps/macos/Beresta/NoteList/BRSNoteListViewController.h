@@ -13,6 +13,7 @@
 #import <AppKit/AppKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -35,6 +36,8 @@ extern NSPasteboardType const BRSNotePasteboardType;
 // the sort order is kept in defaults (tests pass a suite of their own)
 - (instancetype)initWithLibrary:(BRSLibrary *)library defaults:(NSUserDefaults *)defaults;
 @property(weak, nullable) id<BRSNoteListDelegate> delegate;
+// what deletes the notes and brings them back (the window's)
+@property(nonatomic) BRSTrashUndo *trashUndo;
 // a new source selects its first note
 @property(copy) BRSSource *source;
 // non-empty: the search results over the whole library instead of the source
@@ -45,6 +48,8 @@ extern NSPasteboardType const BRSNotePasteboardType;
 @property(readonly, copy) NSArray<NSString *> *selectedNoteIDs;
 // selects it (and tells the delegate)
 - (void)selectNoteID:(nullable NSString *)noteID;
+// reads the list again and selects those of the notes that are in it; NO: none is
+- (BOOL)selectListedNotes:(NSArray<NSString *> *)noteIDs;
 // a new empty note where the source puts it (a tag source: "#tag" in its text), selected; nil on error
 - (nullable NSString *)createNote;
 

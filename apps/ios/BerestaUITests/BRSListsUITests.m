@@ -167,6 +167,20 @@
 	[self waitForRow:@"Покупки"];
 }
 
+// ⌘Z in the list brings the note back, ⇧⌘Z deletes it again (a shake and the gestures with three
+// fingers go the same way, but XCUIAutomation has neither)
+- (void)testUndoOfADeletion {
+	[self openSource:@"source.all"];
+	[self swipe:[self waitForRow:@"Покупки"] right:NO action:@"Delete"];
+	[self waitForNoRow:@"Покупки"];
+	// the simulator loses the first key: it only connects the hardware keyboard
+	[self.app typeKey:@"j" modifierFlags:0];
+	[self.app typeKey:@"z" modifierFlags:XCUIKeyModifierCommand];
+	[self waitForRow:@"Покупки"];
+	[self.app typeKey:@"z" modifierFlags:XCUIKeyModifierCommand | XCUIKeyModifierShift];
+	[self waitForNoRow:@"Покупки"];
+}
+
 - (void)testMoveFromTheContextMenu {
 	[self openSource:@"source.all"];
 	[[self waitForRow:@"Ідеї"] pressForDuration:1.0];

@@ -7,6 +7,7 @@
 #import "Editor/BRSEditorViewController.h"
 #import "NoteList/BRSNoteListViewController.h"
 #import "Sidebar/BRSSidebarViewController.h"
+#import "Window/BRSNoteWindowController.h"
 #import "Window/BRSSplitViewController.h"
 
 @interface BRSWindowTests : XCTestCase
@@ -142,6 +143,82 @@
 	XCTAssertNil(split.editor.noteID);
 	// Recently Deleted shows up in the sidebar
 	XCTAssertEqual([split.sidebar countOfSource:BRSSource.trash], 1u);
+	window.hidden = YES;
+}
+
+// who takes an action sent from the first responder
+static UIResponder *targetOf(UIResponder *_Nullable from, SEL action) { return [from targetForAction:action withSender:nil]; }
+
+// the window's undo brings a deleted note back, out of the text only
+- (void)testUndoOfADeletion {
+	NSString *work = [_library createFolderNamed:@"work" error:NULL];
+	NSString *a = [_library createNoteInFolder:work text:@"a" error:NULL], *b = [_library createNoteInFolder:work text:@"b" error:NULL];
+	BRSSplitViewController *split	= [[BRSSplitViewController alloc] initWithLibrary:_library defaults:_defaults];
+	UIWindow *window				= [self windowWith:split];
+	BRSNoteListViewController *list = split.noteList;
+	NSRunLoop *loop					= NSRunLoop.mainRunLoop;
+	XCTAssertFalse(split.undoManager.canUndo);
+	XCTAssertEqual(list.undoManager, split.undoManager);
+	XCTAssertNil(targetOf(split, @selector(undo:)));
+
+	// Delete Note in the editor's menu
+	[list selectNoteID:b open:YES];
+	[loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+	[split.editor focusText];
+	[(id<BRSActions>)split.editor trashNote:nil];
+	[loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+	XCTAssertTrue([_library noteWithID:b].trashed);
+	XCTAssertFalse(split.editor.textView.isFirstResponder);
+	if (list.view.window)
+		XCTAssertTrue(list.isFirstResponder); // a shake goes there
+	XCTAssertTrue(split.undoManager.canUndo);
+	XCTAssertEqual(targetOf(list, @selector(undo:)), split);
+	UICommand *command = [UICommand commandWithTitle:@"?" image:nil action:@selector(undo:) propertyList:nil];
+	[split validateCommand:command];
+	NSString *name = NSLocalizedStringFromTable(@"Delete Note", @"Core", nil);
+	XCTAssertEqualObjects(command.title, ([NSString stringWithFormat:NSLocalizedStringFromTable(@"Undo %@", @"Core", nil), name]));
+
+	// from another folder: side by side the note's own folder shows it, on iPhone nothing moves
+	[split showSource:[BRSSource folder:@""] note:nil open:NO];
+	[(id<BRSActions>)split undo:nil];
+	[loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+	XCTAssertFalse([_library noteWithID:b].trashed);
+	XCTAssertEqualObjects(list.source.value, list.keepsSelection ? work : @"");
+	if (list.keepsSelection)
+		XCTAssertEqualObjects(split.editor.noteID, b);
+	XCTAssertFalse(split.undoManager.canUndo);
+	XCTAssertTrue(split.undoManager.canRedo);
+
+	// several are one step
+	NSError *error = nil;
+	XCTAssertTrue(([list trashNotes:@[ a, b ] error:&error]), @"%@", error);
+	XCTAssertFalse(split.undoManager.canRedo);
+	XCTAssertEqualObjects(split.undoManager.undoActionName, NSLocalizedStringFromTable(@"Delete Notes", @"Core", nil));
+	[split.undoManager undo];
+	XCTAssertFalse([_library noteWithID:a].trashed || [_library noteWithID:b].trashed);
+	[split.undoManager redo];
+	XCTAssertTrue([_library noteWithID:a].trashed && [_library noteWithID:b].trashed);
+
+	// recovered or purged otherwise: nothing to undo
+	XCTAssertTrue([_library restoreNote:a error:NULL]);
+	XCTAssertTrue([_library purgeNote:b error:NULL]);
+	XCTAssertFalse(split.undoManager.canUndo);
+	window.hidden = YES;
+}
+
+// a note's own window keeps the deleted note, read-only: its undo recovers it there
+- (void)testUndoInANoteWindow {
+	NSString *a					= [_library createNoteInFolder:nil text:@"a" error:NULL];
+	BRSNoteWindowController *nw = [[BRSNoteWindowController alloc] initWithLibrary:_library noteID:a];
+	UIWindow *window			= [self windowWith:nw];
+	[(id<BRSActions>)nw.editor trashNote:nil];
+	XCTAssertTrue(nw.isFirstResponder);
+	XCTAssertFalse(nw.editor.textView.isEditable);
+	XCTAssertEqual(targetOf(nw, @selector(undo:)), nw);
+	[nw.undoManager undo];
+	[[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+	XCTAssertFalse([_library noteWithID:a].trashed);
+	XCTAssertTrue(nw.editor.textView.isEditable);
 	window.hidden = YES;
 }
 

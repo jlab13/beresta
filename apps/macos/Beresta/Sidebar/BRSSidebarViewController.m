@@ -546,13 +546,16 @@ static NSString *symbolOf(BRSSidebarRow row) {
 	return YES;
 }
 
+// the window gives its parts one; alone, a part has its own
+- (BRSTrashUndo *)trashUndo {
+	if (!_trashUndo)
+		_trashUndo = [[BRSTrashUndo alloc] initWithLibrary:_library];
+	return _trashUndo;
+}
+
 - (BOOL)dropNotes:(NSArray<NSString *> *)noteIDs onSource:(BRSSource *)source {
-	BOOL done = NO;
+	BOOL done = source.kind == BRSSourceTrash && [self.trashUndo trashNotes:noteIDs error:NULL];
 	for (NSString *noteID in noteIDs) {
-		if (source.kind == BRSSourceTrash) {
-			done |= [_library trashNote:noteID error:NULL];
-			continue;
-		}
 		if (source.kind != BRSSourceFolder)
 			continue;
 		BRSNote *note = [_library noteWithID:noteID];

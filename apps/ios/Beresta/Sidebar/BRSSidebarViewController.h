@@ -16,6 +16,7 @@
 #import <UIKit/UIKit.h>
 
 #import "Core/BRSLibrary.h"
+#import "Core/BRSTrashUndo.h"
 #import "Sync/BRSSyncController.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -35,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 
 @property(weak, nullable) id<BRSSidebarDelegate> delegate;
+// the window's: the folders take the focus for a shake while there is a deletion to undo
+@property(nonatomic, nullable) BRSTrashUndo *trashUndo;
 @property(readonly, copy) BRSSource *selectedSource;
 // selects it without telling the delegate
 - (void)selectSource:(BRSSource *)source;
