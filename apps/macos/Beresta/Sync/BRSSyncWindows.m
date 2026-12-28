@@ -269,7 +269,8 @@ static NSView *pairingContent(NSData *key, BRSSyncSettings *settings, NSArray<NS
 											@"this code there, or copy the text below and paste it."),
 			textWidth, NO);
 
-	NSImageView *qr = [NSImageView imageViewWithImage:[BRSPairing QRCodeForText:text size:220] ?: [[NSImage alloc] init]];
+	NSImage *code	= [BRSPairing QRCodeForText:text size:220] ?: [[NSImage alloc] init];
+	NSImageView *qr = [NSImageView imageViewWithImage:code];
 	qr.imageScaling = NSImageScaleNone; // whole pixels per module: no smoothing
 	[qr setAccessibilityLabel:T(@"QR code for adding a device")];
 	NSBox *qrBox			 = [[NSBox alloc] init];
@@ -280,6 +281,13 @@ static NSView *pairingContent(NSData *key, BRSSyncSettings *settings, NSArray<NS
 	qrBox.fillColor			 = NSColor.whiteColor; // a QR code wants a light quiet zone in Dark Mode too
 	qrBox.contentViewMargins = NSMakeSize(14, 14);
 	qrBox.contentView		 = qr;
+	// the size said outright: a box does not always take it from its content, and one without a height
+	// leaves the code lying over the text
+	const CGFloat quiet = 2 * qrBox.contentViewMargins.width;
+	[NSLayoutConstraint activateConstraints:@[
+		[qrBox.widthAnchor constraintEqualToConstant:code.size.width + quiet],
+		[qrBox.heightAnchor constraintEqualToConstant:code.size.height + quiet],
+	]];
 
 	NSTextField *field			  = [NSTextField wrappingLabelWithString:text];
 	field.font					  = [NSFont monospacedSystemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightRegular];
