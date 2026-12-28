@@ -65,9 +65,11 @@ add_custom_command(
 
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
 file(GLOB APP_STRINGS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/apps/macos/Beresta/Resources/*.lproj/*.strings*
+  ${PROJECT_SOURCE_DIR}/apps/apple/Resources/*.lproj/*.strings*
   ${CMAKE_CURRENT_SOURCE_DIR}/po/uk/*.strings)
 set(APP_PO_TOOL ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/po/strings2po.py --xgettext ${XGETTEXT}
-  --sources ${CMAKE_CURRENT_SOURCE_DIR}/src --macos ${PROJECT_SOURCE_DIR}/apps/macos/Beresta/Resources
+  --sources ${CMAKE_CURRENT_SOURCE_DIR}/src --apple ${PROJECT_SOURCE_DIR}/apps/macos/Beresta/Resources
+  --apple ${PROJECT_SOURCE_DIR}/apps/apple/Resources
   --linux ${CMAKE_CURRENT_SOURCE_DIR}/po/uk)
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/po/uk.po

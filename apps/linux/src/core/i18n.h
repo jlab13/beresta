@@ -7,9 +7,10 @@
  * Every string a user sees is C_("<Table>", "English text"): the table is the part of the app
  * (Sidebar, NoteList, Editor, Attachments, Sync, Window, Menu, Core, App), the same as the
  * macOS app's NSLocalizedStringFromTable, so po/strings2po.py takes the Ukrainian text from
- * apps/macos/Beresta/Resources/uk.lproj/<Table>.strings. A plural is NPC_("<Table>", "%lu note",
- * "%lu notes", n) with the English forms of <Table>.stringsdict. Strings only Linux has go to
- * apps/linux/po/uk/<Table>.strings. No bare _(): every string has a table.
+ * apps/macos/Beresta/Resources/uk.lproj/<Table>.strings (Core: from apps/apple/Resources). A
+ * plural is NPC_("<Table>", "%lu note", "%lu notes", n) with the English forms of
+ * <Table>.stringsdict. Strings only Linux has go to apps/linux/po/uk/<Table>.strings. No bare
+ * _(): every string has a table.
  * ========================================================= */
 
 #include <glib/gi18n.h>

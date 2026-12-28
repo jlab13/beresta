@@ -4,9 +4,9 @@
 The strings of the app are found by xgettext in src/: C_("Table", "English") for one string,
 NPC_("Table", "one", "other", n) for a plural. The table is the msgctxt, the English text the
 msgid: they are the table and the key of apps/macos/Beresta/Resources/uk.lproj/<Table>.strings,
-whose translation is taken as is (%@ becomes %s). Plurals come from <Table>.stringsdict: the
-English one/other forms (en.lproj) are msgid and msgid_plural, the Ukrainian one/few/many forms
-msgstr[0..2].
+or of apps/apple/Resources/uk.lproj (Core, which iOS shares), whose translation is taken as is
+(%@ becomes %s). Plurals come from <Table>.stringsdict: the English one/other forms (en.lproj)
+are msgid and msgid_plural, the Ukrainian one/few/many forms msgstr[0..2].
 
 Strings only Linux has, or that must read differently there ("this Mac" -> "this computer",
 docs/ui.md §8.3), live in po/uk/<Table>.strings in the same format; they win over the macOS
@@ -71,9 +71,8 @@ def read_stringsdict(path):
     return out
 
 
-def load_tables(macos, linux):
-    single, plural = {}, {}
-    uk, en = os.path.join(macos, "uk.lproj"), os.path.join(macos, "en.lproj")
+def load_apple_tables(resources, single, plural):
+    uk, en = os.path.join(resources, "uk.lproj"), os.path.join(resources, "en.lproj")
     for name in sorted(os.listdir(uk)):
         table, ext = os.path.splitext(name)
         if ext == ".strings":
@@ -87,6 +86,12 @@ def load_tables(macos, linux):
                 e = en_forms.get(key, {})
                 one, other = to_c(e.get("one", key)), to_c(e.get("other", key))
                 plural[(table, one, other)] = [to_c(forms.get(f, forms.get("other", ""))) for f in ("one", "few", "many")]
+
+
+def load_tables(apple, linux):
+    single, plural = {}, {}
+    for resources in apple:
+        load_apple_tables(resources, single, plural)
     if linux and os.path.isdir(linux):
         for name in sorted(os.listdir(linux)):
             table, ext = os.path.splitext(name)
@@ -140,7 +145,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--xgettext", default="xgettext")
     ap.add_argument("--sources", required=True)
-    ap.add_argument("--macos", required=True, help="apps/macos/Beresta/Resources")
+    ap.add_argument("--apple", action="append", required=True,
+                    help="a directory of .lproj tables: apps/macos/Beresta/Resources, apps/apple/Resources")
     ap.add_argument("--linux", help="apps/linux/po/uk")
     ap.add_argument("--out", required=True)
     ap.add_argument("--check", action="store_true")
@@ -159,7 +165,7 @@ def main():
         with open(pot, encoding="utf-8") as f:
             entries = parse_pot(f.read())
 
-    single, plural = load_tables(a.macos, a.linux)
+    single, plural = load_tables(a.apple, a.linux)
     missing, out = [], []
     out.append('msgid ""\nmsgstr ""\n"Project-Id-Version: beresta\\n"\n"Language: uk\\n"\n'
                '"MIME-Version: 1.0\\n"\n"Content-Type: text/plain; charset=UTF-8\\n"\n'
