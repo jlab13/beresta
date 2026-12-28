@@ -100,7 +100,8 @@ struct _BerestaEditorView {
 	gboolean drags_selection;  // the press was inside the selection
 	int presses;			   // of the click that goes on (2 in a double click)
 	GtkTextMark *dragged[2];   // what a drag of ours takes along
-	gboolean dropped_here;	   // into this text
+	GdkDrag *dnd;			   // that drag
+	gboolean moved_here;	   // dropped into this text, to move
 	GtkTextMark *scroll_place; // what stays in its place when the view changes
 
 	guint batch_idle, selection_idle, style_timer, flush_timer;
@@ -271,7 +272,8 @@ static void on_insert_text_before(GtkTextBuffer *buffer, GtkTextIter *location, 
 		return;
 	int at = gtk_text_iter_get_offset(location);
 	int s, e;
-	self->dropped_here = self->dragged[0] != NULL;
+	// (with Ctrl the drag offers no move: a copy, as of GTK's own drag)
+	self->moved_here = self->dnd && (gdk_drag_get_actions(self->dnd) & GDK_ACTION_MOVE);
 	if (self->formatted && self->doomed[0] >= 0) {
 		const int from = self->doomed[0], to = self->doomed[1];
 		if (at >= from && at <= to) {
@@ -684,36 +686,39 @@ static void on_drag_pressed(GtkGestureDrag *drag, double x, double y, BerestaEdi
 	self->drags_selection = gtk_text_iter_in_range(&at, &s, &e);
 }
 
-static void on_dnd_done(GdkDrag *drag, BerestaEditorView *self) {
-	if (!self->dragged[0])
-		return;
-	// moved: the dropped text is in, what was dragged goes; the caret stays where the drop put it.
-	// (GTK's view asks to move only what it drags itself: a drop here says "copy" of ours)
-	if ((gdk_drag_get_selected_action(drag) == GDK_ACTION_MOVE || self->dropped_here) && commands_allowed(self)) {
-		GtkTextIter s, e, at;
-		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, gtk_text_buffer_get_insert(self->buffer));
-		GtkTextMark *place = gtk_text_buffer_create_mark(self->buffer, NULL, &at, FALSE);
-		gtk_text_buffer_get_iter_at_mark(self->buffer, &s, self->dragged[0]);
-		gtk_text_buffer_get_iter_at_mark(self->buffer, &e, self->dragged[1]);
-		type_over(self, gtk_text_iter_get_offset(&s), gtk_text_iter_get_offset(&e), "", 0);
-		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, place);
-		gtk_text_buffer_delete_mark(self->buffer, place);
-		select_quietly(self, gtk_text_iter_get_offset(&at), gtk_text_iter_get_offset(&at));
-		save_anchors(self);
-	}
-	for (int i = 0; i < 2; i++) {
-		gtk_text_buffer_delete_mark(self->buffer, self->dragged[i]);
-		self->dragged[i] = NULL;
-	}
-}
-
-static void on_dnd_cancelled(GdkDrag *drag, GdkDragCancelReason reason, BerestaEditorView *self) {
+static void forget_drag(BerestaEditorView *self) {
+	self->dnd = NULL;
 	for (int i = 0; i < 2; i++)
 		if (self->dragged[i]) {
 			gtk_text_buffer_delete_mark(self->buffer, self->dragged[i]);
 			self->dragged[i] = NULL;
 		}
 }
+
+static void on_dnd_done(GdkDrag *drag, BerestaEditorView *self) {
+	if (!self->dragged[0])
+		return;
+	// moved: the dropped text is in, what was dragged goes; the caret stays where the drop put it.
+	// (GTK's view asks to move only what it drags itself: a drop here says "copy" of ours)
+	if ((gdk_drag_get_selected_action(drag) == GDK_ACTION_MOVE || self->moved_here) && commands_allowed(self)) {
+		GtkTextIter s, e, at;
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, gtk_text_buffer_get_insert(self->buffer));
+		GtkTextMark *place = gtk_text_buffer_create_mark(self->buffer, NULL, &at, FALSE);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &s, self->dragged[0]);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &e, self->dragged[1]);
+		if (self->formatted)
+			type_over(self, gtk_text_iter_get_offset(&s), gtk_text_iter_get_offset(&e), "", 0);
+		else
+			gtk_text_buffer_delete(self->buffer, &s, &e);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, place);
+		gtk_text_buffer_delete_mark(self->buffer, place);
+		select_quietly(self, gtk_text_iter_get_offset(&at), gtk_text_iter_get_offset(&at));
+		save_anchors(self);
+	}
+	forget_drag(self);
+}
+
+static void on_dnd_cancelled(GdkDrag *drag, GdkDragCancelReason reason, BerestaEditorView *self) { forget_drag(self); }
 
 static void on_drag_moved(GtkGestureDrag *gesture, double dx, double dy, BerestaEditorView *self) {
 	GtkTextIter s, e;
@@ -737,9 +742,10 @@ static void on_drag_moved(GtkGestureDrag *gesture, double dx, double dy, Beresta
 	const GdkDragAction actions			  = gtk_text_view_get_editable(self->view) ? GDK_ACTION_COPY | GDK_ACTION_MOVE : GDK_ACTION_COPY;
 	g_autoptr(GdkDrag) drag				  = gdk_drag_begin(gdk_event_get_surface(event), device, content, actions, at.x + sx, at.y + sy);
 	if (drag) {
-		self->dropped_here = FALSE;
-		self->dragged[0]   = gtk_text_buffer_create_mark(self->buffer, NULL, &s, FALSE);
-		self->dragged[1]   = gtk_text_buffer_create_mark(self->buffer, NULL, &e, TRUE);
+		self->moved_here = FALSE;
+		self->dnd		 = drag; // (until one of the two signals below)
+		self->dragged[0] = gtk_text_buffer_create_mark(self->buffer, NULL, &s, FALSE);
+		self->dragged[1] = gtk_text_buffer_create_mark(self->buffer, NULL, &e, TRUE);
 		g_signal_connect_object(drag, "dnd-finished", G_CALLBACK(on_dnd_done), self, 0);
 		g_signal_connect_object(drag, "cancel", G_CALLBACK(on_dnd_cancelled), self, 0);
 		GtkWidget *label = gtk_label_new(seen);
@@ -1406,8 +1412,31 @@ static void move_caret(BerestaEditorView *self, const GtkTextIter *to, gboolean 
 // GTK deleted a selection or a range: nothing comes in its place
 static void on_deleted(BerestaEditorView *self) { flush_doomed(self); }
 
-// Left and Right pass the hidden text and one character at a step (GTK stops at its edge, from
-// where the caret would be put back), Ctrl+Right stops at the ends of words it hides something after
+// one character on, to the right or to the left on screen, past the hidden text on the way; FALSE at
+// the end of the text. Not gtk_text_view_move_visually: past the last character of a line it counts
+// from the hidden text before that one, and comes back (GTK 4.18)
+static gboolean step_over(BerestaEditorView *self, GtkTextIter *it, gboolean right) {
+	GtkTextIter s = *it, e = *it;
+	gtk_text_iter_set_line_offset(&s, 0);
+	if (!gtk_text_iter_ends_line(&e))
+		gtk_text_iter_forward_to_line_end(&e);
+	g_autofree char *line		  = gtk_text_buffer_get_text(self->buffer, &s, &e, TRUE);
+	g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(GTK_WIDGET(self->view), line);
+	const gboolean rtl = pango_layout_line_get_resolved_direction(pango_layout_get_line_readonly(layout, 0)) == PANGO_DIRECTION_RTL;
+	const gboolean on  = right != rtl;
+	const int from	   = gtk_text_iter_get_offset(it);
+	gtk_text_buffer_get_iter_at_offset(self->buffer, it, skip_hidden(self, from, on));
+	// (their results are FALSE at the end of the text too, moved or not)
+	if (on)
+		gtk_text_iter_forward_cursor_position(it);
+	else
+		gtk_text_iter_backward_cursor_position(it);
+	return gtk_text_iter_get_offset(it) != from;
+}
+
+// Left and Right pass the hidden text and one character at a step, extending the selection too (GTK
+// stops at its edge, from where the caret would be put back), Ctrl+Right stops at the ends of words
+// it hides something after
 static void on_move_cursor(GtkTextView *view, GtkMovementStep step, int count, gboolean extend, BerestaEditorView *self) {
 	if (!self->formatted || !self->ed || self->composing)
 		return;
@@ -1419,18 +1448,31 @@ static void on_move_cursor(GtkTextView *view, GtkMovementStep step, int count, g
 		for (; count; count += count > 0 ? -1 : 1) {
 			const int from = gtk_text_iter_get_offset(&it);
 			int to		   = from, s, e;
-			// (its result is FALSE at the end of the text too, moved or not)
-			for (int last = -1; to == from && gtk_text_iter_get_offset(&it) != last;) {
-				last = gtk_text_iter_get_offset(&it);
-				gtk_text_view_move_visually(view, &it, count > 0 ? 1 : -1);
+			while (to == from && step_over(self, &it, count > 0))
 				to = caret_point(self, gtk_text_iter_get_offset(&it));
-			}
 			if (attachment_around(self, to, &s, &e))
 				to = caret_point(self, to > from ? e : s);
 			gtk_text_buffer_get_iter_at_offset(self->buffer, &it, to);
 			if (to == from)
 				break;
 		}
+	} else if (step == GTK_MOVEMENT_VISUAL_POSITIONS && extend) {
+		for (; count; count += count > 0 ? -1 : 1) {
+			const GtkTextIter from = it;
+			const int seen		   = skip_hidden(self, gtk_text_iter_get_offset(&it), TRUE);
+			int to				   = seen;
+			while (to == seen && step_over(self, &it, count > 0))
+				to = skip_hidden(self, gtk_text_iter_get_offset(&it), TRUE);
+			if (to == seen) { // nothing more to take in that way
+				it = from;
+				break;
+			}
+		}
+		// back at the anchor, but for hidden text: no selection
+		GtkTextIter anchor;
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &anchor, gtk_text_buffer_get_selection_bound(self->buffer));
+		if (skip_hidden(self, gtk_text_iter_get_offset(&it), TRUE) == skip_hidden(self, gtk_text_iter_get_offset(&anchor), TRUE))
+			it = anchor;
 	} else if (step == GTK_MOVEMENT_WORDS && count && (count > 0) == (gtk_widget_get_direction(GTK_WIDGET(view)) != GTK_TEXT_DIR_RTL)) {
 		for (int n = ABS(count); n > 0; n--)
 			to_word_end(self, &it);

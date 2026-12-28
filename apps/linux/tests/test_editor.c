@@ -972,6 +972,102 @@ static void test_formatted_copy(void) {
 	fixture_free(f);
 }
 
+// how many characters between a and b are not hidden, by the core
+static int seen_between(Fixture *f, int a, int b) {
+	const struct brs_concealed_t *h = NULL;
+	size_t n						= 0;
+	int seen						= 0;
+	g_assert_cmpint(brs_editor_concealed(f->remote, &h, &n), >=, 0);
+	for (int k = a; k < b; k++) {
+		gboolean hidden = FALSE;
+		for (size_t i = 0; i < n && !hidden; i++)
+			hidden = (int)h[i].start <= k && k < (int)h[i].end;
+		seen += !hidden;
+	}
+	return seen;
+}
+
+static int seen_selected(Fixture *f) {
+	int a, b;
+	selection_of(f, &a, &b);
+	return seen_between(f, a, b);
+}
+
+// every arrow passes one character that shows, and with Shift takes it in or gives it up
+static void test_formatted_arrows(void) {
+	Fixture *f = formatted_new("ab **cd** `e` [f](http://g.h) i\n# jk\n```\nlm\n```\n* o\n  - **p**\n- [ ] q\n> "
+							   "***r***~~s~~\n\nset\n===\n\n| t | **u** |\n| --- | --- |\n| 😀 | v |\n\nn **w**");
+	// the plain arrows go through all of it too, both ways
+	for (int dir = 1; dir >= -1; dir -= 2) {
+		const int all = gtk_text_buffer_get_char_count(f->buffer);
+		place_caret(f, dir > 0 ? 0 : all);
+		test_spin(5);
+		for (int last = -1; caret_of(f) != last;) {
+			last = caret_of(f);
+			arrow(f, dir, FALSE);
+			g_assert_cmpint(seen_between(f, MIN(last, caret_of(f)), MAX(last, caret_of(f))), <=, 1);
+		}
+		g_assert_cmpint(dir > 0 ? seen_between(f, caret_of(f), all) : seen_between(f, 0, caret_of(f)), ==, 0);
+	}
+	const int n = seen_between(f, 0, gtk_text_buffer_get_char_count(f->buffer));
+	for (int dir = 1; dir >= -1; dir -= 2) {
+		place_caret(f, dir > 0 ? 0 : gtk_text_buffer_get_char_count(f->buffer));
+		test_spin(5);
+		for (int k = 1; k <= n; k++) {
+			arrow(f, dir, TRUE);
+			g_assert_cmpint(seen_selected(f), ==, k);
+		}
+		for (int k = n - 1; k >= 0; k--) {
+			arrow(f, -dir, TRUE);
+			g_assert_cmpint(seen_selected(f), ==, k);
+		}
+		g_assert_false(gtk_text_buffer_get_has_selection(f->buffer));
+	}
+	// over the anchor to its other side, with hidden text at it
+	place_caret(f, at(f, "cd"));
+	test_spin(5);
+	arrow(f, 1, TRUE);
+	for (int k = 0; k < 3; k++) {
+		arrow(f, -1, TRUE);
+		g_assert_cmpint(seen_selected(f), ==, k);
+	}
+	formatted_free(f);
+}
+
+static int item_x(Fixture *f) {
+	GtkTextIter it;
+	GdkRectangle r;
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &it, at(f, "item") + 1);
+	gtk_text_view_get_cursor_locations(f->view, &it, &r, NULL);
+	return r.x;
+}
+
+// the room for a bullet is of the new font at once
+static void test_formatted_font_size(void) {
+	Fixture *f	 = formatted_new("text\n* item");
+	GSettings *s = beresta_settings();
+	test_spin(50);
+	const int x = item_x(f);
+	g_settings_set_int(s, "font-size", 36);
+	test_spin(200);
+	const int big = item_x(f);
+	g_settings_reset(s, "font-size");
+	test_spin(200);
+	g_assert_cmpint(item_x(f), ==, x);
+	g_settings_set_int(s, "font-size", 36);
+	test_spin(200);
+	g_assert_cmpint(item_x(f), ==, big);
+	g_settings_reset(s, "font-size");
+	formatted_free(f);
+	// as wide as in a view that has had this size from the start
+	g_settings_set_int(s, "font-size", 36);
+	f = formatted_new("text\n* item");
+	test_spin(200);
+	g_assert_cmpint(item_x(f), ==, big);
+	g_settings_reset(s, "font-size");
+	formatted_free(f);
+}
+
 static GtkWidget *button_in(GtkWidget *w, const char *label) {
 	if (GTK_IS_BUTTON(w) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), label))
 		return w;
@@ -1291,6 +1387,8 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/formatted-up-and-down", test_formatted_up_and_down);
 	g_test_add_func("/editor/formatted-edits", test_formatted_edits);
 	g_test_add_func("/editor/formatted-copy", test_formatted_copy);
+	g_test_add_func("/editor/formatted-arrows", test_formatted_arrows);
+	g_test_add_func("/editor/formatted-font-size", test_formatted_font_size);
 	g_test_add_func("/editor/formatted-replace", test_formatted_replace);
 	g_test_add_func("/editor/formatted-two-views", test_formatted_two_views);
 	g_test_add_func("/editor/formatted-attachment", test_formatted_attachment);

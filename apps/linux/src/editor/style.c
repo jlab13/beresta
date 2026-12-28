@@ -520,8 +520,15 @@ static int mark_width(BerestaEditorStyle *self, const char *mark) {
 	gpointer value;
 	if (g_hash_table_lookup_extended(self->spacing_of, mark, NULL, &value))
 		return GPOINTER_TO_INT(value);
-	PangoLayout *layout = gtk_widget_create_pango_layout(GTK_WIDGET(self->view), mark);
-	int width			= 0;
+	// (the font named: the view's own context has the old one until the next frame after a change)
+	PangoLayout *layout		 = pango_layout_new(gtk_widget_get_pango_context(GTK_WIDGET(self->view)));
+	PangoFontDescription *fd = pango_font_description_new();
+	pango_font_description_set_family(fd, self->family);
+	pango_font_description_set_size(fd, (int)lround(self->size * 0.75 * PANGO_SCALE));
+	pango_layout_set_font_description(layout, fd);
+	pango_font_description_free(fd);
+	pango_layout_set_text(layout, mark, -1);
+	int width = 0;
 	pango_layout_get_size(layout, &width, NULL);
 	g_object_unref(layout);
 	g_hash_table_insert(self->spacing_of, g_strdup(mark), GINT_TO_POINTER(width));
