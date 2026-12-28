@@ -5,7 +5,7 @@
  * the selected text of a buffer as clipboard content, the hidden text in it too
  *
  * GTK's own content of a text buffer (copy, cut, the primary selection, a drag) leaves out
- * invisible text, that is, all the markup in the formatted view (docs/ui.md §5.1: copying gives
+ * invisible text: attachment links, and all the markup in the formatted view (docs/ui.md §5.1: copying gives
  * Markdown). This one is read when asked for, as the primary selection changes at every move.
  * ========================================================= */
 

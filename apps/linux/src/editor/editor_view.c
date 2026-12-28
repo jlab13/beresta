@@ -96,7 +96,6 @@ struct _BerestaEditorView {
 	int doomed[2];			 // what that edit deletes, held back until what it inserts is known; -1 if nothing
 	gboolean own_primary;	 // the primary selection is ours, not GTK's
 	GdkContentProvider *primary;
-	GtkGesture *drag;		   // drags the selection, in place of GTK's
 	gboolean drags_selection;  // the press was inside the selection
 	int presses;			   // of the click that goes on (2 in a double click)
 	GtkTextMark *dragged[2];   // what a drag of ours takes along
@@ -635,10 +634,10 @@ static int hidden_edge(BerestaEditorView *self, int pos, gboolean forward) {
 }
 
 
-/* ==== the formatted view: the primary selection and dragging ==== */
+/* ==== the primary selection and dragging ==== */
 
-// GTK's content of the selection leaves out hidden text (editor/selection_content.h), so the
-// primary selection is ours meanwhile
+// GTK's content of the selection leaves out hidden text (editor/selection_content.h): markup in the
+// formatted view, attachment links in both. The primary selection is ours while the view is realized
 static void set_own_primary(BerestaEditorView *self, gboolean own) {
 	own = own && gtk_widget_get_realized(GTK_WIDGET(self->view));
 	if (own == self->own_primary)
@@ -667,7 +666,7 @@ static void claim_primary(BerestaEditorView *self) {
 }
 
 // GTK's view gives the buffer the primary selection when it is realized and takes it when unrealized
-static void on_realize(GtkWidget *view, BerestaEditorView *self) { set_own_primary(self, self->formatted); }
+static void on_realize(GtkWidget *view, BerestaEditorView *self) { set_own_primary(self, TRUE); }
 
 static void on_unrealize(GtkWidget *view, BerestaEditorView *self) { set_own_primary(self, FALSE); }
 
@@ -678,7 +677,7 @@ static void on_drag_pressed(GtkGestureDrag *drag, double x, double y, BerestaEdi
 	int bx, by;
 	self->drags_selection		= FALSE;
 	const GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(drag));
-	if (!self->formatted || !self->ed || (state & GDK_SHIFT_MASK) || !gtk_text_buffer_get_selection_bounds(self->buffer, &s, &e))
+	if (!self->ed || (state & GDK_SHIFT_MASK) || !gtk_text_buffer_get_selection_bounds(self->buffer, &s, &e))
 		return;
 	gtk_text_view_window_to_buffer_coords(self->view, GTK_TEXT_WINDOW_WIDGET, (int)x, (int)y, &bx, &by);
 	// (outside the text it gives the nearest place, as GTK's view does)
@@ -757,16 +756,7 @@ static void on_drag_moved(GtkGestureDrag *gesture, double dx, double dy, Beresta
 	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
 }
 
-// only in the formatted view: the source view keeps GTK's gestures as they are
-static void set_own_drag(BerestaEditorView *self, gboolean own) {
-	if (own == (self->drag != NULL))
-		return;
-	if (!own) {
-		gtk_gesture_ungroup(self->drag);
-		gtk_widget_remove_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(self->drag));
-		self->drag = NULL;
-		return;
-	}
+static void add_drag(BerestaEditorView *self) {
 	GtkGesture *gtks		   = NULL;
 	g_autoptr(GListModel) list = gtk_widget_observe_controllers(GTK_WIDGET(self->view));
 	for (guint i = 0; i < g_list_model_get_n_items(list) && !gtks; i++) {
@@ -776,7 +766,7 @@ static void set_own_drag(BerestaEditorView *self, gboolean own) {
 	}
 	if (!gtks)
 		return; // GTK's own drag then, of the visible text
-	GtkGesture *drag = self->drag = gtk_gesture_drag_new();
+	GtkGesture *drag = gtk_gesture_drag_new();
 	// (in GTK's phase, where the last added goes first: from an earlier one, it would keep the events
 	// from GTK's gesture as soon as that claims them, and a selection by mouse would stop growing)
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag),
@@ -807,8 +797,6 @@ static void set_formatted(BerestaEditorView *self, gboolean formatted) {
 
 	self->formatted = formatted;
 	beresta_find_bar_set_replace_func(self->find, formatted ? replace_match : NULL, self);
-	set_own_primary(self, formatted);
-	set_own_drag(self, formatted);
 	if (!self->ed)
 		return;
 	refresh_styles(self);
@@ -876,8 +864,7 @@ static void put_selection_right(BerestaEditorView *self) {
 			select_offsets(self, a, b);
 	}
 	self->last_caret = caret(self);
-	if (self->formatted)
-		claim_primary(self);
+	claim_primary(self);
 }
 
 // once both marks have moved
@@ -898,7 +885,7 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *m
 		return;
 	if (!self->ed || self->applying_remote)
 		return;
-	if ((self->presenter || self->formatted) && !self->selection_idle)
+	if (!self->selection_idle)
 		self->selection_idle = g_idle_add_full(BATCH_PRIORITY - 1, selection_idle_cb, self, NULL);
 	// only the user's moves: those of remote edits and commands are put right by the anchors
 	if (self->in_replace || self->in_command || self->pending->len || self->needs_reload)
@@ -1774,9 +1761,9 @@ static void on_paste_clipboard(GtkTextView *view, BerestaEditorView *self) {
 
 /* ==== copy and cut ==== */
 
-// GTK copies only the text it shows; the formatted view gives the Markdown of it
+// GTK copies only the text it shows; a copy is the Markdown of it
 static gboolean copy_markdown(BerestaEditorView *self) {
-	g_autofree char *text = self->formatted && self->ed ? beresta_selection_text(self->buffer) : NULL;
+	g_autofree char *text = self->ed ? beresta_selection_text(self->buffer) : NULL;
 	if (!text)
 		return FALSE;
 	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(self->view)), text);
@@ -2486,6 +2473,7 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	g_signal_connect(self->view, "paste-clipboard", G_CALLBACK(on_paste_clipboard), self);
 	g_signal_connect(self->view, "preedit-changed", G_CALLBACK(on_preedit_changed), self);
 
+	add_drag(self);
 	GtkEventController *keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);

@@ -1068,6 +1068,39 @@ static void test_formatted_font_size(void) {
 	formatted_free(f);
 }
 
+// GTK's own copy leaves out what the presenter hides of an attachment link
+static void test_copy_attachment(void) {
+	const char *all			= "a ![a.png](blob:00112233445566778899aabbccddeeff) **b**";
+	Fixture *f				= fixture_new(all);
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(f->view));
+	GdkClipboard *primary	= gtk_widget_get_primary_clipboard(GTK_WIDGET(f->view));
+	test_spin(100);
+	select_range(f, 0, gtk_text_buffer_get_char_count(f->buffer));
+	test_spin(5);
+	g_autofree char *selected = clipboard_text(primary);
+	g_assert_cmpstr(selected, ==, all);
+	g_signal_emit_by_name(f->view, "copy-clipboard");
+	g_autofree char *copied = clipboard_text(clipboard);
+	g_assert_cmpstr(copied, ==, all);
+	gdk_clipboard_set_text(clipboard, "");
+	g_signal_emit_by_name(f->view, "cut-clipboard");
+	assert_text(f, "");
+	g_autofree char *cut = clipboard_text(clipboard);
+	g_assert_cmpstr(cut, ==, all);
+	g_signal_emit_by_name(f->view, "paste-clipboard");
+	test_spin(50);
+	assert_text(f, all);
+	fixture_free(f);
+	// a note without attachments
+	f		= fixture_new("one **two**");
+	primary = gtk_widget_get_primary_clipboard(GTK_WIDGET(f->view));
+	select_text(f, "**two**");
+	test_spin(5);
+	g_autofree char *two = clipboard_text(primary);
+	g_assert_cmpstr(two, ==, "**two**");
+	fixture_free(f);
+}
+
 static GtkWidget *button_in(GtkWidget *w, const char *label) {
 	if (GTK_IS_BUTTON(w) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), label))
 		return w;
@@ -1389,6 +1422,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/formatted-copy", test_formatted_copy);
 	g_test_add_func("/editor/formatted-arrows", test_formatted_arrows);
 	g_test_add_func("/editor/formatted-font-size", test_formatted_font_size);
+	g_test_add_func("/editor/copy-attachment", test_copy_attachment);
 	g_test_add_func("/editor/formatted-replace", test_formatted_replace);
 	g_test_add_func("/editor/formatted-two-views", test_formatted_two_views);
 	g_test_add_func("/editor/formatted-attachment", test_formatted_attachment);
