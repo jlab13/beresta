@@ -23,7 +23,7 @@
  *
  *   app.     BerestaApplication: quit, preferences, sync-now, show-recovery-key, add-device,
  *            shortcuts, about, open-note (s: a note id: its own window), font-bigger,
- *            font-smaller, font-reset
+ *            font-smaller, font-reset, toggle-markdown (the formatted view, in every window)
  *   win.     a main window: focus-search, focus-folders, focus-list, focus-note,
  *            toggle-sidebar, fullscreen, close
  *   sidebar. the sidebar (fallback: the window's sidebar, so new-folder works from anywhere):

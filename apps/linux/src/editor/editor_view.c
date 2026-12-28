@@ -11,8 +11,10 @@
 #include "attachments/attachment_presenter.h"
 #include "core/errors.h"
 #include "core/i18n.h"
+#include "core/settings.h"
 #include "editor/find_bar.h"
 #include "editor/paste.h"
+#include "editor/selection_content.h"
 #include "editor/style.h"
 #include "editor/text_view.h"
 
@@ -48,7 +50,7 @@ struct _BerestaEditorView {
 	gboolean in_window;
 
 	AdwHeaderBar *header;
-	GMenu *pin_section;
+	GMenu *pin_section, *view_section;
 	char *pin_label;
 	GtkStack *stack;
 	GtkLabel *count_label;
@@ -87,8 +89,22 @@ struct _BerestaEditorView {
 	gboolean expect_attach; // the presenter was asked to attach at the caret: the caret goes after the links
 	int attach_caret;		// where the caret goes after them, -1 if nowhere
 	gboolean composing;		// the text view has preedit (IME)
+
+	// the formatted view (docs/ui.md §5.1)
+	gboolean formatted;		 // as the text was last styled
+	gboolean in_user_action; // GTK is making an edit of the user
+	int doomed[2];			 // what that edit deletes, held back until what it inserts is known; -1 if nothing
+	gboolean own_primary;	 // the primary selection is ours, not GTK's
+	GdkContentProvider *primary;
+	GtkGesture *drag;		   // drags the selection, in place of GTK's
+	gboolean drags_selection;  // the press was inside the selection
+	int presses;			   // of the click that goes on (2 in a double click)
+	GtkTextMark *dragged[2];   // what a drag of ours takes along
+	gboolean dropped_here;	   // into this text
+	GtkTextMark *scroll_place; // what stays in its place when the view changes
+
 	guint batch_idle, selection_idle, style_timer, flush_timer;
-	guint paste_generation;
+	guint paste_generation, doomed_idle;
 	gulong library_handlers[2], presenter_handlers[2], clipboard_handler;
 };
 
@@ -107,6 +123,12 @@ static void update_actions(BerestaEditorView *self);
 static void save_anchors(BerestaEditorView *self);
 static void note_went_away_later(BerestaEditorView *self);
 static void report_error(BerestaEditorView *self, int rc);
+static void settle_selection(BerestaEditorView *self);
+static void command_done(BerestaEditorView *self, int rc, size_t start, size_t end);
+static int caret_point(BerestaEditorView *self, int pos);
+static gboolean type_over(BerestaEditorView *self, int start, int end, const char *text, gsize len);
+static gboolean replace_match(gpointer data, int start, int end, const char *with);
+static void flush_doomed(BerestaEditorView *self);
 
 
 /* ==== small things ==== */
@@ -150,9 +172,12 @@ static void scroll_to_caret(BerestaEditorView *self) {
 	gtk_text_view_scroll_mark_onscreen(self->view, gtk_text_buffer_get_insert(self->buffer));
 }
 
-static gboolean commands_allowed(BerestaEditorView *self) {
-	return self->ed && gtk_text_view_get_editable(self->view) && !self->composing && !self->pending->len && !self->needs_reload;
+// the view and the core have the same text, and the note may change
+static gboolean edits_allowed(BerestaEditorView *self) {
+	return self->ed && gtk_text_view_get_editable(self->view) && !self->pending->len && !self->needs_reload;
 }
+
+static gboolean commands_allowed(BerestaEditorView *self) { return edits_allowed(self) && !self->composing; }
 
 // the caret is in a pipe table: the character under it or before it has the table's style (the
 // core decides the rest)
@@ -239,14 +264,40 @@ static void user_edit(BerestaEditorView *self, int pos, int del, const char *ins
 	schedule_batch_end(self);
 }
 
-// an insertion inside an attachment link goes to its nearer edge
+// an insertion inside an attachment link goes to its nearer edge; in the formatted view one that
+// touches hidden text goes to its insertion point, and one over a selection to the core
 static void on_insert_text_before(GtkTextBuffer *buffer, GtkTextIter *location, const char *text, int len, BerestaEditorView *self) {
 	if (self->applying_remote || !self->ed || self->replacing)
 		return;
-	const int at = gtk_text_iter_get_offset(location);
+	int at = gtk_text_iter_get_offset(location);
 	int s, e;
+	self->dropped_here = self->dragged[0] != NULL;
+	if (self->formatted && self->doomed[0] >= 0) {
+		const int from = self->doomed[0], to = self->doomed[1];
+		if (at >= from && at <= to) {
+			g_signal_stop_emission_by_name(buffer, "insert-text");
+			self->doomed[0] = -1;
+			type_over(self, from, to, text, (gsize)len);
+			gtk_text_buffer_get_iter_at_mark(buffer, location, gtk_text_buffer_get_insert(buffer));
+			return;
+		}
+		// text for another place: the deletion was all of its own
+		GtkTextMark *place = gtk_text_buffer_create_mark(buffer, NULL, location, TRUE);
+		flush_doomed(self);
+		gtk_text_buffer_get_iter_at_mark(buffer, location, place);
+		gtk_text_buffer_delete_mark(buffer, place);
+		at = gtk_text_iter_get_offset(location);
+	}
+	if (self->formatted && at == caret(self)) {
+		// the caret may not have been put right yet
+		settle_selection(self);
+		at = caret(self);
+		gtk_text_iter_set_offset(location, at);
+	}
 	if (attachment_around(self, at, &s, &e))
 		gtk_text_iter_set_offset(location, at - s <= e - at ? s : e);
+	else if (self->formatted)
+		gtk_text_iter_set_offset(location, caret_point(self, at));
 }
 
 static void on_insert_text(GtkTextBuffer *buffer, GtkTextIter *location, const char *text, int len, BerestaEditorView *self) {
@@ -268,6 +319,52 @@ static void on_delete_range_before(GtkTextBuffer *buffer, GtkTextIter *start, Gt
 		gtk_text_iter_set_offset(start, s);
 	if (attachment_around(self, gtk_text_iter_get_offset(end), &s, &e))
 		gtk_text_iter_set_offset(end, e);
+	if (!self->formatted || !edits_allowed(self))
+		return;
+	// the formatted view: what markup goes with the text is the core's to say, and it does before
+	// the buffer changes. An edit of the user may put text in place of what it deletes (typing over
+	// a selection, a correction): that is one change to the core, made when the text comes or the
+	// edit ends
+	g_signal_stop_emission_by_name(buffer, "delete-range");
+	GtkTextMark *from = NULL, *to = NULL;
+	if (self->doomed[0] >= 0) {
+		from = gtk_text_buffer_create_mark(buffer, NULL, start, TRUE);
+		to	 = gtk_text_buffer_create_mark(buffer, NULL, end, FALSE);
+		flush_doomed(self);
+		gtk_text_buffer_get_iter_at_mark(buffer, start, from);
+		gtk_text_buffer_get_iter_at_mark(buffer, end, to);
+		gtk_text_buffer_delete_mark(buffer, from);
+		gtk_text_buffer_delete_mark(buffer, to);
+	}
+	s = gtk_text_iter_get_offset(start);
+	e = gtk_text_iter_get_offset(end);
+	if (s >= e)
+		return;
+	if (self->in_user_action) {
+		self->doomed[0] = s;
+		self->doomed[1] = e;
+		return;
+	}
+	type_over(self, s, e, "", 0);
+	gtk_text_buffer_get_iter_at_mark(buffer, start, gtk_text_buffer_get_insert(buffer));
+	*end = *start;
+}
+
+static void on_begin_user_action(GtkTextBuffer *buffer, BerestaEditorView *self) { self->in_user_action = TRUE; }
+
+static gboolean doomed_idle_cb(gpointer data) {
+	BerestaEditorView *self = data;
+	self->doomed_idle		= 0;
+	flush_doomed(self);
+	return G_SOURCE_REMOVE;
+}
+
+// GTK types over a selection in two user actions, one right after the other: what the first one
+// deletes waits for the second, but not for the next event
+static void on_end_user_action(GtkTextBuffer *buffer, BerestaEditorView *self) {
+	self->in_user_action = FALSE;
+	if (self->doomed[0] >= 0 && !self->doomed_idle)
+		self->doomed_idle = g_idle_add_full(G_PRIORITY_HIGH, doomed_idle_cb, self, NULL);
 }
 
 static void on_delete_range(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end, BerestaEditorView *self) {
@@ -434,6 +531,8 @@ static void end_batch(BerestaEditorView *self) {
 	}
 	if (self->restyle_due)
 		refresh_styles(self);
+	if (self->formatted)
+		settle_selection(self);
 	update_actions(self);
 }
 
@@ -458,8 +557,21 @@ static void refresh_styles(BerestaEditorView *self) {
 	}
 	if (rc < 0)
 		return;
-	// the spans live until the next call: applied before asking for the attachments
-	beresta_editor_style_apply(self->style, spans, n);
+	// the spans live until the next call: the hidden ranges are copied before they are asked for again
+	g_autofree struct brs_concealed_t *hidden = NULL;
+	size_t hidden_n							  = 0;
+	self->formatted							  = beresta_editor_style_formatted(self->style);
+	if (self->formatted) {
+		const struct brs_concealed_t *h = NULL;
+		if (brs_editor_concealed(self->ed, &h, &hidden_n) == BRS_OK && hidden_n)
+			hidden = g_memdup2(h, hidden_n * sizeof *h);
+		else
+			hidden_n = 0;
+		if (brs_editor_spans(self->ed, &spans, &n) < 0)
+			return;
+	}
+	// applied before asking for the attachments
+	beresta_editor_style_apply(self->style, spans, n, hidden, hidden_n);
 	const struct brs_attachment_ref_t *refs = NULL;
 	size_t m								= 0;
 	if (brs_editor_attachments(self->ed, &refs, &m) < 0) {
@@ -471,13 +583,237 @@ static void refresh_styles(BerestaEditorView *self) {
 	gtk_widget_queue_draw(GTK_WIDGET(self->view));
 }
 
-// the fonts or colours changed: everything is applied again
+static void set_formatted(BerestaEditorView *self, gboolean formatted);
+
+// the fonts, the colours or the view of the markup changed: everything is applied again
 static void style_changed(gpointer data) {
 	BerestaEditorView *self = data;
 	gtk_text_view_set_pixels_below_lines(self->view, (int)round(0.15 * beresta_editor_style_font_size(self->style)));
-	if (self->ed)
+	if (beresta_editor_style_formatted(self->style) != self->formatted)
+		set_formatted(self, !self->formatted);
+	else if (self->ed)
 		refresh_styles(self);
 	gtk_widget_queue_draw(GTK_WIDGET(self->view));
+}
+
+
+/* ==== the formatted view: where the caret stands (docs/ui.md §5.1) ==== */
+
+// where a caret at pos stands: pos, unless it touches hidden text
+static int caret_point(BerestaEditorView *self, int pos) {
+	size_t p = (size_t)pos;
+	if (!self->formatted || !self->ed || brs_editor_insert_point(self->ed, (size_t)pos, &p) < 0)
+		return pos;
+	return (int)MIN(p, (size_t)char_count(self));
+}
+
+// past the hidden text right after pos, or (back) right before it
+static int skip_hidden(BerestaEditorView *self, int pos, gboolean forward) {
+	const struct brs_concealed_t *h = NULL;
+	size_t n						= 0;
+	if (!self->formatted || !self->ed || brs_editor_concealed(self->ed, &h, &n) < 0)
+		return pos;
+	size_t p = (size_t)pos;
+	if (forward) {
+		for (size_t i = 0; i < n; i++)
+			if (h[i].start <= p && p < h[i].end)
+				p = h[i].end;
+	} else {
+		for (size_t i = n; i-- > 0;)
+			if (h[i].start < p && p <= h[i].end)
+				p = h[i].start;
+	}
+	return (int)MIN(p, (size_t)char_count(self));
+}
+
+// the end of a selection at pos: out of the hidden text it is inside of
+static int hidden_edge(BerestaEditorView *self, int pos, gboolean forward) {
+	const int on = skip_hidden(self, pos, TRUE), back = skip_hidden(self, pos, FALSE);
+	return on == pos || back == pos ? pos : forward ? on : back;
+}
+
+
+/* ==== the formatted view: the primary selection and dragging ==== */
+
+// GTK's content of the selection leaves out hidden text (editor/selection_content.h), so the
+// primary selection is ours meanwhile
+static void set_own_primary(BerestaEditorView *self, gboolean own) {
+	own = own && gtk_widget_get_realized(GTK_WIDGET(self->view));
+	if (own == self->own_primary)
+		return;
+	self->own_primary		= own;
+	GdkClipboard *clipboard = gtk_widget_get_primary_clipboard(GTK_WIDGET(self->view));
+	if (own) {
+		gtk_text_buffer_remove_selection_clipboard(self->buffer, clipboard);
+		self->primary = beresta_selection_content_new(self->buffer);
+		return;
+	}
+	if (gdk_clipboard_get_content(clipboard) == self->primary)
+		gdk_clipboard_set_content(clipboard, NULL);
+	g_clear_object(&self->primary);
+	gtk_text_buffer_add_selection_clipboard(self->buffer, clipboard);
+}
+
+static void claim_primary(BerestaEditorView *self) {
+	if (!self->own_primary)
+		return;
+	GdkClipboard *clipboard = gtk_widget_get_primary_clipboard(GTK_WIDGET(self->view));
+	const gboolean ours		= gdk_clipboard_get_content(clipboard) == self->primary;
+	const gboolean selected = gtk_text_buffer_get_has_selection(self->buffer);
+	if (selected != ours)
+		gdk_clipboard_set_content(clipboard, selected ? self->primary : NULL);
+}
+
+// GTK's view gives the buffer the primary selection when it is realized and takes it when unrealized
+static void on_realize(GtkWidget *view, BerestaEditorView *self) { set_own_primary(self, self->formatted); }
+
+static void on_unrealize(GtkWidget *view, BerestaEditorView *self) { set_own_primary(self, FALSE); }
+
+// a drag of the selection. GTK's view starts its own from inside its drag gesture, with the content
+// that leaves out hidden text: a gesture in one group with it, asked first, starts ours and ends both
+static void on_drag_pressed(GtkGestureDrag *drag, double x, double y, BerestaEditorView *self) {
+	GtkTextIter at, s, e;
+	int bx, by;
+	self->drags_selection		= FALSE;
+	const GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(drag));
+	if (!self->formatted || !self->ed || (state & GDK_SHIFT_MASK) || !gtk_text_buffer_get_selection_bounds(self->buffer, &s, &e))
+		return;
+	gtk_text_view_window_to_buffer_coords(self->view, GTK_TEXT_WINDOW_WIDGET, (int)x, (int)y, &bx, &by);
+	// (outside the text it gives the nearest place, as GTK's view does)
+	gtk_text_view_get_iter_at_location(self->view, &at, bx, by);
+	self->drags_selection = gtk_text_iter_in_range(&at, &s, &e);
+}
+
+static void on_dnd_done(GdkDrag *drag, BerestaEditorView *self) {
+	if (!self->dragged[0])
+		return;
+	// moved: the dropped text is in, what was dragged goes; the caret stays where the drop put it.
+	// (GTK's view asks to move only what it drags itself: a drop here says "copy" of ours)
+	if ((gdk_drag_get_selected_action(drag) == GDK_ACTION_MOVE || self->dropped_here) && commands_allowed(self)) {
+		GtkTextIter s, e, at;
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, gtk_text_buffer_get_insert(self->buffer));
+		GtkTextMark *place = gtk_text_buffer_create_mark(self->buffer, NULL, &at, FALSE);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &s, self->dragged[0]);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &e, self->dragged[1]);
+		type_over(self, gtk_text_iter_get_offset(&s), gtk_text_iter_get_offset(&e), "", 0);
+		gtk_text_buffer_get_iter_at_mark(self->buffer, &at, place);
+		gtk_text_buffer_delete_mark(self->buffer, place);
+		select_quietly(self, gtk_text_iter_get_offset(&at), gtk_text_iter_get_offset(&at));
+		save_anchors(self);
+	}
+	for (int i = 0; i < 2; i++) {
+		gtk_text_buffer_delete_mark(self->buffer, self->dragged[i]);
+		self->dragged[i] = NULL;
+	}
+}
+
+static void on_dnd_cancelled(GdkDrag *drag, GdkDragCancelReason reason, BerestaEditorView *self) {
+	for (int i = 0; i < 2; i++)
+		if (self->dragged[i]) {
+			gtk_text_buffer_delete_mark(self->buffer, self->dragged[i]);
+			self->dragged[i] = NULL;
+		}
+}
+
+static void on_drag_moved(GtkGestureDrag *gesture, double dx, double dy, BerestaEditorView *self) {
+	GtkTextIter s, e;
+	double x, y, sx, sy;
+	GtkNative *native = gtk_widget_get_native(GTK_WIDGET(self->view));
+	GdkEvent *event	  = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(gesture));
+	GdkDevice *device = gtk_gesture_get_device(GTK_GESTURE(gesture));
+	graphene_point_t at;
+	// a touch selects words instead (GTK's), a second press of a double click too
+	if (!self->drags_selection || self->presses > 1 || self->dragged[0] || !event || !device ||
+			gdk_device_get_source(device) == GDK_SOURCE_TOUCHSCREEN ||
+			!gtk_drag_check_threshold(GTK_WIDGET(self->view), 0, 0, (int)dx, (int)dy) ||
+			!gtk_text_buffer_get_selection_bounds(self->buffer, &s, &e) || !gtk_gesture_drag_get_start_point(gesture, &x, &y) ||
+			!gtk_widget_compute_point(GTK_WIDGET(self->view), GTK_WIDGET(native), &GRAPHENE_POINT_INIT((float)x, (float)y), &at))
+		return;
+	self->drags_selection = FALSE;
+	gtk_native_get_surface_transform(native, &sx, &sy);
+	g_autofree char *text				  = beresta_selection_text(self->buffer);
+	g_autofree char *seen				  = gtk_text_buffer_get_text(self->buffer, &s, &e, FALSE);
+	g_autoptr(GdkContentProvider) content = gdk_content_provider_new_typed(G_TYPE_STRING, text);
+	const GdkDragAction actions			  = gtk_text_view_get_editable(self->view) ? GDK_ACTION_COPY | GDK_ACTION_MOVE : GDK_ACTION_COPY;
+	g_autoptr(GdkDrag) drag				  = gdk_drag_begin(gdk_event_get_surface(event), device, content, actions, at.x + sx, at.y + sy);
+	if (drag) {
+		self->dropped_here = FALSE;
+		self->dragged[0]   = gtk_text_buffer_create_mark(self->buffer, NULL, &s, FALSE);
+		self->dragged[1]   = gtk_text_buffer_create_mark(self->buffer, NULL, &e, TRUE);
+		g_signal_connect_object(drag, "dnd-finished", G_CALLBACK(on_dnd_done), self, 0);
+		g_signal_connect_object(drag, "cancel", G_CALLBACK(on_dnd_cancelled), self, 0);
+		GtkWidget *label = gtk_label_new(seen);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 40);
+		gtk_label_set_lines(GTK_LABEL(label), 4);
+		gtk_drag_icon_set_child(GTK_DRAG_ICON(gtk_drag_icon_get_for_drag(drag)), label);
+	}
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+}
+
+// only in the formatted view: the source view keeps GTK's gestures as they are
+static void set_own_drag(BerestaEditorView *self, gboolean own) {
+	if (own == (self->drag != NULL))
+		return;
+	if (!own) {
+		gtk_gesture_ungroup(self->drag);
+		gtk_widget_remove_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(self->drag));
+		self->drag = NULL;
+		return;
+	}
+	GtkGesture *gtks		   = NULL;
+	g_autoptr(GListModel) list = gtk_widget_observe_controllers(GTK_WIDGET(self->view));
+	for (guint i = 0; i < g_list_model_get_n_items(list) && !gtks; i++) {
+		g_autoptr(GtkEventController) c = g_list_model_get_item(list, i);
+		if (GTK_IS_GESTURE_DRAG(c) && gtk_event_controller_get_propagation_phase(c) != GTK_PHASE_NONE)
+			gtks = GTK_GESTURE(c);
+	}
+	if (!gtks)
+		return; // GTK's own drag then, of the visible text
+	GtkGesture *drag = self->drag = gtk_gesture_drag_new();
+	// (in GTK's phase, where the last added goes first: from an earlier one, it would keep the events
+	// from GTK's gesture as soon as that claims them, and a selection by mouse would stop growing)
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag),
+			gtk_event_controller_get_propagation_phase(GTK_EVENT_CONTROLLER(gtks)));
+	g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_pressed), self);
+	g_signal_connect(drag, "drag-update", G_CALLBACK(on_drag_moved), self);
+	gtk_widget_add_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(drag));
+	gtk_gesture_group(drag, gtks);
+}
+
+
+/* ==== the formatted view: the switch ==== */
+
+// the text at the caret, or at the top if the caret is out of sight, stays where it is on screen
+static void set_formatted(BerestaEditorView *self, gboolean formatted) {
+	GdkRectangle visible, at;
+	GtkTextIter it;
+	gtk_text_view_get_visible_rect(self->view, &visible);
+	gtk_text_buffer_get_iter_at_mark(self->buffer, &it, gtk_text_buffer_get_insert(self->buffer));
+	gtk_text_view_get_cursor_locations(self->view, &it, &at, NULL);
+	if (at.y < visible.y || at.y + at.height > visible.y + visible.height) {
+		gtk_text_view_get_line_at_y(self->view, &it, MAX(visible.y, 0), NULL);
+		gtk_text_view_get_cursor_locations(self->view, &it, &at, NULL);
+	}
+	const double room	  = visible.height - at.height;
+	const double share	  = room > 0 ? CLAMP((at.y - visible.y) / room, 0.0, 1.0) : 0;
+	const gboolean scroll = visible.y > 0;
+
+	self->formatted = formatted;
+	beresta_find_bar_set_replace_func(self->find, formatted ? replace_match : NULL, self);
+	set_own_primary(self, formatted);
+	set_own_drag(self, formatted);
+	if (!self->ed)
+		return;
+	refresh_styles(self);
+	settle_selection(self);
+	if (!scroll)
+		return;
+	if (!self->scroll_place)
+		self->scroll_place = gtk_text_buffer_create_mark(self->buffer, NULL, &it, TRUE);
+	else
+		gtk_text_buffer_move_mark(self->buffer, self->scroll_place, &it);
+	gtk_text_view_scroll_to_mark(self->view, self->scroll_place, 0, TRUE, 0, share);
 }
 
 
@@ -494,12 +830,10 @@ static void save_anchors(BerestaEditorView *self) {
 }
 
 // an attachment link is one thing on screen: the caret and the selection's ends never fall
-// inside it (put right once both marks have moved)
-static gboolean selection_idle_cb(gpointer data) {
-	BerestaEditorView *self = data;
-	self->selection_idle	= 0;
+// inside it, nor inside the hidden text of the formatted view
+static void put_selection_right(BerestaEditorView *self) {
 	if (!self->ed || self->composing)
-		return G_SOURCE_REMOVE;
+		return;
 	int s, e, as, ae;
 	selection(self, &s, &e);
 	int a = s, b = e;
@@ -523,6 +857,12 @@ static gboolean selection_idle_cb(gpointer data) {
 		if (attachment_around(self, e, &as, &ae))
 			b = ins == e && e < self->last_caret ? as : ae;
 	}
+	if (self->formatted && a == b)
+		a = b = caret_point(self, a);
+	else if (self->formatted) {
+		a = hidden_edge(self, a, FALSE);
+		b = hidden_edge(self, b, TRUE);
+	}
 	if (a != s || b != e) {
 		if (s != e && caret(self) == e)
 			select_offsets(self, b, a);
@@ -530,7 +870,21 @@ static gboolean selection_idle_cb(gpointer data) {
 			select_offsets(self, a, b);
 	}
 	self->last_caret = caret(self);
+	if (self->formatted)
+		claim_primary(self);
+}
+
+// once both marks have moved
+static gboolean selection_idle_cb(gpointer data) {
+	BerestaEditorView *self = data;
+	self->selection_idle	= 0;
+	put_selection_right(self);
 	return G_SOURCE_REMOVE;
+}
+
+static void settle_selection(BerestaEditorView *self) {
+	g_clear_handle_id(&self->selection_idle, g_source_remove);
+	put_selection_right(self);
 }
 
 static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *mark, BerestaEditorView *self) {
@@ -538,7 +892,7 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *m
 		return;
 	if (!self->ed || self->applying_remote)
 		return;
-	if (self->presenter && !self->selection_idle)
+	if ((self->presenter || self->formatted) && !self->selection_idle)
 		self->selection_idle = g_idle_add_full(BATCH_PRIORITY - 1, selection_idle_cb, self, NULL);
 	// only the user's moves: those of remote edits and commands are put right by the anchors
 	if (self->in_replace || self->in_command || self->pending->len || self->needs_reload)
@@ -569,6 +923,7 @@ static void close_editor(BerestaEditorView *self) {
 	g_clear_handle_id(&self->style_timer, g_source_remove);
 	g_clear_handle_id(&self->batch_idle, g_source_remove);
 	g_clear_handle_id(&self->selection_idle, g_source_remove);
+	g_clear_handle_id(&self->doomed_idle, g_source_remove);
 	if (self->flush_timer) {
 		g_clear_handle_id(&self->flush_timer, g_source_remove);
 		beresta_library_flush(self->library);
@@ -588,7 +943,7 @@ static void close_editor(BerestaEditorView *self) {
 	g_clear_object(&self->info);
 	self->anchored = self->needs_reload = self->restore_selection = self->restyle_due = self->edited = FALSE;
 	self->can_undo = self->can_redo = self->expect_attach = FALSE;
-	self->attach_caret									  = -1;
+	self->attach_caret = self->doomed[0] = -1;
 	g_array_set_size(self->pending, 0);
 	self->applying_remote++;
 	gtk_text_buffer_set_text(self->buffer, "", 0);
@@ -619,6 +974,8 @@ static gboolean open_editor(BerestaEditorView *self) {
 	if (self->presenter)
 		beresta_attachment_presenter_set_editor(self->presenter, ed, gtk_text_view_get_editable(self->view));
 	refresh_styles(self);
+	if (self->formatted)
+		settle_selection(self);
 	return TRUE;
 }
 
@@ -682,6 +1039,14 @@ static void set_pin_label(BerestaEditorView *self, const char *label) {
 	self->pin_label = g_strdup(label);
 	g_menu_remove(self->pin_section, 0);
 	g_menu_insert(self->pin_section, 0, label, "note.pin");
+}
+
+static void set_markdown_label(BerestaEditorView *self) {
+	if (!self->view_section)
+		return;
+	const gboolean hidden = g_settings_get_boolean(beresta_settings(), "formatted-view");
+	g_menu_remove_all(self->view_section);
+	g_menu_append(self->view_section, hidden ? C_("Menu", "Show Markdown") : C_("Menu", "Hide Markdown"), "app.toggle-markdown");
 }
 
 static void refresh_note(BerestaEditorView *self) {
@@ -793,6 +1158,8 @@ static void command_done(BerestaEditorView *self, int rc, size_t start, size_t e
 	save_anchors(self);
 	scroll_to_caret(self);
 	own_change_done(self);
+	if (self->formatted)
+		settle_selection(self);
 }
 
 typedef int (*CommandFn)(brs_editor_t *ed, size_t *start, size_t *end, int arg);
@@ -861,7 +1228,10 @@ static void type_text(BerestaEditorView *self, const char *text) {
 	scroll_to_caret(self);
 }
 
-static void delete_selection_as_user_edit(BerestaEditorView *self) { gtk_text_buffer_delete_selection(self->buffer, TRUE, TRUE); }
+static void delete_selection_as_user_edit(BerestaEditorView *self) {
+	gtk_text_buffer_delete_selection(self->buffer, TRUE, TRUE);
+	flush_doomed(self);
+}
 
 // Return: the core continues a list or a quote (soft: stays in the item, no new marker);
 // BRS_DONE: a plain line break
@@ -888,6 +1258,194 @@ static gboolean return_key(BerestaEditorView *self, gboolean soft) {
 	return TRUE;
 }
 
+// the user's edit in the formatted view: the core works it out over [start, end), makes it (it
+// comes back through the remote-edit callback) and says where the caret goes
+static gboolean type_over(BerestaEditorView *self, int start, int end, const char *text, gsize len) {
+	if (!edits_allowed(self))
+		return FALSE;
+	size_t at = (size_t)start;
+	self->in_command++;
+	const int rc = brs_editor_type(self->ed, (size_t)start, (size_t)end, text, len, &at);
+	self->in_command--;
+	if (self->needs_reload || self->pending->len)
+		apply_pending(self);
+	if (rc == BRS_ERR_STATE)
+		note_went_away_later(self);
+	else if (rc < 0)
+		report_error(self, rc);
+	if (rc < 0)
+		return FALSE;
+	const int to = (int)MIN(at, (size_t)char_count(self));
+	select_quietly(self, to, to);
+	save_anchors(self);
+	// restyled at the end of the turn, as typing is: this may be inside the buffer's own signal
+	if (rc != BRS_DONE)
+		user_did_edit(self);
+	else
+		schedule_batch_end(self); // only hidden text there: the caret still goes out of it
+	return TRUE;
+}
+
+static void flush_doomed(BerestaEditorView *self) {
+	g_clear_handle_id(&self->doomed_idle, g_source_remove);
+	if (self->doomed[0] < 0)
+		return;
+	const int from = self->doomed[0], to = self->doomed[1];
+	self->doomed[0] = -1;
+	type_over(self, from, to, "", 0);
+}
+
+static gboolean replace_match(gpointer data, int start, int end, const char *with) {
+	return type_over(data, start, end, with, strlen(with));
+}
+
+// one character (a grapheme) of [start, end), an attachment link as a whole
+static void delete_character(BerestaEditorView *self, int start, int end) {
+	int s, e;
+	if (attachment_around(self, start, &s, &e))
+		start = s;
+	if (attachment_around(self, end, &s, &e))
+		end = e;
+	type_over(self, start, end, "", 0);
+	scroll_to_caret(self);
+}
+
+// Backspace: the block (a heading, a list item, a quote) at the start of its text, else the
+// character before the caret, hidden text passed over
+static void on_backspace(GtkTextView *view, BerestaEditorView *self) {
+	if (!self->formatted || !self->ed || self->composing || !gtk_text_view_get_editable(view))
+		return;
+	settle_selection(self);
+	if (gtk_text_buffer_get_has_selection(self->buffer))
+		return; // GTK deletes it: on_delete_range_before
+	g_signal_stop_emission_by_name(view, "backspace");
+	if (!commands_allowed(self)) {
+		beep(self);
+		return;
+	}
+	size_t out = (size_t)caret(self);
+	self->in_command++;
+	const int rc = brs_editor_backspace(self->ed, out, &out);
+	self->in_command--;
+	if (rc != BRS_DONE) {
+		command_done(self, rc, out, out);
+		return;
+	}
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_offset(self->buffer, &it, (int)out);
+	if (!out || !gtk_text_iter_backward_cursor_position(&it))
+		beep(self);
+	else
+		delete_character(self, gtk_text_iter_get_offset(&it), (int)out);
+}
+
+// the end of the next word. GTK's own passes over an end that hidden text follows ("**bold**")
+static void to_word_end(BerestaEditorView *self, GtkTextIter *it) {
+	while (gtk_text_iter_forward_word_end(it)) {
+		GtkTextIter last = *it;
+		gtk_text_iter_backward_char(&last);
+		if (!gtk_text_iter_has_tag(&last, beresta_editor_style_tag(self->style, BERESTA_STYLE_HIDDEN)))
+			return;
+	}
+}
+
+// a double click: the word there (GTK's own runs over the words it hides something after)
+static gboolean on_extend_selection(GtkTextView *view, GtkTextExtendSelection what, const GtkTextIter *location, GtkTextIter *start,
+		GtkTextIter *end, BerestaEditorView *self) {
+	if (!self->formatted || !self->ed || what != GTK_TEXT_EXTEND_SELECTION_WORD)
+		return FALSE;
+	// a click on a letter after hidden text is at the start of that text
+	GtkTextIter at;
+	gtk_text_buffer_get_iter_at_offset(self->buffer, &at, skip_hidden(self, gtk_text_iter_get_offset(location), TRUE));
+	if (!gtk_text_iter_inside_word(&at))
+		return FALSE;
+	GtkTextTag *hidden = beresta_editor_style_tag(self->style, BERESTA_STYLE_HIDDEN);
+	*start = *end = at;
+	while (!gtk_text_iter_starts_word(start) || gtk_text_iter_has_tag(start, hidden))
+		if (!gtk_text_iter_backward_word_start(start))
+			break;
+	to_word_end(self, end);
+	return TRUE;
+}
+
+// Delete and Ctrl+Delete; the other deletions are GTK's ranges
+static void on_delete_from_cursor(GtkTextView *view, GtkDeleteType type, int count, BerestaEditorView *self) {
+	if (!self->formatted || !self->ed || self->composing || !gtk_text_view_get_editable(view))
+		return;
+	settle_selection(self);
+	if (count != 1 || (type != GTK_DELETE_CHARS && type != GTK_DELETE_WORD_ENDS) || gtk_text_buffer_get_has_selection(self->buffer))
+		return;
+	g_signal_stop_emission_by_name(view, "delete-from-cursor");
+	if (!commands_allowed(self)) {
+		beep(self);
+		return;
+	}
+	GtkTextIter it;
+	const int at = caret(self), from = type == GTK_DELETE_CHARS ? skip_hidden(self, at, TRUE) : at;
+	gtk_text_buffer_get_iter_at_offset(self->buffer, &it, from);
+	if (type == GTK_DELETE_WORD_ENDS)
+		to_word_end(self, &it);
+	else if (!gtk_text_iter_forward_cursor_position(&it))
+		gtk_text_buffer_get_end_iter(self->buffer, &it);
+	const int to = gtk_text_iter_get_offset(&it);
+	if (to <= from)
+		beep(self);
+	else
+		delete_character(self, from, to);
+}
+
+static void move_caret(BerestaEditorView *self, const GtkTextIter *to, gboolean extend) {
+	if (extend)
+		gtk_text_buffer_move_mark(self->buffer, gtk_text_buffer_get_insert(self->buffer), to);
+	else
+		gtk_text_buffer_place_cursor(self->buffer, to);
+	settle_selection(self);
+	scroll_to_caret(self);
+}
+
+// GTK deleted a selection or a range: nothing comes in its place
+static void on_deleted(BerestaEditorView *self) { flush_doomed(self); }
+
+// Left and Right pass the hidden text and one character at a step (GTK stops at its edge, from
+// where the caret would be put back), Ctrl+Right stops at the ends of words it hides something after
+static void on_move_cursor(GtkTextView *view, GtkMovementStep step, int count, gboolean extend, BerestaEditorView *self) {
+	if (!self->formatted || !self->ed || self->composing)
+		return;
+	settle_selection(self);
+	const gboolean selected = gtk_text_buffer_get_has_selection(self->buffer);
+	GtkTextIter it;
+	gtk_text_buffer_get_iter_at_mark(self->buffer, &it, gtk_text_buffer_get_insert(self->buffer));
+	if (step == GTK_MOVEMENT_VISUAL_POSITIONS && !extend && !selected) {
+		for (; count; count += count > 0 ? -1 : 1) {
+			const int from = gtk_text_iter_get_offset(&it);
+			int to		   = from, s, e;
+			// (its result is FALSE at the end of the text too, moved or not)
+			for (int last = -1; to == from && gtk_text_iter_get_offset(&it) != last;) {
+				last = gtk_text_iter_get_offset(&it);
+				gtk_text_view_move_visually(view, &it, count > 0 ? 1 : -1);
+				to = caret_point(self, gtk_text_iter_get_offset(&it));
+			}
+			if (attachment_around(self, to, &s, &e))
+				to = caret_point(self, to > from ? e : s);
+			gtk_text_buffer_get_iter_at_offset(self->buffer, &it, to);
+			if (to == from)
+				break;
+		}
+	} else if (step == GTK_MOVEMENT_WORDS && count && (count > 0) == (gtk_widget_get_direction(GTK_WIDGET(view)) != GTK_TEXT_DIR_RTL)) {
+		for (int n = ABS(count); n > 0; n--)
+			to_word_end(self, &it);
+	} else
+		return;
+	g_signal_stop_emission_by_name(view, "move-cursor");
+	move_caret(self, &it, extend);
+}
+
+// GTK moved the caret: out of hidden text before the next key
+static void on_moved_cursor(GtkTextView *view, GtkMovementStep step, int count, gboolean extend, BerestaEditorView *self) {
+	if (self->formatted)
+		settle_selection(self);
+}
+
 // Tab and Shift-Tab: list items move in and out; FALSE (no list) for the key's usual meaning
 static gboolean tab_key(BerestaEditorView *self, gboolean inward) {
 	if (!commands_allowed(self))
@@ -908,6 +1466,8 @@ gboolean beresta_editor_view_key(BerestaEditorView *self, guint keyval, GdkModif
 	// Return and Tab belong to the input method while it composes
 	if (!self->ed || self->composing)
 		return FALSE;
+	if (self->formatted)
+		settle_selection(self);
 	GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK);
 	if (keyval == GDK_KEY_Escape && !mods && beresta_find_bar_is_open(self->find)) {
 		beresta_find_bar_close(self->find);
@@ -1019,6 +1579,7 @@ static void launched(GObject *launcher, GAsyncResult *result, gpointer data) {
 }
 
 static void on_click_pressed(GtkGestureClick *click, int n_press, double x, double y, BerestaEditorView *self) {
+	self->presses = n_press;
 	if (!self->ed)
 		return;
 	// the caret moved by mouse: what is typed next is another step of undo
@@ -1166,6 +1727,33 @@ static void on_paste_clipboard(GtkTextView *view, BerestaEditorView *self) {
 	g_signal_stop_emission_by_name(view, "paste-clipboard");
 	if (self->ed && gtk_text_view_get_editable(view))
 		paste(self, FALSE);
+}
+
+
+/* ==== copy and cut ==== */
+
+// GTK copies only the text it shows; the formatted view gives the Markdown of it
+static gboolean copy_markdown(BerestaEditorView *self) {
+	g_autofree char *text = self->formatted && self->ed ? beresta_selection_text(self->buffer) : NULL;
+	if (!text)
+		return FALSE;
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(self->view)), text);
+	return TRUE;
+}
+
+static void on_copy_clipboard(GtkTextView *view, BerestaEditorView *self) {
+	if (copy_markdown(self))
+		g_signal_stop_emission_by_name(view, "copy-clipboard");
+}
+
+static void on_cut_clipboard(GtkTextView *view, BerestaEditorView *self) {
+	if (!copy_markdown(self))
+		return;
+	g_signal_stop_emission_by_name(view, "cut-clipboard");
+	if (gtk_text_view_get_editable(view)) {
+		delete_selection_as_user_edit(self);
+		scroll_to_caret(self);
+	}
 }
 
 
@@ -1673,6 +2261,8 @@ static GMenuModel *note_menu(BerestaEditorView *self, gboolean in_window) {
 	GMenu *s = section(menu);
 	append(s, C_("Menu", "Find…"), "editor.find");
 	append(s, C_("Menu", "Find and Replace…"), "editor.find-replace");
+	self->view_section = section(menu);
+	set_markdown_label(self);
 	s = section(menu);
 	append_hidden(s, C_("Menu", "Delete Note"), "note.trash");
 	append_hidden(s, C_("Menu", "Recover Note"), "note.restore");
@@ -1787,6 +2377,7 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	self->pending = g_array_new(FALSE, TRUE, sizeof(PendingEdit));
 	g_array_set_clear_func(self->pending, pending_edit_clear);
 	self->attach_caret = -1;
+	self->doomed[0]	   = -1;
 
 	// the groups before the children (app/actions.h)
 	self->editor_actions = g_simple_action_group_new();
@@ -1837,6 +2428,19 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	g_signal_connect(self->buffer, "insert-paintable", G_CALLBACK(on_insert_paintable), self);
 	g_signal_connect(self->buffer, "insert-child-anchor", G_CALLBACK(on_insert_child_anchor), self);
 	g_signal_connect(self->buffer, "mark-set", G_CALLBACK(on_mark_set), self);
+	g_signal_connect(self->buffer, "begin-user-action", G_CALLBACK(on_begin_user_action), self);
+	g_signal_connect(self->buffer, "end-user-action", G_CALLBACK(on_end_user_action), self);
+	g_signal_connect(self->view, "backspace", G_CALLBACK(on_backspace), self);
+	g_signal_connect(self->view, "delete-from-cursor", G_CALLBACK(on_delete_from_cursor), self);
+	g_signal_connect_data(self->view, "backspace", G_CALLBACK(on_deleted), self, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+	g_signal_connect_data(self->view, "delete-from-cursor", G_CALLBACK(on_deleted), self, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+	g_signal_connect(self->view, "move-cursor", G_CALLBACK(on_move_cursor), self);
+	g_signal_connect_after(self->view, "move-cursor", G_CALLBACK(on_moved_cursor), self);
+	g_signal_connect(self->view, "extend-selection", G_CALLBACK(on_extend_selection), self);
+	g_signal_connect(self->view, "copy-clipboard", G_CALLBACK(on_copy_clipboard), self);
+	g_signal_connect(self->view, "cut-clipboard", G_CALLBACK(on_cut_clipboard), self);
+	g_signal_connect_after(self->view, "realize", G_CALLBACK(on_realize), self);
+	g_signal_connect(self->view, "unrealize", G_CALLBACK(on_unrealize), self);
 	g_signal_connect(self->view, "paste-clipboard", G_CALLBACK(on_paste_clipboard), self);
 	g_signal_connect(self->view, "preedit-changed", G_CALLBACK(on_preedit_changed), self);
 
@@ -1887,6 +2491,10 @@ static void beresta_editor_view_init(BerestaEditorView *self) {
 	gtk_stack_set_visible_child_name(self->stack, "empty");
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), GTK_WIDGET(self->stack));
 	adw_bin_set_child(ADW_BIN(self), toolbar);
+
+	if (beresta_editor_style_formatted(self->style))
+		set_formatted(self, TRUE);
+	g_signal_connect_object(beresta_settings(), "changed::formatted-view", G_CALLBACK(set_markdown_label), self, G_CONNECT_SWAPPED);
 }
 
 GtkWidget *beresta_editor_view_new(BerestaLibrary *library, gboolean in_window) {
@@ -1970,9 +2578,11 @@ void beresta_editor_view_focus_text(BerestaEditorView *self, BerestaFocus where)
 	self->entered			   = TRUE;
 	int s, e;
 	selection(self, &s, &e);
-	if (!was_entered && s == 0 && e == 0 && len && gtk_text_iter_get_char(&first) != '\n') {
+	if (!was_entered && s == e && s == caret_point(self, 0) && len && gtk_text_iter_get_char(&first) != '\n') {
 		select_quietly(self, len, len);
 		save_anchors(self);
+		if (self->formatted)
+			settle_selection(self);
 	}
 	scroll_to_caret(self);
 }

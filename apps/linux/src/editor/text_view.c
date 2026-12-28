@@ -31,15 +31,32 @@ static void run_lines(GtkTextView *view, const GtkTextIter *start, const GtkText
 	*height = y1 + h1 - y0;
 }
 
+// where a character is. gtk_text_view_get_iter_location() looks it up by its byte in the line,
+// hidden ones counted (GTK 4.18), so after hidden text the caret's places say it
+static GdkRectangle char_rect(GtkTextView *view, const GtkTextIter *iter) {
+	GdkRectangle r, next;
+	if (gtk_text_iter_get_line_index(iter) == gtk_text_iter_get_visible_line_index(iter)) {
+		gtk_text_view_get_iter_location(view, iter, &r);
+		return r;
+	}
+	gtk_text_view_get_cursor_locations(view, iter, &r, NULL);
+	r.width		   = 0;
+	GtkTextIter it = *iter;
+	if (gtk_text_iter_ends_line(&it) || !gtk_text_iter_forward_char(&it))
+		return r;
+	gtk_text_view_get_cursor_locations(view, &it, &next, NULL);
+	// (the next one may have wrapped)
+	r.width = next.y == r.y && next.x > r.x ? next.x - r.x : 0;
+	return r;
+}
+
 // a circle a bit taller than the letters (round(1.1 x size)), centred on the brackets and on the
 // middle of the letters (docs/ui.md §5.5)
 static graphene_rect_t checkbox_rect(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end) {
 	GtkTextView *view = GTK_TEXT_VIEW(self);
-	GdkRectangle a, b;
-	GtkTextIter last = *end;
+	GtkTextIter last  = *end;
 	gtk_text_iter_backward_char(&last);
-	gtk_text_view_get_iter_location(view, start, &a);
-	gtk_text_view_get_iter_location(view, &last, &b);
+	const GdkRectangle a = char_rect(view, start), b = char_rect(view, &last);
 	const double d	= round(1.1 * beresta_editor_style_font_size(self->style));
 	const double cx = (a.x + b.x + b.width) / 2.0, cy = a.y + a.height / 2.0;
 	return GRAPHENE_RECT_INIT((float)round(cx - d / 2), (float)round(cy - d / 2), (float)d, (float)d);
@@ -111,12 +128,89 @@ static void draw_quote_bar(BerestaTextView *self, const GtkTextIter *start, cons
 
 // a line of 1 across the text, in the middle of the "---"
 static void draw_rule(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end, gpointer data) {
-	Draw *d = data;
-	GdkRectangle loc;
-	gtk_text_view_get_iter_location(GTK_TEXT_VIEW(self), start, &loc);
+	Draw *d					= data;
+	const GdkRectangle loc	= char_rect(GTK_TEXT_VIEW(self), start);
 	const graphene_rect_t r = GRAPHENE_RECT_INIT(BERESTA_EDITOR_MARGIN, (float)round(loc.y + loc.height / 2.0),
 			(float)(d->visible.width - 2 * BERESTA_EDITOR_MARGIN), 1);
 	gtk_snapshot_append_color(d->snapshot, &d->colors->separator, &r);
+}
+
+// "•" or "–" where the list marker is hidden
+static void draw_mark(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end, PangoLayout *layout, Draw *d) {
+	int h;
+	pango_layout_get_pixel_size(layout, NULL, &h);
+	// a run may be several markers ("- - item"): one for each
+	for (GtkTextIter it = *start; gtk_text_iter_compare(&it, end) < 0 && gtk_text_iter_forward_char(&it);) {
+		GtkTextIter at = it;
+		gtk_text_iter_backward_char(&at);
+		const gunichar c = gtk_text_iter_get_char(&at);
+		if (c != '*' && c != '+' && c != '-')
+			continue;
+		GdkRectangle r;
+		gtk_text_view_get_cursor_locations(GTK_TEXT_VIEW(self), &at, &r, NULL);
+		gtk_snapshot_save(d->snapshot);
+		gtk_snapshot_translate(d->snapshot, &GRAPHENE_POINT_INIT((float)r.x, (float)round(r.y + (r.height - h) / 2.0)));
+		gtk_snapshot_append_layout(d->snapshot, layout, &d->colors->secondary);
+		gtk_snapshot_restore(d->snapshot);
+	}
+}
+
+static void draw_bullet(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end, gpointer data) {
+	g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), "•");
+	draw_mark(self, start, end, layout, data);
+}
+
+static void draw_dash(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end, gpointer data) {
+	g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), "–");
+	draw_mark(self, start, end, layout, data);
+}
+
+// the formatted view's table: a line through every pipe (clear text there), lines between the
+// rows and a frame around. Only the rows that show
+static void draw_grid(BerestaTextView *self, const GtkTextIter *start, const GtkTextIter *end, gpointer data) {
+	Draw *d			  = data;
+	GtkTextView *view = GTK_TEXT_VIEW(self);
+	GtkTextTag *clear = beresta_editor_style_tag(self->style, BERESTA_STYLE_CLEAR);
+	GtkTextIter row;
+	gtk_text_view_get_line_at_y(view, &row, d->visible.y, NULL);
+	if (gtk_text_iter_compare(&row, start) < 0) {
+		row = *start;
+		gtk_text_iter_set_line_offset(&row, 0);
+	}
+	g_autoptr(GArray) tops = g_array_new(FALSE, FALSE, sizeof(int));
+	int left = G_MAXINT, right = G_MININT, bottom = 0;
+	do {
+		int y, h;
+		gtk_text_view_get_line_yrange(view, &row, &y, &h);
+		if (gtk_text_iter_compare(&row, end) >= 0 || y > d->visible.y + d->visible.height)
+			break;
+		if (h <= 2)
+			continue; // the hidden delimiter row
+		gboolean any = FALSE;
+		for (GtkTextIter it = row; !gtk_text_iter_ends_line(&it); gtk_text_iter_forward_char(&it)) {
+			if (gtk_text_iter_get_char(&it) != '|' || !gtk_text_iter_has_tag(&it, clear))
+				continue;
+			const GdkRectangle r = char_rect(view, &it);
+			const int x			 = r.x + r.width / 2;
+			// a row that wraps: the pipe's own line of it, out to the row's edges
+			const int from = r.y - y < r.height ? y : r.y, to = y + h - (r.y + r.height) < r.height ? y + h : r.y + r.height;
+			gtk_snapshot_append_color(d->snapshot, &d->colors->separator,
+					&GRAPHENE_RECT_INIT((float)x, (float)from, 1, (float)(to - from)));
+			left  = MIN(left, x);
+			right = MAX(right, x);
+			any	  = TRUE;
+		}
+		if (any) {
+			g_array_append_val(tops, y);
+			bottom = y + h;
+		}
+	} while (gtk_text_iter_forward_line(&row));
+	if (left >= right)
+		return;
+	g_array_append_val(tops, bottom);
+	for (guint i = 0; i < tops->len; i++)
+		gtk_snapshot_append_color(d->snapshot, &d->colors->separator,
+				&GRAPHENE_RECT_INIT((float)left, (float)g_array_index(tops, int, i), (float)(right - left + 1), 1));
 }
 
 static void append_circle(GtkSnapshot *snapshot, float cx, float cy, float radius, const GdkRGBA *fill, const GdkRGBA *ring) {
@@ -192,11 +286,15 @@ static void beresta_text_view_snapshot_layer(GtkTextView *view, GtkTextViewLayer
 		each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_CODE_BLOCK), &top, &bottom, draw_code_block, &d);
 		each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_QUOTE), &top, &bottom, draw_quote_bar, &d);
 		each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_RULE), &top, &bottom, draw_rule, &d);
+		if (beresta_editor_style_formatted(st))
+			each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_TABLE), &top, &bottom, draw_grid, &d);
 		return;
 	}
 	// over the text: over the selection too
 	draw_date(self, &d);
 	each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_TASK), &top, &bottom, draw_task, &d);
+	each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_BULLET), &top, &bottom, draw_bullet, &d);
+	each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_DASH), &top, &bottom, draw_dash, &d);
 	d.checked = TRUE;
 	each_run(self, beresta_editor_style_tag(st, BERESTA_STYLE_TASK_CHECKED), &top, &bottom, draw_task, &d);
 }

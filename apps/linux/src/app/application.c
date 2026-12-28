@@ -43,6 +43,7 @@ static const struct {
 		{"app.font-bigger",				{"<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"}},
 		{"app.font-smaller",				 {"<Ctrl>minus", "<Ctrl>KP_Subtract"}		 },
 		{"app.font-reset",				   {"<Ctrl>0", "<Ctrl>KP_0"}					},
+		{"app.toggle-markdown",			{"<Ctrl>slash", "<Ctrl>KP_Divide"}			  },
 		{"win.close",					  {"<Ctrl>w"}								  },
 		{"win.focus-search",				 {"<Ctrl><Shift>f"}						   },
 		{"win.focus-folders",			  {"<Ctrl>1"}									 },
@@ -256,6 +257,12 @@ static void step_font(int dir) {
 		g_settings_set_int(s, "font-size", next);
 }
 
+// every editor follows the setting (editor/style.c)
+static void app_toggle_markdown(GSimpleAction *a, GVariant *p, gpointer data) {
+	GSettings *s = beresta_settings();
+	g_settings_set_boolean(s, "formatted-view", !g_settings_get_boolean(s, "formatted-view"));
+}
+
 static void app_font_bigger(GSimpleAction *a, GVariant *p, gpointer data) { step_font(1); }
 static void app_font_smaller(GSimpleAction *a, GVariant *p, gpointer data) { step_font(-1); }
 static void app_font_reset(GSimpleAction *a, GVariant *p, gpointer data) { step_font(0); }
@@ -269,6 +276,7 @@ static const GActionEntry app_entries[] = {
 		{.name = "shortcuts", .activate = app_shortcuts},
 		{.name = "about", .activate = app_about},
 		{.name = "open-note", .activate = app_open_note, .parameter_type = "s"},
+		{.name = "toggle-markdown", .activate = app_toggle_markdown},
 		{.name = "font-bigger", .activate = app_font_bigger},
 		{.name = "font-smaller", .activate = app_font_smaller},
 		{.name = "font-reset", .activate = app_font_reset},

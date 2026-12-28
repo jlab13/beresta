@@ -12,6 +12,11 @@
  * keeps what it applied to each character and follows the buffer's edits (the editor tells it of
  * every insertion and deletion). Wide glyphs in tables get the letter spacing that makes them a
  * whole number of monospaced cells (the core aligns tables counting them as two).
+ *
+ * In the formatted view the core's hidden ranges are an invisible tag. GTK lays out every line of
+ * the buffer by itself, a hidden line break or not, so of a hidden line with a line break it is
+ * always the line's own break that is hidden (the core may name the one before): a line that
+ * is invisible with its break takes no room.
  * ========================================================= */
 
 #include <gtk/gtk.h>
@@ -50,6 +55,12 @@ typedef enum {
 	BERESTA_STYLE_RULE,
 	BERESTA_STYLE_TASK,			// "[ ]": transparent, a ring drawn over it
 	BERESTA_STYLE_TASK_CHECKED, // "[x]": transparent, a ticked circle drawn over it
+	// the formatted view (docs/ui.md §5.1)
+	BERESTA_STYLE_CLEAR,	 // laid out, not seen: table pipes, rules, boxes (lines and circles are drawn over them)
+	BERESTA_STYLE_BULLET,	 // a list marker and the white space after it: "•" drawn in its place
+	BERESTA_STYLE_DASH,		 // the same with "–"
+	BERESTA_STYLE_COLLAPSED, // a hidden line that ends the text: next to no height
+	BERESTA_STYLE_HIDDEN,	 // not laid out at all
 	BERESTA_STYLE_N
 } BerestaStyle;
 
@@ -75,8 +86,12 @@ void beresta_editor_style_free(BerestaEditorStyle *self);
 // the buffer's edits (all of them, the user's and the core's), so what was applied follows the text
 void beresta_editor_style_inserted(BerestaEditorStyle *self, int pos, int n);
 void beresta_editor_style_deleted(BerestaEditorStyle *self, int pos, int n);
-// the spans of the whole text (code points), sorted as the core gives them
-void beresta_editor_style_apply(BerestaEditorStyle *self, const struct brs_span_t *spans, size_t n);
+// the spans of the whole text (code points), sorted as the core gives them, and in the formatted
+// view its hidden ranges (none otherwise)
+void beresta_editor_style_apply(BerestaEditorStyle *self, const struct brs_span_t *spans, size_t n, const struct brs_concealed_t *hidden,
+		size_t hidden_n);
+// the formatted view: the markup is hidden (the "formatted-view" setting, for every window)
+gboolean beresta_editor_style_formatted(BerestaEditorStyle *self);
 
 GtkTextTag *beresta_editor_style_tag(BerestaEditorStyle *self, BerestaStyle style);
 // whether style was applied at the character at offset

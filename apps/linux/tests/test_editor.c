@@ -11,6 +11,7 @@
 #endif
 
 #include "app/actions.h"
+#include "core/settings.h"
 #include "editor/editor_view.h"
 #include "editor/find_bar.h"
 #include "editor/paste.h"
@@ -112,8 +113,14 @@ static int caret_of(Fixture *f) {
 
 // what typing does: replaces the selection at the caret, as the text view's own commit
 static void type(Fixture *f, const char *text) {
+	int a, b;
+	selection_of(f, &a, &b);
 	gtk_text_buffer_begin_user_action(f->buffer);
-	gtk_text_buffer_delete_selection(f->buffer, TRUE, gtk_text_view_get_editable(f->view));
+	// (two user actions for more than a character, as GTK 4.18 does)
+	if (gtk_text_buffer_delete_selection(f->buffer, TRUE, gtk_text_view_get_editable(f->view)) && b - a > 1) {
+		gtk_text_buffer_end_user_action(f->buffer);
+		gtk_text_buffer_begin_user_action(f->buffer);
+	}
 	gtk_text_buffer_insert_interactive_at_cursor(f->buffer, text, -1, gtk_text_view_get_editable(f->view));
 	gtk_text_buffer_end_user_action(f->buffer);
 	test_spin(5);
@@ -158,16 +165,47 @@ static guint32 seed_of(void) {
 	return env ? (guint32)g_ascii_strtoull(env, NULL, 10) : g_random_int();
 }
 
+static void set_formatted(gboolean on) { g_settings_set_boolean(beresta_settings(), "formatted-view", on); }
+
+// in the formatted view a caret stands at its insertion point
+static void assert_caret_outside_hidden(Fixture *f, guint32 seed, int step) {
+	int a, b;
+	selection_of(f, &a, &b);
+	if (a != b)
+		return;
+	size_t at = 0;
+	g_assert_cmpint(brs_editor_insert_point(f->remote, (size_t)a, &at), ==, BRS_OK);
+	for (int i = 0; i < 20 && (int)at != a; i++) { // (the turn that puts it right may not have come yet)
+		test_spin(5);
+		selection_of(f, &a, &b);
+	}
+	if ((int)at != a) {
+		size_t again = 0;
+		brs_editor_insert_point(f->remote, at, &again);
+		g_autofree char *text = view_text(f);
+		g_autofree char *esc  = g_strescape(text, NULL);
+		g_printerr("seed %u, step %d: the caret at %d, not %d (then %d) in \"%s\"\n", seed, step, a, (int)at, (int)again, esc);
+	}
+	g_assert_cmpint(a, ==, (int)at);
+}
+
 // typing, deleting, pasting and keys in the view, edits of another device, undo and redo, in
 // random order: the view and the core always have the same text
-static void test_mirror_random(void) {
-	Fixture *f		   = fixture_new("# Start\nsome text\n- [ ] item\n");
+static void mirror_random(gboolean formatted) {
+	set_formatted(formatted);
+	Fixture *f		   = fixture_new("# Start\nsome **bold** text\n- [ ] item\n\n```\ncode\n```\n> a [link](http://e.org)\n");
 	const guint32 seed = seed_of();
 	GRand *rand		   = g_rand_new_with_seed(seed);
 	for (int step = 0; step < 600; step++) {
 		const int len = gtk_text_buffer_get_char_count(f->buffer);
 		const int a = g_rand_int_range(rand, 0, len + 1), b = g_rand_int_range(rand, a, MIN(len, a + 6) + 1);
-		switch (g_rand_int_range(rand, 0, 10)) {
+		const int what = g_rand_int_range(rand, 0, 12);
+		if (g_getenv("BRS_TEST_TRACE")) {
+			g_autofree char *now = view_text(f);
+			g_autofree char *esc = g_strescape(now, NULL);
+			g_printerr("step %d: %d at %d-%d, caret %d in \"%s\"\n", step, what, a, b, caret_of(f), esc);
+		}
+		switch (what) {
 		case 0:
 		case 1:
 		case 2: // typing (over a selection sometimes)
@@ -179,6 +217,7 @@ static void test_mirror_random(void) {
 			gtk_text_buffer_get_iter_at_offset(f->buffer, &s, a);
 			gtk_text_buffer_get_iter_at_offset(f->buffer, &e, b);
 			gtk_text_buffer_delete_interactive(f->buffer, &s, &e, TRUE);
+			test_spin(1); // (typing in the same turn would go in its place)
 			break;
 		}
 		case 4: { // pasting several pieces at once
@@ -225,6 +264,25 @@ static void test_mirror_random(void) {
 			action(f, commands[g_rand_int_range(rand, 0, G_N_ELEMENTS(commands))]);
 			break;
 		}
+		case 9: { // keys of the text view, some at a place no turn of the loop has put right
+			static const GtkDeleteType types[] = {GTK_DELETE_CHARS, GTK_DELETE_WORD_ENDS, GTK_DELETE_PARAGRAPH_ENDS,
+					GTK_DELETE_DISPLAY_LINE_ENDS};
+			select_range(f, a, g_rand_int_range(rand, 0, 3) ? a : b);
+			if (g_rand_boolean(rand))
+				g_signal_emit_by_name(f->view, "backspace");
+			else
+				g_signal_emit_by_name(f->view, "delete-from-cursor", types[g_rand_int_range(rand, 0, G_N_ELEMENTS(types))],
+						g_rand_boolean(rand) ? 1 : -1);
+			break;
+		}
+		case 10: { // moving the caret, then typing
+			static const GtkMovementStep steps[] = {GTK_MOVEMENT_VISUAL_POSITIONS, GTK_MOVEMENT_WORDS, GTK_MOVEMENT_DISPLAY_LINES,
+					GTK_MOVEMENT_DISPLAY_LINE_ENDS};
+			g_signal_emit_by_name(f->view, "move-cursor", steps[g_rand_int_range(rand, 0, G_N_ELEMENTS(steps))],
+					g_rand_boolean(rand) ? 1 : -1, g_rand_int_range(rand, 0, 4) == 0);
+			type(f, "w");
+			break;
+		}
 		default: // a turn of the main loop: the batch ends
 			test_spin(g_rand_int_range(rand, 0, 3));
 			break;
@@ -235,10 +293,17 @@ static void test_mirror_random(void) {
 		if (strcmp(view, core))
 			g_printerr("seed %u, step %d:\nview %s\ncore %s\n", seed, step, view, core);
 		g_assert_cmpstr(view, ==, core);
+		if (formatted)
+			assert_caret_outside_hidden(f, seed, step);
 	}
 	g_rand_free(rand);
 	fixture_free(f);
+	set_formatted(FALSE);
 }
+
+static void test_mirror_random(void) { mirror_random(FALSE); }
+
+static void test_formatted_mirror_random(void) { mirror_random(TRUE); }
 
 // another device's edits keep the caret on its text, before what is inserted at it
 static void test_remote_keeps_caret(void) {
@@ -642,6 +707,410 @@ static void test_find_and_replace(void) {
 }
 
 
+/* ==== the formatted view (docs/ui.md §5.1) ==== */
+
+static Fixture *formatted_new(const char *text) {
+	set_formatted(TRUE);
+	Fixture *f = fixture_new(text);
+	test_spin(50);
+	return f;
+}
+
+static void formatted_free(Fixture *f) {
+	fixture_free(f);
+	set_formatted(FALSE);
+}
+
+// the offset of a text in the view
+static int at(Fixture *f, const char *what) {
+	g_autofree char *text = view_text(f);
+	const char *p		  = strstr(text, what);
+	g_assert_nonnull(p);
+	return (int)g_utf8_pointer_to_offset(text, p);
+}
+
+static void select_text(Fixture *f, const char *what) {
+	const int a = at(f, what);
+	select_range(f, a, a + (int)g_utf8_strlen(what, -1));
+	test_spin(5);
+}
+
+static void move(Fixture *f, GtkMovementStep step, int count) {
+	g_signal_emit_by_name(f->view, "move-cursor", step, count, FALSE);
+	test_spin(5);
+}
+
+static void backspace(Fixture *f) {
+	g_signal_emit_by_name(f->view, "backspace");
+	test_spin(5);
+}
+
+static void delete_from_caret(Fixture *f, GtkDeleteType type, int count) {
+	g_signal_emit_by_name(f->view, "delete-from-cursor", type, count);
+	test_spin(5);
+}
+
+static int line_height(Fixture *f, int offset) {
+	GtkTextIter i;
+	int y, h;
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &i, offset);
+	gtk_text_view_get_line_yrange(f->view, &i, &y, &h);
+	return h;
+}
+
+static void test_formatted_view(void) {
+	Fixture *f = fixture_new("# Title\nsome **bold** text\n* item");
+	place_caret(f, 0);
+	set_formatted(TRUE);
+	test_spin(20);
+	g_assert_true(has_style(f, 0, "hidden"));
+	g_assert_false(has_style(f, 2, "hidden"));
+	const int stars = at(f, "**");
+	g_assert_true(has_style(f, stars, "hidden") && has_style(f, stars + 1, "hidden"));
+	g_assert_false(has_style(f, stars + 2, "hidden"));
+	g_assert_true(has_style(f, at(f, "* item"), "bullet"));
+	// a caret never stands in hidden text: at the line start it goes after the markers
+	g_assert_cmpint(caret_of(f), ==, 2);
+	place_caret(f, 0);
+	test_spin(5);
+	g_assert_cmpint(caret_of(f), ==, 2);
+	// typing after the bold continues it, at once too
+	place_caret(f, at(f, " text"));
+	type(f, "er");
+	assert_text(f, "# Title\nsome **bolder** text\n* item");
+	// Right steps over the hidden markers and one character, Left back
+	move(f, GTK_MOVEMENT_VISUAL_POSITIONS, 1);
+	g_assert_cmpint(caret_of(f), ==, at(f, "text"));
+	move(f, GTK_MOVEMENT_VISUAL_POSITIONS, -1);
+	g_assert_cmpint(caret_of(f), ==, at(f, "** text"));
+	// deleting all the bold takes its markers
+	select_text(f, "bolder");
+	backspace(f);
+	assert_text(f, "# Title\nsome  text\n* item");
+	// Backspace at the item's text takes the bullet, at the heading's the heading
+	place_caret(f, at(f, "item"));
+	backspace(f);
+	assert_text(f, "# Title\nsome  text\nitem");
+	place_caret(f, 2);
+	backspace(f);
+	assert_text(f, "Title\nsome  text\nitem");
+	action(f, "undo");
+	assert_text(f, "# Title\nsome  text\nitem");
+	// the source again
+	set_formatted(FALSE);
+	test_spin(20);
+	g_assert_false(has_style(f, 0, "hidden"));
+	g_assert_true(has_style(f, 0, "marker"));
+	fixture_free(f);
+}
+
+static void test_formatted_up_and_down(void) {
+	const char *text = "# Title\n\ntext\n\n## Sub\n### Third\n\nend";
+	Fixture *f		 = formatted_new(text);
+	// the line starts, bottom up: end, the blank line, Third, Sub, the blank line, text, the blank line, Title
+	const int up[] = {32, 26, 18, 14, 9, 8, 2};
+	place_caret(f, (int)strlen(text) - 3);
+	for (gsize i = 0; i < G_N_ELEMENTS(up); i++) {
+		move(f, GTK_MOVEMENT_DISPLAY_LINES, -1);
+		g_assert_cmpint(caret_of(f), ==, up[i]);
+	}
+	for (gsize i = G_N_ELEMENTS(up) - 1; i-- > 0;) {
+		move(f, GTK_MOVEMENT_DISPLAY_LINES, 1);
+		g_assert_cmpint(caret_of(f), ==, up[i]);
+	}
+	// Left and Right all the way: each step moves, none is taken back
+	int steps = 0;
+	place_caret(f, (int)strlen(text));
+	for (int last = -1; caret_of(f) != last; steps++) {
+		last = caret_of(f);
+		move(f, GTK_MOVEMENT_VISUAL_POSITIONS, -1);
+	}
+	g_assert_cmpint(caret_of(f), ==, 2);
+	int back = 0;
+	for (int last = -1; caret_of(f) != last; back++) {
+		last = caret_of(f);
+		move(f, GTK_MOVEMENT_VISUAL_POSITIONS, 1);
+	}
+	g_assert_cmpint(caret_of(f), ==, (int)strlen(text));
+	g_assert_cmpint(back, ==, steps);
+	formatted_free(f);
+
+	// over a code block whose fences are hidden: they take no room, first, in the middle or last
+	f			   = formatted_new("```\nfirst\n```\nx\n\n```\ncode\n```\n\nlast\n\n```\nend\n```");
+	const int code = at(f, "code"), end = at(f, "end");
+	const int ups[] = {10, 9, 8, 6, 4, 3, 1}; // the lines: code starts further right, so the column may differ
+	g_assert_cmpint(line_height(f, 0), ==, 0);
+	g_assert_cmpint(line_height(f, code - 4), ==, 0);
+	g_assert_cmpint(line_height(f, code + 5), ==, 0);
+	g_assert_cmpint(line_height(f, end + 4), <=, 3);
+	g_assert_cmpint(line_height(f, end), >, 10);
+	place_caret(f, end);
+	for (gsize i = 0; i < G_N_ELEMENTS(ups); i++) {
+		move(f, GTK_MOVEMENT_DISPLAY_LINES, -1);
+		GtkTextIter it;
+		gtk_text_buffer_get_iter_at_offset(f->buffer, &it, caret_of(f));
+		g_assert_cmpint(gtk_text_iter_get_line(&it), ==, ups[i]);
+	}
+	formatted_free(f);
+}
+
+static void test_formatted_edits(void) {
+	Fixture *f = formatted_new("some **bold** and **more**");
+	// typing over a selection keeps its formatting; undo brings it back
+	select_text(f, "bold");
+	type(f, "x");
+	assert_text(f, "some **x** and **more**");
+	g_assert_cmpint(caret_of(f), ==, 8);
+	action(f, "undo");
+	assert_text(f, "some **bold** and **more**");
+	action(f, "redo");
+	assert_text(f, "some **x** and **more**");
+	// a selection from plain text into the bold: the bold's rest stays bold
+	select_range(f, 0, at(f, "re**"));
+	backspace(f);
+	assert_text(f, "**re**");
+	// Delete passes the hidden text, and takes the marks with the last of what they format
+	place_caret(f, 0);
+	delete_from_caret(f, GTK_DELETE_CHARS, 1);
+	assert_text(f, "**e**");
+	delete_from_caret(f, GTK_DELETE_CHARS, 1);
+	assert_text(f, "");
+	formatted_free(f);
+
+	f = formatted_new("one **two** three\n## four five");
+	// Ctrl+Right stops after the bold, Ctrl+Delete and Ctrl+Backspace take a word
+	place_caret(f, 0);
+	move(f, GTK_MOVEMENT_WORDS, 1);
+	g_assert_cmpint(caret_of(f), ==, 3);
+	move(f, GTK_MOVEMENT_WORDS, 1);
+	g_assert_cmpint(caret_of(f), ==, at(f, "** three"));
+	move(f, GTK_MOVEMENT_WORDS, -1);
+	delete_from_caret(f, GTK_DELETE_WORD_ENDS, 1);
+	assert_text(f, "one  three\n## four five");
+	place_caret(f, at(f, " five"));
+	delete_from_caret(f, GTK_DELETE_WORD_ENDS, -1);
+	assert_text(f, "one  three\n##  five");
+	// Delete at the end of a line joins the heading to it, without its marks
+	place_caret(f, at(f, "\n"));
+	delete_from_caret(f, GTK_DELETE_CHARS, 1);
+	g_autofree char *joined = view_text(f);
+	g_assert_null(strstr(joined, "#"));
+	assert_text(f, NULL);
+	formatted_free(f);
+
+	// Return with a selection, in a heading and in an item
+	f = formatted_new("- one two\n- three");
+	select_text(f, " two");
+	g_assert_true(key(f, GDK_KEY_Return, 0));
+	assert_text(f, "- one\n- \n- three");
+	// a command: its selection is put right too
+	select_text(f, "one");
+	action(f, "bold");
+	assert_text(f, "- **one**\n- \n- three");
+	action(f, "bold");
+	assert_text(f, "- one\n- \n- three");
+	// IME: what is committed goes to the caret as typing does
+	place_caret(f, 0);
+	type(f, "に");
+	assert_text(f, "- にone\n- \n- three");
+	formatted_free(f);
+}
+
+static void got_text(GObject *clipboard, GAsyncResult *result, gpointer data) {
+	*(char **)data = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(clipboard), result, NULL);
+}
+
+static char *clipboard_text(GdkClipboard *clipboard) {
+	char *text = NULL;
+	gdk_clipboard_read_text_async(clipboard, NULL, got_text, &text);
+	test_spin(30);
+	return text;
+}
+
+static void test_formatted_copy(void) {
+	Fixture *f				= formatted_new("a **b** [c](http://d.e)\n```\ncode\n```\nend");
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(f->view));
+	GdkClipboard *primary	= gtk_widget_get_primary_clipboard(GTK_WIDGET(f->view));
+	const char *all			= "a **b** [c](http://d.e)\n```\ncode\n```\nend";
+	select_range(f, 0, gtk_text_buffer_get_char_count(f->buffer));
+	test_spin(5);
+	g_signal_emit_by_name(f->view, "copy-clipboard");
+	g_autofree char *copied = clipboard_text(clipboard);
+	g_assert_cmpstr(copied, ==, all);
+	g_autofree char *selected = clipboard_text(primary);
+	g_assert_cmpstr(selected, ==, all);
+	// a middle click: the primary selection goes where it was
+	GtkTextIter end;
+	select_text(f, "**b**");
+	gtk_text_buffer_get_end_iter(f->buffer, &end);
+	gtk_text_buffer_paste_clipboard(f->buffer, primary, &end, TRUE);
+	test_spin(50);
+	assert_text(f, "a **b** [c](http://d.e)\n```\ncode\n```\nend**b**");
+	action(f, "undo");
+	select_range(f, 0, gtk_text_buffer_get_char_count(f->buffer));
+	test_spin(5);
+	g_signal_emit_by_name(f->view, "cut-clipboard");
+	assert_text(f, "");
+	g_autofree char *cut = clipboard_text(clipboard);
+	g_assert_cmpstr(cut, ==, all);
+	g_signal_emit_by_name(f->view, "paste-clipboard");
+	test_spin(50);
+	assert_text(f, all);
+	// pasted over a selection, one step of undo
+	select_text(f, "b");
+	gdk_clipboard_set_text(clipboard, "new");
+	g_signal_emit_by_name(f->view, "paste-clipboard");
+	test_spin(50);
+	assert_text(f, "a **new** [c](http://d.e)\n```\ncode\n```\nend");
+	action(f, "undo");
+	assert_text(f, all);
+	// GTK has the primary selection back in the source view
+	set_formatted(FALSE);
+	select_text(f, "code");
+	g_autofree char *source = clipboard_text(primary);
+	g_assert_cmpstr(source, ==, "code");
+	fixture_free(f);
+}
+
+static GtkWidget *button_in(GtkWidget *w, const char *label) {
+	if (GTK_IS_BUTTON(w) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), label))
+		return w;
+	for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+		GtkWidget *found = button_in(c, label);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static GtkWidget *entry_in(GtkWidget *w) {
+	if (GTK_IS_ENTRY(w))
+		return w;
+	for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+		GtkWidget *found = entry_in(c);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static void test_formatted_replace(void) {
+	Fixture *f			 = formatted_new("bold **bold** x [bold](http://bold.org) b**ol**d");
+	BerestaFindBar *find = BERESTA_FIND_BAR(find_bar_in(GTK_WIDGET(f->editor)));
+	select_range(f, 0, 4);
+	action(f, "find-selection");
+	beresta_find_bar_open(find, TRUE);
+	gtk_editable_set_text(GTK_EDITABLE(entry_in(GTK_WIDGET(find))), "new");
+	test_spin(100); // the bar counts the matches when idle
+	g_signal_emit_by_name(button_in(GTK_WIDGET(find), C_("Editor", "Replace")), "clicked");
+	assert_text(f, "new **bold** x [bold](http://bold.org) b**ol**d");
+	// the hidden address is not touched
+	g_signal_emit_by_name(button_in(GTK_WIDGET(find), C_("Editor", "Replace All")), "clicked");
+	g_autofree char *text = view_text(f);
+	g_assert_true(g_str_has_prefix(text, "new **new** x [new](http://bold.org) new"));
+	assert_text(f, NULL);
+	// with nothing: the marks go with what they format
+	gtk_editable_set_text(GTK_EDITABLE(entry_in(GTK_WIDGET(find))), "");
+	select_range(f, 0, 3);
+	action(f, "find-selection");
+	g_signal_emit_by_name(button_in(GTK_WIDGET(find), C_("Editor", "Replace All")), "clicked");
+	g_autofree char *left = view_text(f);
+	g_assert_null(strstr(left, "new"));
+	g_assert_null(strstr(left, "*"));
+	assert_text(f, NULL);
+	beresta_find_bar_close(find);
+	formatted_free(f);
+}
+
+static void test_formatted_two_views(void) {
+	Fixture *f				  = formatted_new("a **b** c");
+	BerestaEditorView *second = BERESTA_EDITOR_VIEW(beresta_editor_view_new(f->t->library, TRUE));
+	GtkWindow *window		  = GTK_WINDOW(gtk_window_new());
+	gtk_window_set_child(window, GTK_WIDGET(second));
+	gtk_window_present(window);
+	beresta_editor_view_set_note(second, f->id);
+	GtkTextBuffer *other = gtk_text_view_get_buffer(beresta_editor_view_get_text_view(second));
+	GtkTextIter i;
+	gtk_text_buffer_get_iter_at_offset(other, &i, 5);
+	gtk_text_buffer_place_cursor(other, &i);
+	test_spin(10);
+	select_text(f, "b");
+	type(f, "word");
+	test_spin(20);
+	GtkTextIter s, e;
+	gtk_text_buffer_get_bounds(other, &s, &e);
+	g_autofree char *seen = gtk_text_buffer_get_text(other, &s, &e, TRUE);
+	g_assert_cmpstr(seen, ==, "a **word** c");
+	GtkTextTag *hidden = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(other), "beresta-style-hidden");
+	gtk_text_buffer_get_iter_at_offset(other, &i, 8);
+	g_assert_true(gtk_text_iter_has_tag(&i, hidden));
+	// both follow the switch at once
+	set_formatted(FALSE);
+	gtk_text_buffer_get_iter_at_offset(other, &i, 8);
+	g_assert_false(gtk_text_iter_has_tag(&i, hidden));
+	g_assert_false(has_style(f, 8, "hidden"));
+	gtk_window_destroy(window);
+	test_spin(10);
+	fixture_free(f);
+}
+
+static void test_formatted_attachment(void) {
+	const char *link	  = "![a.png](blob:00112233445566778899aabbccddeeff)";
+	g_autofree char *text = g_strdup_printf("# %s\nx **%s** y", link, link);
+	Fixture *f			  = formatted_new(text);
+	const int n = (int)strlen(link), first = 2, second = first + n + 5;
+	test_spin(100);
+	// the caret passes hidden text and link, both ways, and never gets stuck
+	place_caret(f, 0);
+	test_spin(5);
+	g_assert_cmpint(caret_of(f), ==, first);
+	move(f, GTK_MOVEMENT_VISUAL_POSITIONS, 1);
+	g_assert_cmpint(caret_of(f), ==, first + n);
+	place_caret(f, second - 2);
+	move(f, GTK_MOVEMENT_VISUAL_POSITIONS, 1);
+	g_assert_cmpint(caret_of(f), ==, second + n);
+	move(f, GTK_MOVEMENT_VISUAL_POSITIONS, -1);
+	g_assert_cmpint(caret_of(f), <=, second);
+	// Backspace after it takes the whole link and its bold
+	place_caret(f, second + n);
+	backspace(f);
+	g_autofree char *left = g_strdup_printf("# %s\nx  y", link);
+	assert_text(f, left);
+	formatted_free(f);
+}
+
+static void test_formatted_blocks(void) {
+	Fixture *f = formatted_new("> quote\n\n- a\n  - b\n- [ ] c\n\n| x | **y** |\n| --- | --- |\n| 😀 | 2 |\n\nset\n===\n\n---\n\n```\n```");
+	g_assert_true(has_style(f, 0, "hidden") && has_style(f, 1, "hidden"));
+	g_assert_true(has_style(f, at(f, "- a"), "dash") && has_style(f, at(f, "- b"), "dash"));
+	g_assert_true(has_style(f, at(f, "- [ ]"), "hidden"));
+	g_assert_false(has_style(f, at(f, "[ ]"), "hidden"));
+	g_assert_true(has_style(f, at(f, "| x"), "clear"));
+	g_assert_cmpint(line_height(f, at(f, "| ---")), ==, 0);
+	g_assert_cmpint(line_height(f, at(f, "===")), ==, 0);
+	g_assert_false(has_style(f, at(f, "---\n\n```"), "hidden"));
+	// an empty code block shows its fences
+	g_assert_false(has_style(f, at(f, "```"), "hidden") || has_style(f, at(f, "```"), "marker"));
+	// a click on the checkbox after hidden text
+	GtkTextIter box;
+	GdkRectangle r;
+	int x, y;
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &box, at(f, " ] c"));
+	gtk_text_view_get_cursor_locations(f->view, &box, &r, NULL);
+	gtk_text_view_buffer_to_window_coords(f->view, GTK_TEXT_WINDOW_WIDGET, r.x + 1, r.y + r.height / 2, &x, &y);
+	g_assert_cmpint(beresta_text_view_checkbox_at(BERESTA_TEXT_VIEW(f->view), x, y), ==, at(f, "[ ]"));
+	// Tab in the table: the next cell
+	place_caret(f, at(f, "x"));
+	test_spin(5);
+	g_assert_true(key(f, GDK_KEY_Tab, 0));
+	type(f, "z");
+	assert_text(f, NULL);
+	g_autofree char *text = view_text(f);
+	g_assert_nonnull(strstr(text, "**yz**"));
+	formatted_free(f);
+}
+
+
 /* ==== paste ==== */
 
 static void test_separated_table(void) {
@@ -818,6 +1287,15 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/two-views", test_two_views);
 	g_test_add_func("/editor/link-targets", test_link_targets);
 	g_test_add_func("/editor/find-and-replace", test_find_and_replace);
+	g_test_add_func("/editor/formatted-view", test_formatted_view);
+	g_test_add_func("/editor/formatted-up-and-down", test_formatted_up_and_down);
+	g_test_add_func("/editor/formatted-edits", test_formatted_edits);
+	g_test_add_func("/editor/formatted-copy", test_formatted_copy);
+	g_test_add_func("/editor/formatted-replace", test_formatted_replace);
+	g_test_add_func("/editor/formatted-two-views", test_formatted_two_views);
+	g_test_add_func("/editor/formatted-attachment", test_formatted_attachment);
+	g_test_add_func("/editor/formatted-blocks", test_formatted_blocks);
+	g_test_add_func("/editor/formatted-mirror-random", test_formatted_mirror_random);
 	g_test_add_func("/editor/separated-table", test_separated_table);
 	g_test_add_func("/editor/paste-text", test_paste_text);
 	g_test_add_func("/editor/paste-flow", test_paste_flow);

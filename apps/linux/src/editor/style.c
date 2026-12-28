@@ -12,6 +12,8 @@
 #define SIG_STYLES ((1ull << BERESTA_STYLE_N) - 1)
 #define SIG_SPACING 40
 #define SIG_UNKNOWN (1ull << 63)
+#define BIT(style) (1ull << (style))
+#define SIG_UNSEEN (BIT(BERESTA_STYLE_CLEAR) | BIT(BERESTA_STYLE_COLLAPSED) | BIT(BERESTA_STYLE_HIDDEN))
 #define SPACING_OF(sig) ((guint)(((sig) >> SIG_SPACING) & 0xffff))
 
 static const double heading_scale[] = {1.6, 1.35, 1.18, 1.05, 1.0, 1.0};
@@ -41,6 +43,11 @@ static const char *const tag_names[BERESTA_STYLE_N] = {
 		"rule",
 		"task",
 		"task-checked",
+		"clear",
+		"bullet",
+		"dash",
+		"collapsed",
+		"hidden",
 };
 
 struct _BerestaEditorStyle {
@@ -54,12 +61,13 @@ struct _BerestaEditorStyle {
 	GArray *spacing_values;		// int, Pango units
 	GHashTable *spacing_of;		// "r<cluster>" / "b<cluster>" (bold) -> int spacing
 	gboolean applying;			// our own tag changes (apply-tag from elsewhere marks text unknown)
+	gboolean formatted;			// the "formatted-view" setting
 	int size;					// px
 	char *family, *mono;		// the system's document and monospace fonts
 	BerestaEditorColors colors; // as the tags have them
 	GCallback changed;
 	gpointer data;
-	gulong settings_handler;
+	gulong settings_handlers[2];
 	gulong manager_handlers[5];
 	gulong apply_handler;
 	guint idle;
@@ -176,6 +184,10 @@ static void retune(BerestaEditorStyle *self) {
 	g_object_set(t[BERESTA_STYLE_RULE], "foreground-rgba", &c->tertiary, NULL);
 	g_object_set(t[BERESTA_STYLE_TASK], "foreground-rgba", &clear, NULL);
 	g_object_set(t[BERESTA_STYLE_TASK_CHECKED], "foreground-rgba", &clear, NULL);
+	g_object_set(t[BERESTA_STYLE_CLEAR], "foreground-rgba", &clear, NULL);
+	g_object_set(t[BERESTA_STYLE_COLLAPSED], "foreground-rgba", &clear, "size-points", 1.0, "line-height", 1.0, "pixels-above-lines", 0,
+			"pixels-below-lines", 0, NULL);
+	g_object_set(t[BERESTA_STYLE_HIDDEN], "invisible", TRUE, NULL);
 }
 
 // the fonts as the system and the settings have them now; TRUE if they changed
@@ -213,6 +225,14 @@ static void fonts_changed(BerestaEditorStyle *self) {
 }
 
 static void on_font_setting(GSettings *settings, const char *key, BerestaEditorStyle *self) { fonts_changed(self); }
+
+static void on_formatted_setting(GSettings *settings, const char *key, BerestaEditorStyle *self) {
+	const gboolean formatted = g_settings_get_boolean(settings, "formatted-view");
+	if (formatted == self->formatted)
+		return;
+	self->formatted = formatted;
+	notify_changed(self);
+}
 
 static void on_manager_fonts(AdwStyleManager *sm, GParamSpec *pspec, BerestaEditorStyle *self) { fonts_changed(self); }
 
@@ -274,18 +294,20 @@ BerestaEditorStyle *beresta_editor_style_new(GtkTextView *view, GCallback change
 		self->tags[i]		  = gtk_text_buffer_create_tag(self->buffer, name, NULL);
 	}
 	self->no_spelling = gtk_text_buffer_create_tag(self->buffer, "gtksourceview:context-classes:no-spell-check", NULL);
+	self->formatted	  = g_settings_get_boolean(beresta_settings(), "formatted-view");
 	read_fonts(self);
 	self->colors = compute_colors(self);
 	retune(self);
 
-	self->apply_handler		  = g_signal_connect(self->buffer, "apply-tag", G_CALLBACK(on_apply_tag), self);
-	self->settings_handler	  = g_signal_connect(beresta_settings(), "changed::font-size", G_CALLBACK(on_font_setting), self);
-	AdwStyleManager *sm		  = adw_style_manager_get_default();
-	self->manager_handlers[0] = g_signal_connect(sm, "notify::document-font-name", G_CALLBACK(on_manager_fonts), self);
-	self->manager_handlers[1] = g_signal_connect(sm, "notify::monospace-font-name", G_CALLBACK(on_manager_fonts), self);
-	self->manager_handlers[2] = g_signal_connect(sm, "notify::accent-color-rgba", G_CALLBACK(on_manager_colors), self);
-	self->manager_handlers[3] = g_signal_connect(sm, "notify::dark", G_CALLBACK(on_manager_colors), self);
-	self->manager_handlers[4] = g_signal_connect(sm, "notify::high-contrast", G_CALLBACK(on_manager_colors), self);
+	self->apply_handler		   = g_signal_connect(self->buffer, "apply-tag", G_CALLBACK(on_apply_tag), self);
+	self->settings_handlers[0] = g_signal_connect(beresta_settings(), "changed::font-size", G_CALLBACK(on_font_setting), self);
+	self->settings_handlers[1] = g_signal_connect(beresta_settings(), "changed::formatted-view", G_CALLBACK(on_formatted_setting), self);
+	AdwStyleManager *sm		   = adw_style_manager_get_default();
+	self->manager_handlers[0]  = g_signal_connect(sm, "notify::document-font-name", G_CALLBACK(on_manager_fonts), self);
+	self->manager_handlers[1]  = g_signal_connect(sm, "notify::monospace-font-name", G_CALLBACK(on_manager_fonts), self);
+	self->manager_handlers[2]  = g_signal_connect(sm, "notify::accent-color-rgba", G_CALLBACK(on_manager_colors), self);
+	self->manager_handlers[3]  = g_signal_connect(sm, "notify::dark", G_CALLBACK(on_manager_colors), self);
+	self->manager_handlers[4]  = g_signal_connect(sm, "notify::high-contrast", G_CALLBACK(on_manager_colors), self);
 	return self;
 }
 
@@ -293,7 +315,8 @@ void beresta_editor_style_free(BerestaEditorStyle *self) {
 	if (!self)
 		return;
 	g_clear_handle_id(&self->idle, g_source_remove);
-	g_clear_signal_handler(&self->settings_handler, beresta_settings());
+	for (guint i = 0; i < G_N_ELEMENTS(self->settings_handlers); i++)
+		g_clear_signal_handler(&self->settings_handlers[i], beresta_settings());
 	AdwStyleManager *sm = adw_style_manager_get_default();
 	for (guint i = 0; i < G_N_ELEMENTS(self->manager_handlers); i++)
 		g_clear_signal_handler(&self->manager_handlers[i], sm);
@@ -318,14 +341,24 @@ void beresta_editor_style_inserted(BerestaEditorStyle *self, int pos, int n) {
 	// GTK gives inserted text the tags both its neighbours have (apply-tag says nothing): typed
 	// between two attachment links it would keep their markup's colour, which no span asks
 	// to remove. Between two tagged characters it is applied afresh
-	const guint64 *was	= (const guint64 *)self->have->data;
-	const gboolean both = pos > 0 && pos < (int)old && was[pos - 1] && was[pos];
+	const guint64 *was	 = (const guint64 *)self->have->data;
+	const gboolean both	 = pos > 0 && pos < (int)old && was[pos - 1] && was[pos];
+	const guint64 unseen = both ? was[pos - 1] & was[pos] & SIG_UNSEEN : 0;
 	g_array_set_size(self->have, old + (guint)n);
 	guint64 *have = (guint64 *)self->have->data;
 	memmove(have + pos + n, have + pos, (old - (guint)pos) * sizeof *have);
 	// otherwise the text the buffer inserts has no tags (apply-tag says when it came with some)
 	for (int i = pos; i < pos + n; i++)
 		have[i] = both ? SIG_UNKNOWN : 0;
+	if (!unseen)
+		return;
+	// what is typed between hidden markup shows at once, not when its spans come
+	GtkTextIter s, e;
+	gtk_text_buffer_get_iter_at_offset(self->buffer, &s, pos);
+	gtk_text_buffer_get_iter_at_offset(self->buffer, &e, pos + n);
+	for (int k = 0; k < BERESTA_STYLE_N; k++)
+		if (unseen & (1ull << k))
+			gtk_text_buffer_remove_tag(self->buffer, self->tags[k], &s, &e);
 }
 
 void beresta_editor_style_deleted(BerestaEditorStyle *self, int pos, int n) {
@@ -348,6 +381,8 @@ const BerestaEditorColors *beresta_editor_style_colors(BerestaEditorStyle *self)
 
 int beresta_editor_style_font_size(BerestaEditorStyle *self) { return self->size; }
 
+gboolean beresta_editor_style_formatted(BerestaEditorStyle *self) { return self->formatted; }
+
 
 /* ==== tables: wide glyphs in whole cells ==== */
 
@@ -360,6 +395,13 @@ static gboolean extends_cluster(gunichar c) {
 
 static gboolean regional_indicator(gunichar c) { return c >= 0x1F1E6 && c <= 0x1F1FF; }
 
+static PangoFontDescription *table_font(BerestaEditorStyle *self) {
+	PangoFontDescription *fd = pango_font_description_new();
+	pango_font_description_set_family(fd, self->mono);
+	pango_font_description_set_size(fd, (int)lround(round(self->size * 0.9) * 0.75 * PANGO_SCALE));
+	return fd;
+}
+
 // the letter spacing that makes a cluster a whole number of cells of the table's font: the "0"
 // is a cell (macOS: a difference of more than 0.25 pt)
 static int cluster_spacing(BerestaEditorStyle *self, const char *cluster, gsize len, gboolean bold) {
@@ -368,9 +410,7 @@ static int cluster_spacing(BerestaEditorStyle *self, const char *cluster, gsize 
 	if (g_hash_table_lookup_extended(self->spacing_of, key, NULL, &value))
 		return GPOINTER_TO_INT(value);
 	PangoLayout *layout		 = pango_layout_new(gtk_widget_get_pango_context(GTK_WIDGET(self->view)));
-	PangoFontDescription *fd = pango_font_description_new();
-	pango_font_description_set_family(fd, self->mono);
-	pango_font_description_set_size(fd, (int)lround(round(self->size * 0.9) * 0.75 * PANGO_SCALE));
+	PangoFontDescription *fd = table_font(self);
 	if (bold)
 		pango_font_description_set_weight(fd, PANGO_WEIGHT_BOLD);
 	pango_layout_set_font_description(layout, fd);
@@ -391,6 +431,24 @@ static int cluster_spacing(BerestaEditorStyle *self, const char *cluster, gsize 
 	}
 	g_hash_table_insert(self->spacing_of, g_steal_pointer(&key), GINT_TO_POINTER(spacing));
 	return spacing;
+}
+
+// the width of n cells of the table's font
+static int cells_width(BerestaEditorStyle *self, int n) {
+	gpointer value;
+	if (!g_hash_table_lookup_extended(self->spacing_of, "cell", NULL, &value)) {
+		g_autoptr(PangoLayout) layout = pango_layout_new(gtk_widget_get_pango_context(GTK_WIDGET(self->view)));
+		PangoFontDescription *fd	  = table_font(self);
+		pango_layout_set_font_description(layout, fd);
+		pango_font_description_free(fd);
+		// a run of them: one is rounded
+		pango_layout_set_text(layout, "0000000000", -1);
+		int width = 0;
+		pango_layout_get_size(layout, &width, NULL);
+		value = GINT_TO_POINTER(width / 10);
+		g_hash_table_insert(self->spacing_of, g_strdup("cell"), value);
+	}
+	return GPOINTER_TO_INT(value) * n;
 }
 
 static guint spacing_index(BerestaEditorStyle *self, int spacing) {
@@ -455,6 +513,108 @@ static void table_spacing(BerestaEditorStyle *self, guint64 *want, int len) {
 }
 
 
+/* ==== the formatted view: what is hidden ==== */
+
+// the width of what is drawn in place of a list marker, in Pango units
+static int mark_width(BerestaEditorStyle *self, const char *mark) {
+	gpointer value;
+	if (g_hash_table_lookup_extended(self->spacing_of, mark, NULL, &value))
+		return GPOINTER_TO_INT(value);
+	PangoLayout *layout = gtk_widget_create_pango_layout(GTK_WIDGET(self->view), mark);
+	int width			= 0;
+	pango_layout_get_size(layout, &width, NULL);
+	g_object_unref(layout);
+	g_hash_table_insert(self->spacing_of, g_strdup(mark), GINT_TO_POINTER(width));
+	return width;
+}
+
+// a list marker: hidden, and the space after it is wider by the "•" or "–" the view draws there.
+// (Clear text would show through under a selection: GTK draws that in its own colour)
+static void hide_marker(BerestaEditorStyle *self, guint64 *want, const gunichar *text, int len, int a, int b, BerestaStyle style) {
+	for (int k = a; k < b; k++)
+		want[k] |= BIT(style);
+	if (a + 1 >= b || text[a + 1] != ' ' || b >= len || text[b] == '\n') {
+		// no space to widen, or one that ends its line (Pango takes letter spacing off there)
+		want[a] |= BIT(BERESTA_STYLE_CLEAR);
+		return;
+	}
+	want[a] |= BIT(BERESTA_STYLE_HIDDEN);
+	int width = mark_width(self, style == BERESTA_STYLE_BULLET ? "•" : "–");
+	// at the start of a line Pango takes off the half of the spacing that would go before the text
+	int first = a;
+	while (first > 0 && text[first - 1] != '\n' && (want[first - 1] & BIT(BERESTA_STYLE_HIDDEN)))
+		first--;
+	if (first == 0 || text[first - 1] == '\n')
+		width *= 2;
+	want[a + 1] |= (guint64)spacing_index(self, width) << SIG_SPACING;
+}
+
+// the hidden lines: whole lines of the buffer, each with its own line break (style.h)
+static void hide_lines(guint64 *want, const guint8 *line, const gunichar *text, int len) {
+	const guint64 hidden = BIT(BERESTA_STYLE_HIDDEN);
+	for (int a = 0; a < len;) {
+		int b		 = a;
+		gboolean all = TRUE, any = FALSE;
+		for (; b < len && text[b] != '\n'; b++) {
+			all = all && (want[b] & hidden);
+			any = any || line[b];
+		}
+		const gboolean whole = all && any;
+		if (b < len) {
+			if (whole)
+				want[b] |= hidden;
+			else
+				want[b] &= ~hidden;
+		} else if (whole) {
+			// the last line has no break to hide, and GTK gives it a line's height all the same
+			for (int k = a; k < b; k++)
+				want[k] = (want[k] & ~hidden) | BIT(BERESTA_STYLE_COLLAPSED);
+		}
+		a = b + 1;
+	}
+}
+
+// the columns stay in line: what a cell hides is made up for by the space before its pipe
+static void pad_cells(BerestaEditorStyle *self, guint64 *want, const gunichar *text, int len) {
+	int cells = 0;
+	for (int i = 0; i < len; i++) {
+		if (!(want[i] & BIT(BERESTA_STYLE_TABLE)) || text[i] == '\n')
+			cells = 0;
+		else if (want[i] & BIT(BERESTA_STYLE_HIDDEN))
+			cells += g_unichar_iszerowidth(text[i]) ? 0 : g_unichar_iswide(text[i]) ? 2 : 1;
+		else if (want[i] & BIT(BERESTA_STYLE_CLEAR)) { // a pipe
+			if (cells && i > 0 && text[i - 1] == ' ' && !(want[i - 1] & BIT(BERESTA_STYLE_HIDDEN)) && !SPACING_OF(want[i - 1]))
+				want[i - 1] |= (guint64)spacing_index(self, cells_width(self, cells)) << SIG_SPACING;
+			cells = 0;
+		}
+	}
+}
+
+static void hide(BerestaEditorStyle *self, guint64 *want, const gunichar *text, int len, const struct brs_concealed_t *hidden, size_t n) {
+	guint8 *line = g_new0(guint8, (gsize)len);
+	for (size_t i = 0; i < n; i++) {
+		const int a = (int)MIN(hidden[i].start, (size_t)len), b = (int)MIN(hidden[i].end, (size_t)len);
+		if (hidden[i].kind != BRS_CONCEAL_HIDE && hidden[i].kind != BRS_CONCEAL_LINE)
+			continue;
+		for (int k = a; k < b; k++)
+			want[k] |= BIT(BERESTA_STYLE_HIDDEN);
+		if (hidden[i].kind == BRS_CONCEAL_LINE)
+			memset(line + a, 1, (gsize)(b - a));
+	}
+	pad_cells(self, want, text, len);
+	hide_lines(want, line, text, len);
+	g_free(line);
+	for (size_t i = 0; i < n; i++) {
+		const int a = (int)MIN(hidden[i].start, (size_t)len), b = (int)MIN(hidden[i].end, (size_t)len);
+		if (a < b && (hidden[i].kind == BRS_CONCEAL_BULLET || hidden[i].kind == BRS_CONCEAL_DASH))
+			hide_marker(self, want, text, len, a, b, hidden[i].kind == BRS_CONCEAL_BULLET ? BERESTA_STYLE_BULLET : BERESTA_STYLE_DASH);
+		else if (hidden[i].kind == BRS_CONCEAL_BOX)
+			for (int k = a; k < b; k++)
+				want[k] |= BIT(BERESTA_STYLE_CLEAR); // the box is drawn
+	}
+}
+
+
 /* ==== applying ==== */
 
 static int style_of(const struct brs_span_t *span) {
@@ -506,7 +666,7 @@ static int style_of(const struct brs_span_t *span) {
 // text the spell checker leaves alone: not words of a language
 #define SIG_NO_SPELLING                                                                                                                    \
 	((1ull << BERESTA_STYLE_CODE) | (1ull << BERESTA_STYLE_CODE_BLOCK) | (1ull << BERESTA_STYLE_LINK) | (1ull << BERESTA_STYLE_HASHTAG) |  \
-			(1ull << BERESTA_STYLE_HTML))
+			(1ull << BERESTA_STYLE_HTML) | (1ull << BERESTA_STYLE_BULLET) | (1ull << BERESTA_STYLE_DASH) | SIG_UNSEEN)
 
 static void change_run(BerestaEditorStyle *self, GtkTextIter *s, GtkTextIter *e, guint64 from, guint64 to) {
 	const gboolean unknown = (from & SIG_UNKNOWN) != 0;
@@ -532,7 +692,8 @@ static void change_run(BerestaEditorStyle *self, GtkTextIter *s, GtkTextIter *e,
 		gtk_text_buffer_apply_tag(self->buffer, self->spacing_tags->pdata[is - 1], s, e);
 }
 
-void beresta_editor_style_apply(BerestaEditorStyle *self, const struct brs_span_t *spans, size_t n) {
+void beresta_editor_style_apply(BerestaEditorStyle *self, const struct brs_span_t *spans, size_t n, const struct brs_concealed_t *hidden,
+		size_t hidden_n) {
 	const int len = gtk_text_buffer_get_char_count(self->buffer);
 	if ((int)self->have->len != len) {
 		// never expected (every edit is told): start afresh
@@ -542,16 +703,37 @@ void beresta_editor_style_apply(BerestaEditorStyle *self, const struct brs_span_
 	}
 	if (!len)
 		return;
-	guint64 *want = g_new0(guint64, (gsize)len);
+	guint64 *want  = g_new0(guint64, (gsize)len);
+	gunichar *text = NULL;
+	if (self->formatted) {
+		GtkTextIter s, e;
+		gtk_text_buffer_get_bounds(self->buffer, &s, &e);
+		g_autofree char *utf8 = gtk_text_buffer_get_slice(self->buffer, &s, &e, TRUE);
+		text				  = g_utf8_to_ucs4_fast(utf8, -1, NULL);
+	}
 	for (size_t i = 0; i < n; i++) {
 		const int style = style_of(&spans[i]);
 		if (style < 0)
 			continue;
 		const size_t a = MIN(spans[i].start, (size_t)len), b = MIN(spans[i].end, (size_t)len);
+		if (text && (style == BERESTA_STYLE_MARKER || style == BERESTA_STYLE_TABLE_DELIM)) {
+			// the markers that are not hidden (the fences of an empty block) look like text, the
+			// pipes of a table give way to its grid
+			for (size_t k = a; k < b; k++)
+				if (text[k] == '|' && (want[k] & BIT(BERESTA_STYLE_TABLE)))
+					want[k] |= BIT(BERESTA_STYLE_CLEAR);
+			continue;
+		}
 		for (size_t k = a; k < b; k++)
 			want[k] |= 1ull << style;
+		if (text && style == BERESTA_STYLE_RULE)
+			for (size_t k = a; k < b; k++)
+				want[k] |= BIT(BERESTA_STYLE_CLEAR);
 	}
 	table_spacing(self, want, len);
+	if (text)
+		hide(self, want, text, len, hidden, hidden_n);
+	g_free(text);
 
 	guint64 *have  = (guint64 *)self->have->data;
 	self->applying = TRUE;

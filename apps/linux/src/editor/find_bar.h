@@ -35,6 +35,10 @@ gboolean beresta_find_bar_find(BerestaFindBar *self, gboolean backward);
 gboolean beresta_find_bar_use_selection(BerestaFindBar *self);
 // replacing is off in a note that cannot be edited
 void beresta_find_bar_set_editable(BerestaFindBar *self, gboolean editable);
+// the formatted view: the core makes the replacements, from the last match to the first (func NULL:
+// the bar edits the buffer itself). FALSE: it could not, no more of them
+typedef gboolean (*BerestaReplaceFunc)(gpointer data, int start, int end, const char *with);
+void beresta_find_bar_set_replace_func(BerestaFindBar *self, BerestaReplaceFunc func, gpointer data);
 // the search text ("" if none)
 const char *beresta_find_bar_get_text(BerestaFindBar *self);
 

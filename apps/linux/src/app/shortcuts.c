@@ -35,6 +35,7 @@ static GtkShortcutsWindow *build(void) {
 			{C_("Menu", "Keyboard Shortcuts"), "app.shortcuts"},
 			{C_("Window", "Main Menu"), NULL, "F10"},
 			{C_("Menu", "Show Sidebar"), "win.toggle-sidebar"},
+			{C_("Menu", "Hide Markdown"), NULL, "<Ctrl>slash"}, // (without the keypad's, which looks the same)
 			{C_("Menu", "Enter Full Screen"), "win.fullscreen"},
 			{C_("Menu", "Close"), "win.close"},
 			{C_("App", "Quit"), "app.quit"},

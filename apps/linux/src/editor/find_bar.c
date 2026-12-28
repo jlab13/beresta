@@ -14,6 +14,8 @@ struct _BerestaFindBar {
 	GtkWidget *replace_row;
 	GtkEntry *replacement;
 	GtkWidget *replace_button, *replace_all_button;
+	BerestaReplaceFunc replace;
+	gpointer replace_data;
 	gboolean editable;
 	gboolean closing;
 };
@@ -108,11 +110,33 @@ static void on_replace(GtkWidget *button, BerestaFindBar *self) {
 	}
 	const char *with = gtk_editable_get_text(GTK_EDITABLE(self->replacement));
 	g_signal_emit(self, signals[SIGNAL_REPLACE_BEGIN], 0);
-	gboolean ok = gtk_source_search_context_replace(self->context, &s, &e, with, -1, NULL);
+	gboolean ok = FALSE;
+	if (self->replace)
+		self->replace(self->replace_data, gtk_text_iter_get_offset(&s), gtk_text_iter_get_offset(&e), with);
+	else
+		ok = gtk_source_search_context_replace(self->context, &s, &e, with, -1, NULL);
 	g_signal_emit(self, signals[SIGNAL_REPLACE_END], 0);
-	if (ok) {
+	if (ok)
 		gtk_text_buffer_place_cursor(buffer, &e);
+	if (ok || self->replace)
 		beresta_find_bar_find(self, FALSE);
+}
+
+static void replace_all(BerestaFindBar *self, const char *with) {
+	g_autoptr(GArray) found = g_array_new(FALSE, FALSE, sizeof(int[2]));
+	GtkTextIter at, s, e;
+	gboolean wrapped = FALSE;
+	gtk_text_buffer_get_start_iter(self->buffer, &at);
+	while (gtk_source_search_context_forward(self->context, &at, &s, &e, &wrapped) && !wrapped) {
+		const int match[2] = {gtk_text_iter_get_offset(&s), gtk_text_iter_get_offset(&e)};
+		g_array_append_val(found, match);
+		at = e;
+	}
+	// the last first: the places of the others stay
+	for (guint i = found->len; i-- > 0;) {
+		const int *match = (const int *)found->data + 2 * i;
+		if (!self->replace(self->replace_data, match[0], match[1], with))
+			break;
 	}
 }
 
@@ -121,7 +145,10 @@ static void on_replace_all(GtkWidget *button, BerestaFindBar *self) {
 		return;
 	const char *with = gtk_editable_get_text(GTK_EDITABLE(self->replacement));
 	g_signal_emit(self, signals[SIGNAL_REPLACE_BEGIN], 0);
-	gtk_source_search_context_replace_all(self->context, with, -1, NULL);
+	if (self->replace)
+		replace_all(self, with);
+	else
+		gtk_source_search_context_replace_all(self->context, with, -1, NULL);
 	g_signal_emit(self, signals[SIGNAL_REPLACE_END], 0);
 	update_count(self);
 }
@@ -268,6 +295,11 @@ void beresta_find_bar_set_editable(BerestaFindBar *self, gboolean editable) {
 	gtk_widget_set_sensitive(self->replace_button, editable);
 	gtk_widget_set_sensitive(self->replace_all_button, editable);
 	gtk_widget_set_sensitive(GTK_WIDGET(self->replacement), editable);
+}
+
+void beresta_find_bar_set_replace_func(BerestaFindBar *self, BerestaReplaceFunc func, gpointer data) {
+	self->replace	   = func;
+	self->replace_data = data;
 }
 
 const char *beresta_find_bar_get_text(BerestaFindBar *self) {
