@@ -12,9 +12,10 @@ Relay — це Cloudflare Worker (`relay/`), який користувач ро�
 
 Кожен запит, зокрема WebSocket-upgrade, несе заголовок `Authorization: Bearer <secret>`
 (назва схеми без огляду на регістр). `<secret>` — секрет Worker'а (`RELAY_SECRET`): щонайменше
-16 символів без пробілів; `deploy.sh` генерує 43 символи base64url. Секрети порівнюються за
-сталий час (SHA-256 обох, потім `crypto.subtle.timingSafeEqual`). Без заголовка чи з іншим
-секретом відповідь `401` з `WWW-Authenticate: Bearer`, і це перевіряється раніше за маршрут: без
+16 символів без пробілів. Beresta бере за нього 64 hex-цифри підключа майстер-ключа бібліотеки
+(`brs_lib_relay_secret`, `beresta relay-secret`), і лише такий приймає `deploy.sh`. Секрети
+порівнюються за сталий час (SHA-256 обох, потім `crypto.subtle.timingSafeEqual`). Без заголовка чи
+з іншим секретом відповідь `401` з `WWW-Authenticate: Bearer`, і це перевіряється раніше за маршрут: без
 секрету не можна дізнатися навіть, чи існує шлях.
 
 Worker без `RELAY_SECRET` (або з коротшим) чи з хибним `PREFIX` відповідає `503` на все.
@@ -131,7 +132,8 @@ design.md §8):
 ## Клієнт (`src/transport`)
 
 - URI `relays://<host>[:<port>]` → `https://<host>`, `relay://` → `http://` (лише для локальних
-  тестів); секрет — зі змінної `BERESTA_RELAY_SECRET`.
+  тестів); секрет — `brs_lib_relay_secret` бібліотеки, а якщо задано змінну
+  `BERESTA_RELAY_SECRET`, то з неї.
 - Секрет іде в кожному запиті, тож відкритим `http://` клієнт ходить лише на loopback
   (`localhost`, `127.0.0.0/8`, `[::1]`); інший хост через `relay://` — `BRS_ERR_INVALID`, хіба що
   URI явно каже `?insecure=1` (довірена локальна мережа). Те саме для `webdav://`.
@@ -156,8 +158,8 @@ design.md §8):
   `get(key, {onlyIf: {etagDoesNotMatch: etag}})` при збігу повертає об'єкт без `body` («returns an R2Object with
   body undefined»). Що `"*"` у `etagDoesNotMatch` — це wildcard, видно з workerd
   (`src/workerd/api/r2-bucket.c++`, `buildSingleEtagArray`: `"*"` → `WildcardEtag`); у
-  документації Cloudflare цього прямо не сказано, тож перше розгортання варто перевірити
-  вручну (README.md, «Перевірка»).
+  документації Cloudflare цього прямо не сказано, тож після першого розгортання це перевіряє
+  `relay/check.mjs` (README.md, «Перевірка»).
 - Durable Object `Hub` — SQLite-backed (міграція `v1` з `new_sqlite_classes`, бо безкоштовний
   план дозволяє лише такі), один на Worker (`idFromName("hub")`), сховища не використовує.
   WebSocket приймає через Hibernation API (`ctx.acceptWebSocket`, `ctx.getWebSockets`,

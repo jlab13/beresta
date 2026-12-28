@@ -18,17 +18,19 @@
   Hibernation: поки нічого не відбувається, він вивантажується з пам'яті, а з'єднання
   лишаються відкритими.
 - Доступ — один секрет `RELAY_SECRET`: кожен запит несе його в заголовку
-  `Authorization: Bearer …`. Хто не знає секрету, отримує `401` на все.
+  `Authorization: Bearer …`. Хто не знає секрету, отримує `401` на все. Секрет виводиться з ключа
+  бібліотеки, тож один relay обслуговує одну бібліотеку.
 - `deploy.sh` розгортає Worker через API Cloudflare, без `wrangler` і без npm, так само як
   `builds-worker`.
+- `check.mjs` перевіряє вже розгорнутий relay.
 - `test/` — тести з моками R2 і Durable Object (`node --test`).
 
 ## Один раз
 
 1. **Бакет R2.** У панелі Cloudflare: R2 Object Storage → Create bucket, назва `beresta`
    (інша — тоді `BUCKET=` у `deploy.env`). Розташування — Automatic; якщо обрати юрисдикцію EU,
-   додай `JURISDICTION=eu`. Бакет можна ділити з чимось іншим: relay пише лише під свій
-   префікс (`PREFIX`, типово `relay/`).
+   додай `JURISDICTION=eu`: без цього скрипт бакета не знайде. Бакет можна ділити з чимось іншим:
+   relay пише лише під свій префікс (`PREFIX`, типово `relay/`).
 
 2. **API-токен.** Скрипт бере токен із `~/.config/cloudflare/token` (або зі змінної
    `CLOUDFLARE_API_TOKEN`). Потрібні права:
@@ -50,27 +52,37 @@
    ```
 
    Власний домен зручніший: адреса коротка, а `workers.dev` у деяких мережах блокують. Без
-   `DOMAIN` Worker буде на `https://beresta-relay.<субдомен>.workers.dev`; для цього в акаунті
-   має бути субдомен workers.dev (з'являється, коли вперше відкрити Workers & Pages у панелі).
+   `DOMAIN` Worker буде на `https://beresta-relay.<субдомен>.workers.dev`.
 
-4. **Секрет.** Перший `./deploy.sh` сам створить його у `~/.config/beresta/relay-secret`
-   (права `600`) і встановить Worker'у. Можна зробити свій заздалегідь:
+   Субдомен workers.dev потрібен акаунту в обох випадках: без нього Cloudflare не приймає Worker
+   з Durable Object. Він з'являється, коли вперше відкрити Workers & Pages у панелі.
+
+4. **Секрет** — у файлі `~/.config/beresta/relay-secret`. Його не вигадують: застосунки самі
+   виводять секрет із ключа бібліотеки, і з будь-яким іншим relay відповідав би їм `401`. Ключ
+   відновлення показує застосунок («Показати ключ відновлення…»). Команда нижче питає його, не
+   показуючи на екрані, і записує секрет (з кореня репозиторію, після збірки ядра):
 
    ```bash
-   mkdir -p ~/.config/beresta
-   (umask 077; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > ~/.config/beresta/relay-secret)
+   (
+     umask 077; mkdir -p ~/.config/beresta; t=$(mktemp -d)
+     printf 'Ключ відновлення: '; read -rs k; echo
+     BERESTA_KEY=$k build/tools/cli/beresta -l "$t/x.db" relay-secret > ~/.config/beresta/relay-secret
+     rm -rf "$t"
+   )
    ```
 
-   Секрет потрібен кожному пристрою, тож збережи його в менеджері паролів. Він не виводиться
-   на екран і не потрапляє в командний рядок.
+   Для бібліотеки CLI досить `beresta -l library.db relay-secret`. Зберігати секрет окремо не
+   треба: з ключа відновлення він завжди виходить той самий.
 
 ## Розгортання
 
 ```bash
+./deploy.sh --check     # чи все готово: токен, бакет, секрет, адреса; нічого не змінює
 ./deploy.sh
 ```
 
-Скрипт можна запускати скільки завгодно разів. Він:
+Те саме `./deploy.sh` перевіряє й сам, перш ніж щось змінити. Його можна запускати скільки
+завгодно разів. Він:
 
 1. завантажує `worker.js` із прив'язками: бакет (`BUCKET`), Durable Object (`HUB`, клас `Hub`) і
    змінна `PREFIX`. Першого разу додає міграцію `v1`, яка створює клас `Hub` (SQLite-backed:
@@ -83,49 +95,44 @@
 Між кроками 1 і 2 першого розгортання Worker кілька секунд відповідає `503` («не
 налаштовано»): це нормально.
 
-**Змінити секрет:** запиши новий у `~/.config/beresta/relay-secret` і запусти
-`./deploy.sh --secret`. Старий перестає діяти одразу, тож онови його на всіх пристроях.
+**Інша бібліотека** (інший ключ): запиши її секрет у файл і запусти `./deploy.sh --secret`. Старий
+перестає діяти одразу. Об'єкти попередньої бібліотеки лишаються під тим самим префіксом, і нова
+їх не прочитає, тож дай їй інший `PREFIX`.
+
+**Тестовий relay** поряд зі справжнім — окремий файл налаштувань зі своїми `SCRIPT`, `PREFIX`,
+`DOMAIN` і `SECRET_FILE` (бакет може бути спільний):
+
+```bash
+DEPLOY_ENV=deploy-test.env ./deploy.sh
+```
 
 ## Підключити Beresta
 
-Сховище relay задається URI `relays://<хост>` (`relay://` — без TLS, лише для локальних тестів),
-а секрет — змінною середовища `BERESTA_RELAY_SECRET`:
+У налаштуваннях синхронізації застосунку обери «Relay Beresta (Cloudflare)» і введи адресу, напр.
+`beresta.example.com`. Секрету вводити не треба. Наступні пристрої дістають адресу з QR-коду.
+
+Для CLI сховище relay — це URI `relays://<хост>` (`relay://` — без TLS, лише для локальних тестів):
 
 ```bash
-export BERESTA_RELAY_SECRET="$(cat ~/.config/beresta/relay-secret)"
-# сховище: relays://beresta.example.com
+beresta -l library.db sync relays://beresta.example.com
 ```
 
-На macOS та iOS адресу й секрет вводять у налаштуваннях синхронізації застосунку.
+Змінна `BERESTA_RELAY_SECRET`, якщо її задано, замінює секрет бібліотеки.
 
 ## Перевірка
 
-Після першого розгортання варто вручну переконатися, що R2 справді відмовляє в повторному
-створенні (`412`): на цьому тримається `keycheck`.
+Після першого розгортання:
 
 ```bash
-R=https://beresta.example.com
-# секрет іде в заголовок через файл-дескриптор, не через командний рядок
-relay() { curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$(<~/.config/beresta/relay-secret)") "$@"; }
-
-curl -si $R/v1/l/ | head -1                                         # 401: без секрету
-relay -i $R/v1/l/                                                   # 200, порожньо або v1/
-echo hi | relay -i -X PUT -H 'If-None-Match: *' --data-binary @- $R/v1/o/test/hello   # 200 + ETag
-echo hi | relay -i -X PUT -H 'If-None-Match: *' --data-binary @- $R/v1/o/test/hello   # 412
-relay -i $R/v1/o/test/hello                                         # 200, hi
-relay -i -H 'If-None-Match: "<etag з відповіді вище>"' $R/v1/o/test/hello              # 304
-relay $R/v1/l/test/                                                 # hello  3  "<etag>"
-relay -i -X DELETE $R/v1/o/test/hello                               # 204
+node check.mjs https://beresta.example.com      # Node ≥ 22; другий аргумент — інший файл секрету
 ```
 
-WebSocket (`brew install websocat`; тут секрет видно в списку процесів, поки websocat працює):
-
-```bash
-websocat -H "Authorization: Bearer $(cat ~/.config/beresta/relay-secret)" wss://beresta.example.com/v1/ws
-# надрукуй ping — прийде pong. В іншому терміналі:
-relay -i -X POST --data '{"from":"test"}' $R/v1/notify            # 204, а в websocat:
-# {"type":"poke","from":"test"}
-```
+Скрипт перевіряє те, що моки в тестах лише припускають про справжні R2 і Durable Object: повторне
+створення дістає `412` (на цьому тримається `keycheck`), з чотирьох одночасних творців перемагає
+один, ETag однаковий у PUT, GET і LIST, працюють `304`, сторінки LIST, 5 МіБ туди й назад, `401` без
+секрету, `ping`/`pong` і `poke` через WebSocket. Пише лише під `test/<випадкове>/` і прибирає за
+собою. Одразу після розгортання новий домен може кілька хвилин не відповідати, поки Cloudflare
+випускає сертифікат.
 
 ## Ліміти безкоштовного плану
 
