@@ -27,6 +27,7 @@
 #include <adwaita.h>
 
 #include "core/library.h"
+#include "core/trash_undo.h"
 
 G_BEGIN_DECLS
 
@@ -35,6 +36,9 @@ G_DECLARE_FINAL_TYPE(BerestaSidebar, beresta_sidebar, BERESTA, SIDEBAR, AdwBin)
 
 // selects the source remembered in the settings (All Notes if it is gone)
 GtkWidget *beresta_sidebar_new(BerestaLibrary *library);
+// what deletes the notes dropped on Recently Deleted and brings them back, by Ctrl+Z here too: the
+// window's (alone, the sidebar has its own)
+void beresta_sidebar_set_trash_undo(BerestaSidebar *self, BerestaTrashUndo *undo);
 // never NULL: "All Notes" when nothing else
 const BerestaSource *beresta_sidebar_get_source(BerestaSidebar *self);
 // selects src (if it is there; else "All Notes"); emits source-changed if it changed

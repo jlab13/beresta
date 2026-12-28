@@ -6,11 +6,13 @@
 #include "editor/editor_view.h"
 #include "notelist/note_list.h"
 #include "sidebar/sidebar.h"
+#include "window/trash_toast.h"
 
 struct _BerestaMainWindow {
 	AdwApplicationWindow parent_instance;
 	BerestaLibrary *library;
 	BerestaSync *sync;
+	BerestaTrashUndo *trash_undo;
 	AdwOverlaySplitView *outer;
 	AdwNavigationSplitView *inner;
 	AdwNavigationPage *list_page;
@@ -44,13 +46,6 @@ static void on_source_changed(BerestaSidebar *sidebar, BerestaMainWindow *self) 
 		adw_overlay_split_view_set_show_sidebar(self->outer, FALSE);
 }
 
-// the focus is in widget or one of its children
-static gboolean has_focus_within(GtkWidget *widget) {
-	GtkRoot *root	 = gtk_widget_get_root(widget);
-	GtkWidget *focus = root ? gtk_root_get_focus(root) : NULL;
-	return focus && (focus == widget || gtk_widget_is_ancestor(focus, widget));
-}
-
 static void on_selection_changed(BerestaNoteList *list, BerestaMainWindow *self) {
 	guint n = beresta_note_list_get_n_selected(list);
 	if (n >= 2) {
@@ -58,10 +53,11 @@ static void on_selection_changed(BerestaNoteList *list, BerestaMainWindow *self)
 		return;
 	}
 	const char *id = beresta_note_list_get_primary(list);
-	if (g_strcmp0(id, beresta_editor_view_get_note(self->editor)) != 0)
+	// none: also to take away "N notes selected", which has no note either
+	if (!id || g_strcmp0(id, beresta_editor_view_get_note(self->editor)) != 0)
 		beresta_editor_view_set_note(self->editor, id);
 	// folded into pages: a note the user picked opens its page
-	if (id && adw_navigation_split_view_get_collapsed(self->inner) && has_focus_within(GTK_WIDGET(list)))
+	if (id && adw_navigation_split_view_get_collapsed(self->inner) && beresta_note_list_get_picked(list))
 		adw_navigation_split_view_set_show_content(self->inner, TRUE);
 }
 
@@ -99,6 +95,46 @@ static void on_editor_title(GObject *editor, GParamSpec *pspec, BerestaMainWindo
 static void on_library_changed(BerestaLibrary *library, const BerestaChanges *changes, BerestaMainWindow *self) {
 	if (g_hash_table_size(changes->folders))
 		update_list_title(self);
+}
+
+
+/* ==== a deletion and its undo (docs/ui.md §4.8) ==== */
+
+// Ctrl+Z where the focus is brings the notes deleted back (the list, the folders)
+static gboolean undo_at_focus(BerestaMainWindow *self) {
+	GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(self));
+	return focus && beresta_actions_lookup(focus, "editor") == beresta_trash_undo_get_actions(self->trash_undo);
+}
+
+// the focus goes to the list, so that Ctrl+Z is for the deletion, not for the text of the note that
+// took its place (the folders keep it: Ctrl+Z is the same there)
+static void on_trashed(BerestaTrashUndo *undo, BerestaMainWindow *self) {
+	if (!undo_at_focus(self))
+		focus_list(self);
+}
+
+// where they are listed already (a search too), else in the folder of the last one
+static void on_restored(BerestaTrashUndo *undo, const char *const *ids, BerestaMainWindow *self) {
+	GtkWidget *focus		  = gtk_root_get_focus(GTK_ROOT(self));
+	const gboolean in_sidebar = focus && gtk_widget_is_ancestor(focus, GTK_WIDGET(self->sidebar));
+	if (!beresta_note_list_select_listed(self->list, ids)) {
+		g_autoptr(BerestaNote) note = beresta_library_note(self->library, ids[g_strv_length((char **)ids) - 1]);
+		if (!note)
+			return;
+		g_autoptr(BerestaSource) folder = beresta_source_new(BERESTA_SOURCE_FOLDER, note->folder);
+		beresta_sidebar_select(self->sidebar, folder);
+		// the folder was the source already, under a search: the sidebar has nothing to tell
+		if (!beresta_note_list_select_listed(self->list, ids)) {
+			beresta_note_list_set_source(self->list, beresta_sidebar_get_source(self->sidebar));
+			beresta_note_list_select_listed(self->list, ids);
+		}
+	}
+	// the list takes the focus as it shows the notes; the folders keep it
+	if (in_sidebar && adw_overlay_split_view_get_show_sidebar(self->outer))
+		beresta_sidebar_focus(self->sidebar);
+	// from the toast's button, or from a note in the trash open in the editor
+	if (!undo_at_focus(self))
+		focus_list(self);
 }
 
 
@@ -202,6 +238,10 @@ static void build(BerestaMainWindow *self) {
 	g_object_ref_sink(self->sidebar);
 	g_object_ref_sink(self->list);
 	g_object_ref_sink(self->editor);
+	self->trash_undo = beresta_trash_undo_new(self->library);
+	beresta_sidebar_set_trash_undo(self->sidebar, self->trash_undo);
+	beresta_note_list_set_trash_undo(self->list, self->trash_undo);
+	beresta_editor_view_set_trash_undo(self->editor, self->trash_undo);
 
 	g_action_map_add_action_entries(G_ACTION_MAP(self), win_entries, G_N_ELEMENTS(win_entries), self);
 	GtkWindow *w	 = GTK_WINDOW(self);
@@ -246,7 +286,7 @@ static void build(BerestaMainWindow *self) {
 	adw_breakpoint_add_setters(fold_all, G_OBJECT(self->outer), "collapsed", TRUE, G_OBJECT(self->inner), "collapsed", TRUE, NULL);
 	adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(self), fold_all);
 
-	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self), GTK_WIDGET(self->outer));
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self), beresta_trash_toast_new(self->trash_undo, GTK_WIDGET(self->outer)));
 
 	g_signal_connect(self->sidebar, "source-changed", G_CALLBACK(on_source_changed), self);
 	g_signal_connect(self->sidebar, "focus-list", G_CALLBACK(on_focus_list), self);
@@ -257,6 +297,8 @@ static void build(BerestaMainWindow *self) {
 	g_signal_connect(self->editor, "focus-list", G_CALLBACK(on_focus_list), self);
 	g_signal_connect(self->editor, "notify::title", G_CALLBACK(on_editor_title), self);
 	g_signal_connect(self->library, "changed", G_CALLBACK(on_library_changed), self);
+	g_signal_connect(self->trash_undo, "trashed", G_CALLBACK(on_trashed), self);
+	g_signal_connect(self->trash_undo, "restored", G_CALLBACK(on_restored), self);
 
 	update_list_title(self);
 	beresta_note_list_set_source(self->list, beresta_sidebar_get_source(self->sidebar));
@@ -283,8 +325,11 @@ static void beresta_main_window_dispose(GObject *obj) {
 	BerestaMainWindow *self = BERESTA_MAIN_WINDOW(obj);
 	if (self->library)
 		g_signal_handlers_disconnect_by_data(self->library, self);
+	if (self->trash_undo)
+		g_signal_handlers_disconnect_by_data(self->trash_undo, self);
 	for (guint i = 0; i < G_N_ELEMENTS(self->routers); i++)
 		g_clear_object(&self->routers[i]);
+	g_clear_object(&self->trash_undo);
 	g_clear_object(&self->sidebar);
 	g_clear_object(&self->list);
 	g_clear_object(&self->editor);

@@ -18,6 +18,7 @@
 #include <adwaita.h>
 
 #include "core/library.h"
+#include "core/trash_undo.h"
 
 G_BEGIN_DECLS
 
@@ -32,6 +33,8 @@ typedef enum {
 // in_window: the note's own window (no "Open in New Window", no focus-list)
 GtkWidget *beresta_editor_view_new(BerestaLibrary *library, gboolean in_window);
 AdwHeaderBar *beresta_editor_view_get_header(BerestaEditorView *self);
+// what deletes the note and brings it back: the window's (alone, the editor has its own)
+void beresta_editor_view_set_trash_undo(BerestaEditorView *self, BerestaTrashUndo *undo);
 // show a note (NULL: nothing); a note in the trash is read-only
 void beresta_editor_view_set_note(BerestaEditorView *self, const char *id);
 const char *beresta_editor_view_get_note(BerestaEditorView *self);

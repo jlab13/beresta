@@ -3,6 +3,7 @@
 #include "app/actions.h"
 #include "core/i18n.h"
 #include "editor/editor_view.h"
+#include "window/trash_toast.h"
 
 #define NOTE_KEY "beresta-note-id"
 
@@ -76,11 +77,15 @@ GtkWindow *beresta_note_window_present(GtkApplication *app, BerestaLibrary *libr
 
 	// the editor first: the routers find its groups from the focus (app/actions.h); the note's
 	// actions fall back to the editor's note wherever the focus is in the window
-	w->editor				 = BERESTA_EDITOR_VIEW(beresta_editor_view_new(library, TRUE));
+	w->editor = BERESTA_EDITOR_VIEW(beresta_editor_view_new(library, TRUE));
+	// a deletion here is undone here (docs/ui.md §4.8), also with the focus on the button of the menu
+	// that deleted
+	g_autoptr(BerestaTrashUndo) undo = beresta_trash_undo_new(library);
+	beresta_editor_view_set_trash_undo(w->editor, undo);
 	GActionGroup *note_group = beresta_actions_lookup(GTK_WIDGET(w->editor), "note");
-	w->routers[0]			 = beresta_action_router_new(window, "editor", NULL);
+	w->routers[0]			 = beresta_action_router_new(window, "editor", beresta_trash_undo_get_actions(undo));
 	w->routers[1]			 = beresta_action_router_new(window, "note", note_group);
-	adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), GTK_WIDGET(w->editor));
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), beresta_trash_toast_new(undo, GTK_WIDGET(w->editor)));
 	g_signal_connect_object(w->editor, "notify::title", G_CALLBACK(update_title), window, 0);
 	g_signal_connect_object(w->editor, "note-gone", G_CALLBACK(on_note_gone), window, 0);
 	beresta_editor_view_set_note(w->editor, id);

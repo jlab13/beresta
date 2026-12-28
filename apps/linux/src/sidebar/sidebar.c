@@ -197,6 +197,7 @@ static BerestaSidebarRow *row_new(const Item *it) {
 struct _BerestaSidebar {
 	AdwBin parent_instance;
 	BerestaLibrary *library;
+	BerestaTrashUndo *trash_undo;
 	GSimpleActionGroup *actions;
 	GtkListBox *list;
 	GtkPopoverMenu *menu;
@@ -542,6 +543,9 @@ static void begin_rename(BerestaSidebar *self, BerestaSidebarRow *row) {
 		update_sections(self);
 	}
 	GtkWidget *entry = gtk_entry_new();
+	// Ctrl+Z in the name is the entry's own, not the deleted notes'
+	g_autoptr(GSimpleActionGroup) none = g_simple_action_group_new();
+	beresta_actions_register_lookup(entry, "editor", G_ACTION_GROUP(none));
 	gtk_editable_set_text(GTK_EDITABLE(entry), row->title);
 	gtk_widget_set_hexpand(entry, TRUE);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL, C_("Sidebar", "Rename Folder"), -1);
@@ -858,24 +862,22 @@ static gboolean move_folder(BerestaSidebar *self, const char *id, const char *be
 static gboolean drop_notes(BerestaSidebar *self, const char *const *ids, const BerestaSource *on, GError **error) {
 	if (on->kind != BERESTA_SOURCE_FOLDER && on->kind != BERESTA_SOURCE_TRASH)
 		return FALSE;
+	if (on->kind == BERESTA_SOURCE_TRASH) {
+		// one step to undo
+		const guint before = beresta_trash_undo_get_step(self->trash_undo, NULL);
+		return beresta_trash_undo_trash(self->trash_undo, ids, error) && beresta_trash_undo_get_step(self->trash_undo, NULL) != before;
+	}
 	gboolean done = FALSE;
 	for (const char *const *id = ids; id && *id; id++) {
 		g_autoptr(BerestaNote) note = beresta_library_note(self->library, *id);
 		if (!note)
 			continue;
 		g_autoptr(GError) e = NULL;
-		gboolean ok;
-		if (on->kind == BERESTA_SOURCE_TRASH) {
-			if (note->trashed)
-				continue;
-			ok = beresta_library_trash_note(self->library, *id, &e);
-		} else {
-			if (!note->trashed && g_strcmp0(note->folder, on->value) == 0)
-				continue;
-			// out of the trash, into the folder
-			ok = (!note->trashed || beresta_library_restore_note(self->library, *id, &e)) &&
-				 beresta_library_move_note(self->library, *id, on->value, &e);
-		}
+		if (!note->trashed && g_strcmp0(note->folder, on->value) == 0)
+			continue;
+		// out of the trash, into the folder
+		gboolean ok = (!note->trashed || beresta_library_restore_note(self->library, *id, &e)) &&
+					  beresta_library_move_note(self->library, *id, on->value, &e);
 		done |= ok;
 		if (!ok && error && !*error)
 			*error = g_steal_pointer(&e);
@@ -944,6 +946,7 @@ static void beresta_sidebar_dispose(GObject *obj) {
 			g_action_map_remove_action(G_ACTION_MAP(self->actions), action_entries[i].name);
 		g_clear_object(&self->actions);
 	}
+	g_clear_object(&self->trash_undo);
 	g_clear_object(&self->library);
 	G_OBJECT_CLASS(beresta_sidebar_parent_class)->dispose(obj);
 }
@@ -1036,8 +1039,10 @@ static void add_drag_source(BerestaSidebarRow *row) {
 /* ==== the API ==== */
 
 GtkWidget *beresta_sidebar_new(BerestaLibrary *library) {
-	BerestaSidebar *self = g_object_new(BERESTA_TYPE_SIDEBAR, NULL);
-	self->library		 = g_object_ref(library);
+	BerestaSidebar *self			 = g_object_new(BERESTA_TYPE_SIDEBAR, NULL);
+	self->library					 = g_object_ref(library);
+	g_autoptr(BerestaTrashUndo) undo = beresta_trash_undo_new(library);
+	beresta_sidebar_set_trash_undo(self, undo);
 	g_signal_connect(library, "changed", G_CALLBACK(on_changed), self);
 	// the rows with All Notes selected, so an empty Recently Deleted is not restored
 	reload(self);
@@ -1050,6 +1055,11 @@ GtkWidget *beresta_sidebar_new(BerestaLibrary *library) {
 	}
 	show_selection(self);
 	return GTK_WIDGET(self);
+}
+
+void beresta_sidebar_set_trash_undo(BerestaSidebar *self, BerestaTrashUndo *undo) {
+	g_set_object(&self->trash_undo, undo);
+	beresta_actions_register_lookup(GTK_WIDGET(self), "editor", beresta_trash_undo_get_actions(undo));
 }
 
 const BerestaSource *beresta_sidebar_get_source(BerestaSidebar *self) { return self->source; }

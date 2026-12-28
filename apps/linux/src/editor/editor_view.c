@@ -44,6 +44,7 @@ static void pending_edit_clear(gpointer data) { g_free(((PendingEdit *)data)->in
 struct _BerestaEditorView {
 	AdwBin parent_instance;
 	BerestaLibrary *library;
+	BerestaTrashUndo *trash_undo;
 	gboolean in_window;
 
 	AdwHeaderBar *header;
@@ -552,7 +553,7 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *m
 static void update_page(BerestaEditorView *self) {
 	if (self->ed)
 		gtk_stack_set_visible_child_name(self->stack, "text");
-	else if (!g_strcmp0(gtk_stack_get_visible_child_name(self->stack), "text"))
+	else
 		gtk_stack_set_visible_child_name(self->stack, "empty");
 }
 
@@ -1215,7 +1216,19 @@ static void undo_redo(BerestaEditorView *self, gboolean redo) {
 	command_done(self, rc, s, e);
 }
 
-ACTION(act_undo) { undo_redo(VIEW(data), FALSE); }
+// a note in the trash is read-only: there Ctrl+Z can only mean the deletion
+static gboolean undoes_deletion(BerestaEditorView *self) {
+	return self->info && self->info->trashed && self->trash_undo && beresta_trash_undo_can_undo(self->trash_undo);
+}
+
+ACTION(act_undo) {
+	BerestaEditorView *self = VIEW(data);
+	if (undoes_deletion(self))
+		beresta_trash_undo_undo(self->trash_undo);
+	else
+		undo_redo(self, FALSE);
+}
+
 ACTION(act_redo) { undo_redo(VIEW(data), TRUE); }
 
 // in a table: the cell, then the table, then everything
@@ -1413,7 +1426,7 @@ ACTION(act_pin) {
 ACTION(act_trash) {
 	BerestaEditorView *self = VIEW(data);
 	g_autoptr(GError) error = NULL;
-	if (self->info && !beresta_library_trash_note(self->library, self->note, &error))
+	if (self->info && !beresta_trash_undo_trash(self->trash_undo, (const char *const[]){self->note, NULL}, &error))
 		note_failure(self, error);
 	refresh_note(self);
 }
@@ -1545,7 +1558,7 @@ static void update_actions(BerestaEditorView *self) {
 			on = editable;
 			break;
 		case WHEN_UNDO:
-			on = editable && self->can_undo;
+			on = (editable && self->can_undo) || undoes_deletion(self);
 			break;
 		case WHEN_REDO:
 			on = editable && self->can_redo;
@@ -1728,6 +1741,9 @@ static void beresta_editor_view_dispose(GObject *obj) {
 		beresta_text_view_set_style(BERESTA_TEXT_VIEW(self->view), NULL);
 		g_clear_pointer(&self->style, beresta_editor_style_free);
 	}
+	if (self->trash_undo)
+		g_signal_handlers_disconnect_by_data(self->trash_undo, self);
+	g_clear_object(&self->trash_undo);
 	g_clear_object(&self->library);
 	G_OBJECT_CLASS(beresta_editor_view_parent_class)->dispose(obj);
 }
@@ -1883,9 +1899,10 @@ GtkWidget *beresta_editor_view_new(BerestaLibrary *library, gboolean in_window) 
 	self->library_handlers[1] = g_signal_connect(library, "remote-changes", G_CALLBACK(on_remote_changes), self);
 	self->presenter			  = beresta_attachment_presenter_new(library, self->view);
 	// the presenter attached files (one per turn): restyle and show them, like other remote changes
-	self->presenter_handlers[0] = g_signal_connect(self->presenter, "note-changed", G_CALLBACK(on_remote_changes), self);
-	self->presenter_handlers[1] = g_signal_connect(self->presenter, "notify::inserting", G_CALLBACK(on_presenter_inserting), self);
-	update_actions(self);
+	self->presenter_handlers[0]		 = g_signal_connect(self->presenter, "note-changed", G_CALLBACK(on_remote_changes), self);
+	self->presenter_handlers[1]		 = g_signal_connect(self->presenter, "notify::inserting", G_CALLBACK(on_presenter_inserting), self);
+	g_autoptr(BerestaTrashUndo) undo = beresta_trash_undo_new(library);
+	beresta_editor_view_set_trash_undo(self, undo);
 	return GTK_WIDGET(self);
 }
 
@@ -1893,6 +1910,14 @@ GtkWidget *beresta_editor_view_new(BerestaLibrary *library, gboolean in_window) 
 /* ==== the public calls ==== */
 
 AdwHeaderBar *beresta_editor_view_get_header(BerestaEditorView *self) { return self->header; }
+
+void beresta_editor_view_set_trash_undo(BerestaEditorView *self, BerestaTrashUndo *undo) {
+	if (self->trash_undo)
+		g_signal_handlers_disconnect_by_data(self->trash_undo, self);
+	g_set_object(&self->trash_undo, undo);
+	g_signal_connect_swapped(undo, "changed", G_CALLBACK(update_actions), self);
+	update_actions(self);
+}
 
 void beresta_editor_view_set_note(BerestaEditorView *self, const char *id) {
 	if (self->ed && id && !g_strcmp0(id, self->note)) {

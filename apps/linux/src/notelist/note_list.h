@@ -29,6 +29,7 @@
 #include <adwaita.h>
 
 #include "core/library.h"
+#include "core/trash_undo.h"
 
 G_BEGIN_DECLS
 
@@ -36,6 +37,9 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(BerestaNoteList, beresta_note_list, BERESTA, NOTE_LIST, AdwBin)
 
 GtkWidget *beresta_note_list_new(BerestaLibrary *library);
+// what deletes the notes and brings them back, by Ctrl+Z here too: the window's (alone, the list
+// has its own)
+void beresta_note_list_set_trash_undo(BerestaNoteList *self, BerestaTrashUndo *undo);
 // the header bar of the column: the window packs the sidebar toggle at its start (the list
 // packs its Delete button after it, once the list is in a window)
 AdwHeaderBar *beresta_note_list_get_header(BerestaNoteList *self);
@@ -56,6 +60,12 @@ void beresta_note_list_focus_search(BerestaNoteList *self);
 
 // selects this note alone and scrolls to it (a note not in the list stays in the editor)
 void beresta_note_list_select(BerestaNoteList *self, const char *id);
+// reads the list again and selects those of the notes that are in it, the last one primary;
+// FALSE: none is
+gboolean beresta_note_list_select_listed(BerestaNoteList *self, const char *const *ids);
+// inside "selection-changed": the user chose this selection (a click, the arrows), not code (the
+// row that took a deleted note's place, a search)
+gboolean beresta_note_list_get_picked(BerestaNoteList *self);
 // the selected notes, the primary one last (NULL-terminated, never NULL)
 char **beresta_note_list_get_selected(BerestaNoteList *self);
 // types into the search entry ("" or NULL: the source again)

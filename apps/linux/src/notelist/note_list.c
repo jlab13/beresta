@@ -36,6 +36,7 @@ static const char style[] =
 struct _BerestaNoteList {
 	AdwBin parent_instance;
 	BerestaLibrary *library;
+	BerestaTrashUndo *trash_undo;
 	BerestaNotePages *pages;
 	GtkSelectionModel *selection;
 	AdwHeaderBar *header;
@@ -53,7 +54,8 @@ struct _BerestaNoteList {
 	GPtrArray *others;		   // the other selected notes (ids)
 	char *told;				   // what the window heard last: the note shown, and how many
 	guint told_count;
-	gboolean quiet; // the selection model is changed by code
+	gboolean quiet;	 // the selection model is changed by code
+	gboolean picked; // "selection-changed" tells of the user's own choice
 
 	char **menu_ids; // the notes of the context menu
 	gboolean menu_from_list;
@@ -322,6 +324,8 @@ static void update_actions(BerestaNoteList *self) {
 
 /* ==== the selection ==== */
 
+static void reload(BerestaNoteList *self);
+
 // the window hears of a change of what the editor shows: a note, none, or a count
 static void tell(BerestaNoteList *self) {
 	guint count		  = n_selected(self);
@@ -417,6 +421,25 @@ void beresta_note_list_select(BerestaNoteList *self, const char *id) {
 	select_note(self, id, row >= 0 ? beresta_note_pages_peek(self->pages, (guint)row) : now, row, TRUE);
 }
 
+gboolean beresta_note_list_select_listed(BerestaNoteList *self, const char *const *ids) {
+	reload(self);
+	g_autoptr(GPtrArray) listed = g_ptr_array_new();
+	for (const char *const *id = ids; id && *id; id++) {
+		g_autoptr(BerestaNote) now = NULL;
+		if (locate(self, *id, -1, &now) >= 0)
+			g_ptr_array_add(listed, (gpointer)*id);
+	}
+	if (!listed->len)
+		return FALSE;
+	const char *last = listed->pdata[listed->len - 1];
+	g_ptr_array_set_size(self->others, 0);
+	for (guint i = 0; i + 1 < listed->len; i++)
+		g_ptr_array_add(self->others, g_strdup(listed->pdata[i]));
+	gint row = beresta_note_pages_find(self->pages, last, -1);
+	select_note(self, last, beresta_note_pages_peek(self->pages, (guint)row), row, TRUE);
+	return TRUE;
+}
+
 // the row with the keyboard focus, -1 if the focus is not on a row
 static gint focused_row(BerestaNoteList *self) {
 	GtkRoot *root	 = gtk_widget_get_root(GTK_WIDGET(self));
@@ -461,7 +484,9 @@ static void on_selection_changed(GtkSelectionModel *model, guint position, guint
 		if (other && *other->id)
 			g_ptr_array_add(self->others, g_strdup(other->id));
 	}
+	self->picked = TRUE;
 	tell(self);
+	self->picked = FALSE;
 	update_actions(self);
 }
 
@@ -760,12 +785,7 @@ static void trash_notes(BerestaNoteList *self, char **ids) {
 		return;
 	}
 	g_autoptr(GError) first = NULL;
-	for (guint i = 0; i < notes->len; i++) {
-		BerestaNote *n = notes->pdata[i];
-		if (!n->trashed)
-			beresta_library_trash_note(self->library, n->id, first ? NULL : &first);
-	}
-	if (first)
+	if (!beresta_trash_undo_trash(self->trash_undo, (const char *const *)ids, &first))
 		show_error(self, first);
 }
 
@@ -1006,7 +1026,13 @@ static void row_export(GSimpleAction *a, GVariant *p, gpointer data) { export_no
 
 static void row_copy(GSimpleAction *a, GVariant *p, gpointer data) { copy_notes(data, menu_ids(data)); }
 
-static void row_trash(GSimpleAction *a, GVariant *p, gpointer data) { trash_notes(data, menu_ids(data)); }
+static void row_trash(GSimpleAction *a, GVariant *p, gpointer data) {
+	BerestaNoteList *self = data;
+	trash_notes(self, menu_ids(self));
+	// the closed menu does not give the focus back to the text: Ctrl+Z is the deletion's now
+	if (beresta_actions_lookup(self->menu_focus, "editor") != beresta_trash_undo_get_actions(self->trash_undo))
+		self->menu_from_list = TRUE;
+}
 
 static void row_restore(GSimpleAction *a, GVariant *p, gpointer data) { restore_notes(data, menu_ids(data)); }
 
@@ -1146,6 +1172,20 @@ static void on_secondary_click(GtkGestureClick *gesture, int n_press, double x, 
 static void on_primary_click(GtkGestureClick *gesture, int n_press, double x, double y, BerestaNoteList *self) {
 	if (!row_under(self, x, y))
 		gtk_widget_grab_focus(GTK_WIDGET(self->view));
+}
+
+// a click on the note selected already changes nothing in the list, but the window may have to show
+// it (folded into pages)
+static void on_row_clicked(GtkGestureClick *gesture, int n_press, double x, double y, BerestaNoteList *self) {
+	BerestaNoteRow *row = row_under(self, x, y);
+	BerestaNote *note	= row ? beresta_note_row_get_note(row) : NULL;
+	const GdkModifierType state =
+			gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)) & (GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+	if (!note || state || n_selected(self) != 1 || g_strcmp0(note->id, self->primary) != 0)
+		return;
+	self->picked = TRUE;
+	g_signal_emit(self, signals[SIGNAL_SELECTION_CHANGED], 0);
+	self->picked = FALSE;
 }
 
 // a double click (Return is a key of the list's own)
@@ -1293,6 +1333,7 @@ static void beresta_note_list_dispose(GObject *obj) {
 	g_clear_object(&self->delete_button);
 	g_clear_object(&self->selection);
 	g_clear_object(&self->pages);
+	g_clear_object(&self->trash_undo);
 	g_clear_object(&self->library);
 	g_clear_object(&self->primary_note);
 	g_clear_object(&self->note_actions);
@@ -1347,6 +1388,9 @@ static GtkWidget *build_search(BerestaNoteList *self) {
 	self->search = GTK_SEARCH_ENTRY(gtk_search_entry_new());
 	gtk_search_entry_set_placeholder_text(self->search, C_("Window", "Search"));
 	gtk_widget_set_hexpand(GTK_WIDGET(self->search), TRUE);
+	// Ctrl+Z in the field is its own, not the deleted notes'
+	g_autoptr(GSimpleActionGroup) none = g_simple_action_group_new();
+	beresta_actions_register_lookup(GTK_WIDGET(self->search), "editor", G_ACTION_GROUP(none));
 	g_signal_connect(self->search, "changed", G_CALLBACK(on_search_text), self);
 	g_signal_connect(self->search, "stop-search", G_CALLBACK(on_stop_search), self);
 	g_signal_connect(self->search, "activate", G_CALLBACK(on_search_activate), self);
@@ -1377,6 +1421,13 @@ static GtkWidget *build_rows(BerestaNoteList *self) {
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(primary), GDK_BUTTON_PRIMARY);
 	g_signal_connect(primary, "pressed", G_CALLBACK(on_primary_click), self);
 	gtk_widget_add_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(primary));
+
+	// sees the click before the row takes it, and leaves it to the row
+	GtkGesture *again = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(again), GDK_BUTTON_PRIMARY);
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(again), GTK_PHASE_CAPTURE);
+	g_signal_connect(again, "released", G_CALLBACK(on_row_clicked), self);
+	gtk_widget_add_controller(GTK_WIDGET(self->view), GTK_EVENT_CONTROLLER(again));
 
 	// before the rows' own keys (Return activates a row); local, so text fields keep theirs
 	GtkShortcutController *keys = GTK_SHORTCUT_CONTROLLER(gtk_shortcut_controller_new());
@@ -1441,10 +1492,12 @@ static void beresta_note_list_init(BerestaNoteList *self) {
 }
 
 GtkWidget *beresta_note_list_new(BerestaLibrary *library) {
-	BerestaNoteList *self = g_object_new(BERESTA_TYPE_NOTE_LIST, NULL);
-	self->library		  = g_object_ref(library);
-	self->pages			  = beresta_note_pages_new(library);
-	self->selection		  = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(self->pages))));
+	BerestaNoteList *self			 = g_object_new(BERESTA_TYPE_NOTE_LIST, NULL);
+	self->library					 = g_object_ref(library);
+	g_autoptr(BerestaTrashUndo) undo = beresta_trash_undo_new(library);
+	beresta_note_list_set_trash_undo(self, undo);
+	self->pages		= beresta_note_pages_new(library);
+	self->selection = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(self->pages))));
 	g_signal_connect(self->selection, "selection-changed", G_CALLBACK(on_selection_changed), self);
 	gtk_list_view_set_model(self->view, self->selection);
 
@@ -1458,6 +1511,13 @@ GtkWidget *beresta_note_list_new(BerestaLibrary *library) {
 	beresta_note_list_set_source(self, all);
 	return GTK_WIDGET(self);
 }
+
+void beresta_note_list_set_trash_undo(BerestaNoteList *self, BerestaTrashUndo *undo) {
+	g_set_object(&self->trash_undo, undo);
+	beresta_actions_register_lookup(GTK_WIDGET(self), "editor", beresta_trash_undo_get_actions(undo));
+}
+
+gboolean beresta_note_list_get_picked(BerestaNoteList *self) { return self->picked; }
 
 AdwHeaderBar *beresta_note_list_get_header(BerestaNoteList *self) { return self->header; }
 

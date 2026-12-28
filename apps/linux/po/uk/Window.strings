@@ -2,3 +2,6 @@
 "Main Menu" = "Головне меню";
 "Show Sidebar" = "Показати бічну панель";
 "Note" = "Нотатка";
+/* the toast after a deletion */
+"Note deleted" = "Нотатку видалено";
+"%lu note deleted|%lu notes deleted" = "Видалено %lu нотатку|Видалено %lu нотатки|Видалено %lu нотаток";

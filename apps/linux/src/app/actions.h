@@ -35,10 +35,12 @@
  *            else the list's selection (fallback: the list): open-in-window, export, pin,
  *            trash, restore, purge
  *   editor.  the editor with the focus (no fallback: elsewhere its keys go to the focus
- *            widget): undo, redo, select-all, paste-plain, find, find-replace, find-next,
- *            find-previous, find-selection, attach-file, format-title, format-heading,
- *            format-subheading, format-body, format-monostyle, bold, italic, strikethrough,
- *            checklist, bulleted-list, dashed-list, numbered-list, quote, mark-checked, add-link,
+ *            widget; but the list and the sidebar register the window's undo and redo of
+ *            deletions, core/trash_undo.h, and an empty group on their text fields): undo,
+ *            redo, select-all, paste-plain, find, find-replace, find-next, find-previous,
+ *            find-selection, attach-file, format-title, format-heading, format-subheading,
+ *            format-body, format-monostyle, bold, italic, strikethrough, checklist,
+ *            bulleted-list, dashed-list, numbered-list, quote, mark-checked, add-link,
  *            insert-divider, insert-table, table-add-row-above, table-add-row-below,
  *            table-add-column-before, table-add-column-after, table-delete-row,
  *            table-delete-column, table-align, indent, outdent, move-item-up, move-item-down,
