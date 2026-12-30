@@ -873,6 +873,12 @@ int brs_doc_spans(brs_doc_t *d, const struct brs_md_span_t **spans, size_t *n) {
 	return BRS_OK;
 }
 
+int brs_doc_md(brs_doc_t *d, const brs_md_t **md) {
+	BRS_TRY(doc_parse(d));
+	*md = d->md;
+	return BRS_OK;
+}
+
 int brs_doc_tasks(brs_doc_t *d, const struct brs_md_task_t **tasks, size_t *n) {
 	BRS_TRY(doc_parse(d));
 	*tasks = brs_md_tasks(d->md, n);

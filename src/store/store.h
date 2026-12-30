@@ -260,6 +260,8 @@ int brs_doc_anchor_pos(brs_doc_t *d, const struct brs_text_anchor_t *a, size_t *
 // the next change
 int brs_doc_spans(brs_doc_t *d, const struct brs_md_span_t **spans, size_t *n);
 int brs_doc_tasks(brs_doc_t *d, const struct brs_md_task_t **tasks, size_t *n);
+// the parse itself (of brs_doc_text()), valid until the next change
+int brs_doc_md(brs_doc_t *d, const brs_md_t **md);
 // check or uncheck the task whose checkbox "[ ]" covers pos: one undoable edit.
 // BRS_ERR_NOTFOUND if there is no checkbox there
 int brs_doc_toggle_task(brs_doc_t *d, size_t pos);

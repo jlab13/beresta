@@ -37,8 +37,8 @@ struct api_doc_t {
 	// the editor tells the others itself (or puts its UI's text back if the edit fails)
 	bool quiet;
 	bool can_undo, can_redo; // as the editors were last told
-	// a parse of the text for the attachment links (the store's is not reachable), made again
-	// when the text differs: its length and hash
+	// a parse of a mirror that is not the document's text (md_of()), made again when the text
+	// differs: its length and hash
 	brs_md_t *md;
 	size_t md_len;
 	uint64_t md_hash;
@@ -557,10 +557,16 @@ static uint64_t fnv1a(const char *s, size_t len) {
 	return h;
 }
 
-// the document's own parse of the mirror's text, made again when the text differs
-static int md_of(brs_editor_t *ed, brs_md_t **out) {
+// the parse of the mirror's text: the document's own while the mirror is its text (it is, outside
+// a remote-edit callback and a stale mirror), so a note is parsed once for its spans and for the
+// rest; else one of the mirror, made again when the text differs
+static int md_of(brs_editor_t *ed, const brs_md_t **out) {
 	struct api_doc_t *doc = ed->doc;
-	const uint64_t hash	  = fnv1a(mirror(ed), ed->text.len);
+	size_t len			  = 0;
+	const char *text	  = ed->stale ? NULL : brs_doc_text(doc->doc, &len);
+	if (text && len == ed->text.len && !memcmp(text, mirror(ed), len))
+		return brs_doc_md(doc->doc, out);
+	const uint64_t hash = fnv1a(mirror(ed), ed->text.len);
 	if (!doc->md || doc->md_len != ed->text.len || doc->md_hash != hash) {
 		if (!doc->md && !(doc->md = brs_md_new()))
 			return BRS_ERR_NOMEM;
@@ -576,11 +582,10 @@ static int md_of(brs_editor_t *ed, brs_md_t **out) {
 int brs_editor_attachments(brs_editor_t *ed, const struct brs_attachment_ref_t **refs, size_t *n) {
 	BRS_TRY(ready(ed));
 	if (!ed->refs_ok) {
-		struct api_doc_t *doc = ed->doc;
-		brs_md_t *md;
+		const brs_md_t *md;
 		BRS_TRY(md_of(ed, &md));
 		size_t count;
-		const struct brs_md_blob_ref_t *mr = brs_md_blob_refs(doc->md, &count);
+		const struct brs_md_blob_ref_t *mr = brs_md_blob_refs(md, &count);
 		if (ed->cap_refs < count) {
 			struct brs_attachment_ref_t *r = realloc(ed->refs, count * sizeof *r);
 			if (r)
@@ -654,7 +659,7 @@ int brs_editor_spans(brs_editor_t *ed, const struct brs_span_t **spans, size_t *
 int brs_editor_concealed(brs_editor_t *ed, const struct brs_concealed_t **ranges, size_t *n) {
 	BRS_TRY(ready(ed));
 	if (!ed->hidden_ok) {
-		brs_md_t *md;
+		const brs_md_t *md;
 		BRS_TRY(md_of(ed, &md));
 		size_t count;
 		const struct brs_md_conceal_t *mc = brs_md_conceal(md, &count);
@@ -693,7 +698,7 @@ int brs_editor_insert_point(brs_editor_t *ed, size_t pos, size_t *out) {
 	BRS_TRY(ready(ed));
 	size_t cp;
 	BRS_TRY(unit_to_cp(ed, pos, &cp));
-	brs_md_t *md;
+	const brs_md_t *md;
 	BRS_TRY(md_of(ed, &md));
 	*out = cp_to_unit(ed, brs_md_insert_point(md, (uint32_t)cp));
 	return BRS_OK;
@@ -733,7 +738,7 @@ int brs_editor_type(brs_editor_t *ed, size_t start, size_t end, const char *ins,
 		return BRS_ERR_RANGE;
 	BRS_TRY(unit_to_cp(ed, start, &s));
 	BRS_TRY(unit_to_cp(ed, end, &e));
-	brs_md_t *md;
+	const brs_md_t *md;
 	BRS_TRY(md_of(ed, &md));
 	struct brs_md_edit_t edit;
 	brs_buf_t out = BRS_BUF_INIT;
@@ -750,7 +755,7 @@ int brs_editor_backspace(brs_editor_t *ed, size_t caret, size_t *out) {
 	BRS_TRY(ready(ed));
 	size_t c;
 	BRS_TRY(unit_to_cp(ed, caret, &c));
-	brs_md_t *md;
+	const brs_md_t *md;
 	BRS_TRY(md_of(ed, &md));
 	struct brs_md_edit_t edit;
 	brs_buf_t ins = BRS_BUF_INIT;
