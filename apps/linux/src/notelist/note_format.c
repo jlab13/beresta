@@ -21,14 +21,17 @@ static gboolean same_day(GDateTime *a, GDateTime *b) {
 }
 
 char *beresta_note_list_format_date(GDateTime *date, GDateTime *now, gboolean h24) {
-	g_autoptr(GDateTime) d = g_date_time_to_local(date);
-	g_autoptr(GDateTime) n = g_date_time_to_local(now);
+	// the local time zone asked for once: each asking looks at /etc/localtime, and a list shows
+	// two hundred dates at a time
+	g_autoptr(GTimeZone) local = g_time_zone_new_local();
+	g_autoptr(GDateTime) d	   = g_date_time_to_timezone(date, local);
+	g_autoptr(GDateTime) n	   = g_date_time_to_timezone(now, local);
 	if (same_day(d, n)) {
 		char *time = g_date_time_format(d, h24 ? "%H:%M" : "%-l:%M %p");
 		return g_strstrip(time);
 	}
 	g_autoptr(GDateTime) today =
-			g_date_time_new_local(g_date_time_get_year(n), g_date_time_get_month(n), g_date_time_get_day_of_month(n), 0, 0, 0);
+			g_date_time_new(local, g_date_time_get_year(n), g_date_time_get_month(n), g_date_time_get_day_of_month(n), 0, 0, 0);
 	g_autoptr(GDateTime) yesterday = g_date_time_add_days(today, -1);
 	g_autoptr(GDateTime) week	   = g_date_time_add_days(today, -6);
 	if (g_date_time_compare(d, today) < 0 && g_date_time_compare(d, yesterday) >= 0)

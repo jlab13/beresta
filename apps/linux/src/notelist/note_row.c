@@ -89,6 +89,12 @@ GtkWidget *beresta_note_row_new(GtkListItem *item) {
 	return GTK_WIDGET(self);
 }
 
+void beresta_note_row_set_item(BerestaNoteRow *self, GtkListItem *item) {
+	self->item = item;
+	if (!item)
+		g_clear_object(&self->note);
+}
+
 void beresta_note_row_show(BerestaNoteRow *self, BerestaNote *note, const char *date, const char *info, const char *info_icon,
 		GdkPaintable *thumbnail) {
 	g_set_object(&self->note, note);

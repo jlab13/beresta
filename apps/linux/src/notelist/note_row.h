@@ -22,6 +22,8 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(BerestaNoteRow, beresta_note_row, BERESTA, NOTE_ROW, GtkBox)
 
 GtkWidget *beresta_note_row_new(GtkListItem *item);
+// the row goes to another list item (NULL: to none, and it forgets its note)
+void beresta_note_row_set_item(BerestaNoteRow *self, GtkListItem *item);
 // info NULL: no third line
 void beresta_note_row_show(BerestaNoteRow *self, BerestaNote *note, const char *date, const char *info, const char *info_icon,
 		GdkPaintable *thumbnail);

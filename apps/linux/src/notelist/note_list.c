@@ -12,6 +12,8 @@
 
 // thumbnails kept in memory (attachment id -> texture)
 #define THUMB_CACHE 500
+// rows kept for the view's next list items: it has about two hundred at a time
+#define SPARE_ROWS 256
 // a thumbnail is read this big at most (its shorter side): 42 px at 2x and some
 #define THUMB_READ 128
 // an image without a thumbnail of its own is decrypted for one only up to this size
@@ -62,6 +64,8 @@ struct _BerestaNoteList {
 	GtkWidget *menu_focus; // weak: the focus before the menu, if not in the list
 	guint menu_idle;
 	GHashTable *rows;	 // the rows bound to a note (BerestaNoteRow)
+	GHashTable *item_rows; // GtkListItem -> its BerestaNoteRow (a reference)
+	GPtrArray *spare_rows; // rows the view dropped, for its next list items (setup_row())
 	GHashTable *folders; // folder id -> name
 	GHashTable *thumbs;	 // attachment id -> GdkTexture, NULL while there is none
 	GHashTable *thumb_wanted;
@@ -216,8 +220,9 @@ static GdkPaintable *thumbnail(BerestaNoteList *self, const char *id) {
 static char *format_date(gint64 ms) {
 	if (ms <= 0)
 		return g_strdup("");
-	g_autoptr(GDateTime) date = g_date_time_new_from_unix_local_usec(ms * 1000);
-	g_autoptr(GDateTime) now  = g_date_time_new_now_local();
+	// in UTC: the format turns both to the local time itself
+	g_autoptr(GDateTime) date = g_date_time_new_from_unix_utc_usec(ms * 1000);
+	g_autoptr(GDateTime) now  = g_date_time_new_now_utc();
 	return date ? beresta_note_list_format_date(date, now, beresta_note_list_clock_24h()) : g_strdup("");
 }
 
@@ -1262,14 +1267,37 @@ static GdkContentProvider *on_drag_prepare(GtkDragSource *drag, double x, double
 	return beresta_note_list_content(self, (const char *const *)ids);
 }
 
+// GtkListView keeps some two hundred rows around the visible ones and drops them all when the
+// list changes whole (another folder, a search): the rows it drops wait here for its next list
+// items rather than being built anew
 static void setup_row(GtkSignalListItemFactory *factory, GtkListItem *item, BerestaNoteList *self) {
-	GtkWidget *row = beresta_note_row_new(item);
-	// inside the app a move (onto a folder or the trash), outside a copy
-	GtkDragSource *drag = gtk_drag_source_new();
-	gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE | GDK_ACTION_COPY);
-	g_signal_connect(drag, "prepare", G_CALLBACK(on_drag_prepare), self);
-	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(drag));
+	GtkWidget *row;
+	if (self->spare_rows->len) {
+		row = g_ptr_array_steal_index(self->spare_rows, self->spare_rows->len - 1);
+		beresta_note_row_set_item(BERESTA_NOTE_ROW(row), item);
+	} else {
+		row = g_object_ref_sink(beresta_note_row_new(item));
+		// inside the app a move (onto a folder or the trash), outside a copy
+		GtkDragSource *drag = gtk_drag_source_new();
+		gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE | GDK_ACTION_COPY);
+		g_signal_connect(drag, "prepare", G_CALLBACK(on_drag_prepare), self);
+		gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(drag));
+	}
 	gtk_list_item_set_child(item, row);
+	g_hash_table_insert(self->item_rows, item, row);
+}
+
+// the list item has given its child up by now: the row is known by the item
+static void teardown_row(GtkSignalListItemFactory *factory, GtkListItem *item, BerestaNoteList *self) {
+	BerestaNoteRow *row = NULL;
+	if (!g_hash_table_steal_extended(self->item_rows, item, NULL, (gpointer *)&row))
+		return;
+	gtk_list_item_set_child(item, NULL);
+	beresta_note_row_set_item(row, NULL);
+	if (self->spare_rows->len < SPARE_ROWS)
+		g_ptr_array_add(self->spare_rows, row);
+	else
+		g_object_unref(row);
 }
 
 
@@ -1348,6 +1376,8 @@ static void beresta_note_list_finalize(GObject *obj) {
 	g_ptr_array_unref(self->others);
 	g_strfreev(self->menu_ids);
 	g_hash_table_unref(self->rows);
+	g_hash_table_unref(self->item_rows);
+	g_ptr_array_unref(self->spare_rows);
 	g_hash_table_unref(self->folders);
 	g_hash_table_unref(self->thumbs);
 	g_hash_table_unref(self->thumb_wanted);
@@ -1407,6 +1437,7 @@ static GtkWidget *build_rows(BerestaNoteList *self) {
 	g_signal_connect(factory, "setup", G_CALLBACK(setup_row), self);
 	g_signal_connect(factory, "bind", G_CALLBACK(bind_row), self);
 	g_signal_connect(factory, "unbind", G_CALLBACK(unbind_row), self);
+	g_signal_connect(factory, "teardown", G_CALLBACK(teardown_row), self);
 	self->view = GTK_LIST_VIEW(gtk_list_view_new(NULL, factory));
 	gtk_widget_add_css_class(GTK_WIDGET(self->view), "navigation-sidebar");
 	gtk_widget_add_css_class(GTK_WIDGET(self->view), "notes");
@@ -1472,6 +1503,8 @@ static void beresta_note_list_init(BerestaNoteList *self) {
 	self->primary_row  = -1;
 	self->others	   = g_ptr_array_new_with_free_func(g_free);
 	self->rows		   = g_hash_table_new(NULL, NULL);
+	self->item_rows	   = g_hash_table_new_full(NULL, NULL, NULL, g_object_unref);
+	self->spare_rows   = g_ptr_array_new_with_free_func(g_object_unref);
 	self->folders	   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->thumbs	   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, unref_maybe);
 	self->thumb_wanted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
