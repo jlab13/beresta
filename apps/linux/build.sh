@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds the GTK app with the core (build.sh [build|test|run]) in the repository's build/ (ASan +
+# Builds the GTK app with the core (build.sh [build|test|run|fast]) in the repository's build/ (ASan +
 # UBSan, as the core's checks). `test` runs the app's tests (ctest -R app_, each on its own Xvfb); `run`
 # starts it on a test library of its own (build/linux/testlib, its key in a file beside it), never
-# the user's library or keyring.
+# the user's library or keyring. `fast` is `run` with an optimized build without the sanitizers
+# (build/release): the app as fast as it is, where `run` is several times slower.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,8 +32,16 @@ run)
 	mkdir -p "$lib"
 	ASAN_OPTIONS=detect_leaks=0 exec "$build/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key"
 	;;
+fast)
+	release=${BUILD_RELEASE:-$root/build/release}
+	[ -f "$release/build.ninja" ] || cmake -S "$root" -B "$release" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBRS_TESTS=OFF
+	cmake --build "$release" --target beresta-gtk
+	lib="$root/build/linux/testlib"
+	mkdir -p "$lib"
+	exec "$release/apps/linux/beresta-gtk" --library "$lib/library.db" --key-file "$lib/library.db.key"
+	;;
 *)
-	echo "usage: build.sh [build|test|run]" >&2
+	echo "usage: build.sh [build|test|run|fast]" >&2
 	exit 2
 	;;
 esac
