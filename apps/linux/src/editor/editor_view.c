@@ -1530,9 +1530,10 @@ gboolean beresta_editor_view_key(BerestaEditorView *self, guint keyval, GdkModif
 			return TRUE;
 		}
 		if (mods == GDK_SHIFT_MASK) {
-			// outside a table and a list: nothing (the focus stays in the text)
-			if (!table_key(self, BRS_TABLE_PREV_CELL))
-				tab_key(self, FALSE);
+			// outside a table and a list: back to the note list (the window's; a note's own
+			// window has none, and the focus stays in the text)
+			if (!table_key(self, BRS_TABLE_PREV_CELL) && !tab_key(self, FALSE) && !self->in_window)
+				g_signal_emit(self, signals[SIGNAL_FOCUS_LIST], 0);
 			return TRUE;
 		}
 		// Option-Tab of macOS (a tab even in a list item); GtkTextView's would move the focus out

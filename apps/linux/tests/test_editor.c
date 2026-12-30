@@ -353,7 +353,7 @@ static void test_list_keys(void) {
 	g_assert_true(key(f, GDK_KEY_Return, 0));
 	g_autofree char *text = view_text(f);
 	g_assert_false(g_str_has_suffix(text, "- [ ] "));
-	// Ctrl+Tab: a tab character; Shift+Tab outside a list: nothing, but taken
+	// Ctrl+Tab: a tab character; Shift+Tab on an outermost item: nothing, but taken
 	type(f, "x");
 	g_assert_true(key(f, GDK_KEY_Tab, GDK_CONTROL_MASK));
 	g_autofree char *tabbed = view_text(f);
@@ -361,6 +361,7 @@ static void test_list_keys(void) {
 	g_assert_true(key(f, GDK_KEY_ISO_Left_Tab, GDK_SHIFT_MASK));
 	g_autofree char *same = view_text(f);
 	g_assert_cmpstr(same, ==, tabbed);
+	g_assert_cmpint(f->focus_list, ==, 0);
 	// Ctrl+Return is the accelerator of focus-list, not a key of the text
 	g_assert_false(key(f, GDK_KEY_Return, GDK_CONTROL_MASK));
 	action(f, "focus-list");
@@ -498,6 +499,25 @@ static void test_read_only_in_trash(void) {
 	test_spin(30);
 	g_assert_true(gtk_text_view_get_editable(f->view));
 	g_assert_true(enabled(f, "editor", "bold"));
+	fixture_free(f);
+}
+
+static void test_shift_tab_goes_to_the_list(void) {
+	// outside a list and a table: the text stays, the focus is asked back to the note list
+	Fixture *f = fixture_new("# Title\nbody");
+	place_caret(f, 10);
+	g_assert_true(key(f, GDK_KEY_ISO_Left_Tab, GDK_SHIFT_MASK));
+	assert_text(f, "# Title\nbody");
+	g_assert_cmpint(f->focus_list, ==, 1);
+	g_assert_true(key(f, GDK_KEY_Tab, GDK_SHIFT_MASK));
+	g_assert_cmpint(f->focus_list, ==, 2);
+	fixture_free(f);
+	// in a list it moves the item out
+	f = fixture_new("- a\n  - b");
+	place_caret(f, 10);
+	g_assert_true(key(f, GDK_KEY_ISO_Left_Tab, GDK_SHIFT_MASK));
+	assert_text(f, "- a\n- b");
+	g_assert_cmpint(f->focus_list, ==, 0);
 	fixture_free(f);
 }
 
@@ -1410,6 +1430,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/undo-redo", test_undo_redo);
 	g_test_add_func("/editor/read-only-in-trash", test_read_only_in_trash);
 	g_test_add_func("/editor/caret-placement", test_caret_placement);
+	g_test_add_func("/editor/shift-tab-goes-to-the-list", test_shift_tab_goes_to_the_list);
 	g_test_add_func("/editor/typed-between-links", test_typed_between_links);
 	g_test_add_func("/editor/arrows-over-attachment", test_arrows_over_attachment);
 	g_test_add_func("/editor/note-gone-and-count", test_note_gone_and_count);
