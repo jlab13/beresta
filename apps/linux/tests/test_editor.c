@@ -503,20 +503,20 @@ static void test_read_only_in_trash(void) {
 
 static void test_caret_placement(void) {
 	Fixture *f = fixture_new("# Title\nbody");
-	// a note just opened: the caret at the start; the first focus from the list: the end
+	// a note just opened: the caret at the start, and the focus from the list leaves it there
 	g_assert_cmpint(caret_of(f), ==, 0);
 	beresta_editor_view_focus_text(f->editor, BERESTA_FOCUS_FROM_LIST);
-	g_assert_cmpint(caret_of(f), ==, 12);
+	g_assert_cmpint(caret_of(f), ==, 0);
 	// then where the user left it
 	place_caret(f, 3);
 	beresta_editor_view_focus_text(f->editor, BERESTA_FOCUS_FROM_LIST);
 	g_assert_cmpint(caret_of(f), ==, 3);
-	// opened again: the start, and the end the first time again
+	// opened again: the start again
 	beresta_editor_view_set_note(f->editor, NULL);
 	beresta_editor_view_set_note(f->editor, f->id);
 	g_assert_cmpint(caret_of(f), ==, 0);
 	beresta_editor_view_focus_text(f->editor, BERESTA_FOCUS_FROM_LIST);
-	g_assert_cmpint(caret_of(f), ==, 12);
+	g_assert_cmpint(caret_of(f), ==, 0);
 	// a new note made in a tag's list waits for its title on the first line
 	g_autoptr(GError) error = NULL;
 	g_autofree char *tagged = beresta_library_create_note(f->t->library, NULL, "\n#tag ", &error);

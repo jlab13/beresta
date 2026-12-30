@@ -27,7 +27,7 @@ G_DECLARE_FINAL_TYPE(BerestaEditorView, beresta_editor_view, BERESTA, EDITOR_VIE
 
 typedef enum {
 	BERESTA_FOCUS_START,	// a new note: the caret at the start
-	BERESTA_FOCUS_FROM_LIST // Return, Tab, Ctrl+3: the end the first time, else where the user left it
+	BERESTA_FOCUS_FROM_LIST // Return, Tab, Ctrl+3: where the user left the caret (the start at first)
 } BerestaFocus;
 
 // in_window: the note's own window (no "Open in New Window", no focus-list)

@@ -72,7 +72,6 @@ struct _BerestaEditorView {
 	BerestaNote *info; // the note's row: trashed, pinned, updated
 	brs_editor_t *ed;
 	guint generation; // a new one at each open and close: late callbacks find the editor gone
-	gboolean entered; // the note opened has had the focus from the list
 	gboolean can_undo, can_redo;
 
 	// the mirror (docs/api.md §8)
@@ -953,7 +952,6 @@ static gboolean open_editor(BerestaEditorView *self) {
 		return FALSE;
 	self->ed = ed;
 	self->generation++;
-	self->entered = FALSE;
 	brs_editor_on_remote_edit(ed, remote_edit_cb, self);
 	brs_editor_on_undo_state(ed, undo_state_cb, self);
 	self->can_undo = brs_editor_can_undo(ed);
@@ -2602,18 +2600,7 @@ void beresta_editor_view_focus_text(BerestaEditorView *self, BerestaFocus where)
 		}
 		return;
 	}
-	// from the list: the end the first time (unless the note waits for its title), then where
-	// the user left it
-	const gboolean was_entered = self->entered;
-	self->entered			   = TRUE;
-	int s, e;
-	selection(self, &s, &e);
-	if (!was_entered && s == e && s == caret_point(self, 0) && len && gtk_text_iter_get_char(&first) != '\n') {
-		select_quietly(self, len, len);
-		save_anchors(self);
-		if (self->formatted)
-			settle_selection(self);
-	}
+	// from the list: where the user left the caret (the start in a note just opened)
 	scroll_to_caret(self);
 }
 
