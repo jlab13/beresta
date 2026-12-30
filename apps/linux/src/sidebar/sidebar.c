@@ -683,6 +683,21 @@ static gboolean on_tab(GtkWidget *widget, GVariant *args, gpointer data) {
 	return TRUE;
 }
 
+// Return on a folder or a tag goes on to its notes, as Tab does (on a section's header it folds
+// the section, in the name's field it ends the renaming: both theirs). Before the list box sees
+// the key: it would only activate the row
+static gboolean on_key_pressed(GtkEventControllerKey *keys, guint keyval, guint keycode, GdkModifierType state, BerestaSidebar *self) {
+	if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter && keyval != GDK_KEY_ISO_Enter)
+		return FALSE;
+	if (self->renaming || (state & gtk_accelerator_get_default_mod_mask()))
+		return FALSE;
+	BerestaSidebarRow *row = focus_row(self);
+	if (!row || row->kind == ROW_HEADER)
+		return FALSE;
+	g_signal_emit(self, signals[SIGNAL_FOCUS_LIST], 0);
+	return TRUE;
+}
+
 static gboolean on_menu_key(GtkWidget *widget, GVariant *args, gpointer data) {
 	BerestaSidebar *self = data;
 	if (self->renaming)
@@ -1006,6 +1021,10 @@ static void beresta_sidebar_init(BerestaSidebar *self) {
 	add_key(keys, "Tab", on_tab, self);
 	add_key(keys, "<Shift>F10|Menu", on_menu_key, self);
 	gtk_widget_add_controller(GTK_WIDGET(self->list), GTK_EVENT_CONTROLLER(keys));
+	GtkEventController *enter = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(enter, GTK_PHASE_CAPTURE);
+	g_signal_connect(enter, "key-pressed", G_CALLBACK(on_key_pressed), self);
+	gtk_widget_add_controller(GTK_WIDGET(self->list), enter);
 
 	GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_MOVE | GDK_ACTION_COPY);
 	gtk_drop_target_set_gtypes(drop, (GType[]){BERESTA_TYPE_NOTE_IDS, folder_drag_get_type()}, 2);

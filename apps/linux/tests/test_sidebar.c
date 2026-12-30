@@ -575,6 +575,42 @@ static void test_drops_on_rows(Fixture *f, gconstpointer data) {
 
 // libadwaita 1.7 warns about the measure of an AdwAlertDialog whose heading wraps ("A folder with
 // this name already exists."): its bug, not the test's failure
+static void on_focus_list(BerestaSidebar *sidebar, int *told) { (*told)++; }
+
+// Return as the list's capture-phase key controller hears it
+static gboolean press_return(BerestaSidebar *sidebar) {
+	g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(GTK_WIDGET(beresta_sidebar_get_list(sidebar)));
+	for (guint i = 0; i < g_list_model_get_n_items(controllers); i++) {
+		g_autoptr(GtkEventController) c = g_list_model_get_item(controllers, i);
+		if (!GTK_IS_EVENT_CONTROLLER_KEY(c))
+			continue;
+		gboolean taken = FALSE;
+		g_signal_emit_by_name(c, "key-pressed", GDK_KEY_Return, 0, 0, &taken);
+		return taken;
+	}
+	g_assert_not_reached();
+}
+
+static void test_return_goes_to_the_list(Fixture *f, gconstpointer data) {
+	g_autofree char *home = folder(f, "Дім");
+	f->sidebar			  = make_sidebar(f);
+	AdwWindow *w		  = window_with(f->sidebar);
+	int told			  = 0;
+	g_signal_connect(f->sidebar, "focus-list", G_CALLBACK(on_focus_list), &told);
+	// on a folder: on to its notes
+	beresta_sidebar_focus(f->sidebar);
+	test_spin(20);
+	g_assert_true(press_return(f->sidebar));
+	g_assert_cmpint(told, ==, 1);
+	// in the name's field Return is the field's
+	g_assert_true(gtk_widget_activate_action(GTK_WIDGET(f->sidebar), "sidebar.new-folder", NULL));
+	g_assert_nonnull(beresta_sidebar_get_renaming(f->sidebar));
+	g_assert_false(press_return(f->sidebar));
+	g_assert_cmpint(told, ==, 1);
+	gtk_window_destroy(GTK_WINDOW(w));
+	test_spin(20);
+}
+
 int main(int argc, char **argv) {
 	test_init(&argc, &argv);
 #define ADD(name, fn) g_test_add("/sidebar/" name, Fixture, NULL, setup, fn, teardown)
@@ -590,6 +626,7 @@ int main(int argc, char **argv) {
 	ADD("move-folder", test_move_folder);
 	ADD("drop-notes", test_drop_notes);
 	ADD("rename-in-place", test_rename_in_place);
+	ADD("return-goes-to-the-list", test_return_goes_to_the_list);
 	ADD("delete-asks", test_delete_asks);
 	ADD("drops-on-rows", test_drops_on_rows);
 	return g_test_run();

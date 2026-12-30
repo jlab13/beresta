@@ -1461,7 +1461,7 @@ capture або `gtk_application_set_accels_for_action`).
 | **Список:** до папок                              | ⇧Tab                 | Shift+Tab                            |                                                    |
 | **Список:** відкрити в окремому вікні             | подвійний клік       | подвійний клік                       |                                                    |
 | **Бічна панель:** видалити папку                  | ⌫, ⌘⌫, ⌦             | Delete, BackSpace                    | з підтвердженням                                   |
-| **Бічна панель:** до списку                       | Tab                  | Tab                                  |                                                    |
+| **Бічна панель:** до списку                       | Tab                  | Tab, Return, KP_Enter                | Return — лише Linux; на заголовку розділу згортає  |
 | **Перейменування папки:** зберегти / скасувати    | Return / Escape      | Return / Escape                      |                                                    |
 | **Нотатка:** до списку                            | ⌘Return              | Ctrl+Return                          | лише головне вікно, коли фокус у тексті            |
 | **Нотатка:** Return, Shift-Return, Tab, Shift-Tab | як у §5.4            | Return, Shift+Return, Tab, Shift+Tab |                                                    |
