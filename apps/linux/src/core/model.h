@@ -41,6 +41,8 @@ struct _BerestaNote {
 };
 
 BerestaNote *beresta_note_new(const struct brs_note_t *note);
+// the note as another reading of it has it (the same id): a list keeps the object, and so its row
+void beresta_note_assign(BerestaNote *self, const BerestaNote *from);
 
 
 /* ==== a folder ==== */

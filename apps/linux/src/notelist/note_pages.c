@@ -16,6 +16,9 @@ struct _BerestaNotePages {
 	BerestaNote *placeholder;
 };
 
+enum { SIGNAL_CHANGED_IN_PLACE, N_SIGNALS };
+static guint signals[N_SIGNALS];
+
 static void list_iface_init(GListModelInterface *iface);
 
 G_DEFINE_FINAL_TYPE_WITH_CODE(BerestaNotePages, beresta_note_pages, G_TYPE_OBJECT,
@@ -189,22 +192,21 @@ void beresta_note_pages_reload(BerestaNotePages *self) {
 	for (guint j = 0; j < known_new; j++)
 		g_hash_table_insert(new_at, ((BerestaNote *)fresh->pdata[j])->id, GUINT_TO_POINTER(j + 1));
 
-	// walk both: a note that looks the same where both lists stand is kept, the rest is spliced
-	g_autoptr(GArray) splices = g_array_new(FALSE, FALSE, sizeof(Splice));
+	// walk both: a note where both lists stand keeps its object, the rest is spliced
+	g_autoptr(GArray) splices	= g_array_new(FALSE, FALSE, sizeof(Splice));
+	g_autoptr(GPtrArray) stayed = g_ptr_array_new_with_free_func(g_object_unref); // old, fresh, old, fresh...
 	gboolean open			  = FALSE;
 	guint i = 0, j = 0;
 	while (i < known_old || j < known_new) {
 		BerestaNote *o = i < known_old ? self->items->pdata[i] : NULL;
 		BerestaNote *f = j < known_new ? fresh->pdata[j] : NULL;
 		if (o && f && strcmp(o->id, f->id) == 0) {
-			if (beresta_note_pages_same_row(o, f))
-				open = FALSE;
-			else {
-				// changed in place: its row stays where it is, with the new note
-				splice_open(splices, &open, i);
-				splice_last(splices)->removed++;
-				g_ptr_array_add(splice_last(splices)->added, g_object_ref(f));
-			}
+			// its object takes the new values below (the ids are the keys of old_at meanwhile).
+			// Not a splice: the view would make the row anew and restyle every row after it, at
+			// every key typed in the note
+			g_ptr_array_add(stayed, g_object_ref(o));
+			g_ptr_array_add(stayed, g_object_ref(f));
+			open = FALSE;
 			i++, j++;
 			continue;
 		}
@@ -245,6 +247,14 @@ void beresta_note_pages_reload(BerestaNotePages *self) {
 			g_ptr_array_add(splice_last(splices)->added, NULL);
 	}
 
+	g_autoptr(GPtrArray) changed = g_ptr_array_new();
+	for (guint k = 0; k + 1 < stayed->len; k += 2) {
+		BerestaNote *o = stayed->pdata[k], *f = stayed->pdata[k + 1];
+		if (!beresta_note_pages_same_row(o, f))
+			g_ptr_array_add(changed, o);
+		beresta_note_assign(o, f);
+	}
+
 	// told in order, the model changing with each, so the view reads what it was told; until the
 	// last one the rows not read are old ones, which the last splice replaces
 	self->splicing = TRUE;
@@ -267,6 +277,8 @@ void beresta_note_pages_reload(BerestaNotePages *self) {
 	}
 	self->splicing = FALSE;
 	self->read	   = known_new;
+	for (guint k = 0; k < changed->len; k++)
+		g_signal_emit(self, signals[SIGNAL_CHANGED_IN_PLACE], 0, changed->pdata[k]);
 }
 
 void beresta_note_pages_set_source(BerestaNotePages *self, const BerestaSource *src, enum brs_note_order_t order) {
@@ -343,6 +355,8 @@ static void beresta_note_pages_finalize(GObject *obj) {
 static void beresta_note_pages_class_init(BerestaNotePagesClass *klass) {
 	G_OBJECT_CLASS(klass)->dispose	= beresta_note_pages_dispose;
 	G_OBJECT_CLASS(klass)->finalize = beresta_note_pages_finalize;
+	signals[SIGNAL_CHANGED_IN_PLACE] = g_signal_new("changed-in-place", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+			G_TYPE_NONE, 1, BERESTA_TYPE_NOTE);
 }
 
 static void beresta_note_pages_init(BerestaNotePages *self) {

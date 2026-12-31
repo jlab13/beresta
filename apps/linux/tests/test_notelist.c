@@ -250,6 +250,8 @@ static void mirror_stop(Mirror *m) {
 	g_ptr_array_unref(m->rows);
 }
 
+static void on_changed_in_place(BerestaNotePages *pages, BerestaNote *note, GPtrArray *heard) { g_ptr_array_add(heard, note); }
+
 static void test_pages(void) {
 	TestLib *t				 = test_lib_new();
 	g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
@@ -276,9 +278,13 @@ static void test_pages(void) {
 	GType type = g_list_model_get_item_type(model);
 	g_assert_true(type == BERESTA_TYPE_NOTE);
 
-	// a change: the rows that look the same keep their objects
-	BerestaNote *kept = beresta_note_pages_peek(pages, 10);
-	Mirror m		  = {0};
+	// a change: the rows that look the same keep their objects, and so does a note changed where
+	// it stands, which is told of
+	BerestaNote *kept			  = beresta_note_pages_peek(pages, 10);
+	BerestaNote *edited			  = beresta_note_pages_peek(pages, 5);
+	g_autoptr(GPtrArray) in_place = g_ptr_array_new();
+	g_signal_connect(pages, "changed-in-place", G_CALLBACK(on_changed_in_place), in_place);
+	Mirror m = {0};
 	mirror_start(&m, model);
 	g_autoptr(GError) error = NULL;
 	g_assert_true(beresta_library_trash_note(t->library, ids->pdata[3], &error));
@@ -293,6 +299,10 @@ static void test_pages(void) {
 	g_assert_cmpstr(beresta_note_pages_peek(pages, 0)->title, ==, "Note 120");
 	g_assert_cmpstr(beresta_note_pages_peek(pages, 1)->title, ==, "Note 000");
 	g_assert_cmpstr(beresta_note_pages_peek(pages, 5)->title, ==, "Note 005 changed");
+	g_assert_true(beresta_note_pages_peek(pages, 5) == edited);
+	g_assert_cmpuint(in_place->len, ==, 1);
+	g_assert_true(in_place->pdata[0] == edited);
+	g_signal_handlers_disconnect_by_data(pages, in_place);
 	g_assert_cmpint(beresta_note_pages_find(pages, fresh, -1), ==, 51);
 	g_assert_cmpint(beresta_note_pages_find(pages, ids->pdata[3], -1), ==, -1);
 	// all of it, against the library
@@ -780,13 +790,18 @@ static void collect_rows(GtkWidget *w, GPtrArray *rows) {
 		collect_rows(c, rows);
 }
 
-static char *describe_row(GtkWidget *root, guint position) {
+static GtkWidget *row_at(GtkWidget *root, guint position) {
 	g_autoptr(GPtrArray) rows = g_ptr_array_new();
 	collect_rows(root, rows);
 	for (guint i = 0; i < rows->len; i++)
 		if (gtk_list_item_get_position(beresta_note_row_get_item(rows->pdata[i])) == position)
-			return beresta_note_row_describe(rows->pdata[i]);
+			return rows->pdata[i];
 	return NULL;
+}
+
+static char *describe_row(GtkWidget *root, guint position) {
+	GtkWidget *row = row_at(root, position);
+	return row ? beresta_note_row_describe(BERESTA_NOTE_ROW(row)) : NULL;
 }
 
 static void test_list_rows(void) {
@@ -852,10 +867,15 @@ static void test_list_rows(void) {
 	test_spin(100);
 	beresta_note_list_select(list, plan);
 	beresta_note_list_focus(list);
+	GtkWidget *plan_row	 = row_at(window, 0);
+	GtkWidget *plan_item = gtk_widget_get_parent(plan_row);
 	set_text(t, plan, "# Plan\n- [x] a\n- [x] b");
 	test_spin(200);
 	g_autofree char *done = describe_row(window, 0);
 	g_assert_true(g_str_has_prefix(done, "📌Plan|2/2|"));
+	// the very row: the view was told of no change of its items (typing must not rebuild rows)
+	g_assert_true(row_at(window, 0) == plan_row);
+	g_assert_true(gtk_widget_get_parent(plan_row) == plan_item);
 	g_assert_cmpstr(beresta_note_list_get_primary(list), ==, plan);
 	g_assert_true(gtk_selection_model_is_selected(beresta_note_list_get_selection(list), 0));
 	g_assert_cmpuint(beresta_note_pages_get_n_read(pages), ==, 300);

@@ -10,9 +10,14 @@
  * above it too), so a change can be told against what was shown.
  *
  * reload() reads the list again after changes and tells the view only what differs from the rows
- * read so far: a note that did not change keeps its object (and so its row widget, the scroll
- * anchor and the focus), the changed ones are spliced out and in where they now are, the rows
- * never read are replaced in one splice at the end.
+ * read so far: a note that stands where it stood keeps its object (and so its row widget, the
+ * scroll anchor and the focus), and if it changed the object takes the new values and
+ * "changed-in-place" tells of it; the ones that came, went or moved are spliced out and in where
+ * they now are, the rows never read are replaced in one splice at the end.
+ *
+ * Signals:
+ *   changed-in-place (BerestaNote *note): an item of the model shows other values now (no
+ *     items-changed for it: the view keeps the row and only has to show it again)
  * ========================================================= */
 
 #include <gio/gio.h>

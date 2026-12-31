@@ -289,6 +289,16 @@ static gboolean on_new_day(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
+// a note changed where it stands (typing in it): the row that shows it shows it again
+static void on_changed_in_place(BerestaNotePages *pages, BerestaNote *note, BerestaNoteList *self) {
+	GHashTableIter it;
+	gpointer row;
+	g_hash_table_iter_init(&it, self->rows);
+	while (g_hash_table_iter_next(&it, &row, NULL))
+		if (gtk_list_item_get_item(beresta_note_row_get_item(row)) == (gpointer)note)
+			render(self, row, note);
+}
+
 static void bind_row(GtkSignalListItemFactory *factory, GtkListItem *item, BerestaNoteList *self) {
 	BerestaNoteRow *row = BERESTA_NOTE_ROW(gtk_list_item_get_child(item));
 	render(self, row, gtk_list_item_get_item(item));
@@ -1530,6 +1540,7 @@ GtkWidget *beresta_note_list_new(BerestaLibrary *library) {
 	g_autoptr(BerestaTrashUndo) undo = beresta_trash_undo_new(library);
 	beresta_note_list_set_trash_undo(self, undo);
 	self->pages		= beresta_note_pages_new(library);
+	g_signal_connect(self->pages, "changed-in-place", G_CALLBACK(on_changed_in_place), self);
 	self->selection = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(self->pages))));
 	g_signal_connect(self->selection, "selection-changed", G_CALLBACK(on_selection_changed), self);
 	gtk_list_view_set_model(self->view, self->selection);

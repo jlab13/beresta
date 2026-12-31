@@ -44,6 +44,27 @@ BerestaNote *beresta_note_new(const struct brs_note_t *n) {
 	return self;
 }
 
+void beresta_note_assign(BerestaNote *self, const BerestaNote *from) {
+	if (self == from)
+		return;
+	g_set_str(&self->folder, from->folder);
+	g_set_str(&self->title, from->title);
+	g_set_str(&self->snippet, from->snippet);
+	self->created	  = from->created;
+	self->updated	  = from->updated;
+	self->changed	  = from->changed;
+	self->trashed_at  = from->trashed_at;
+	self->pinned	  = from->pinned;
+	self->trashed	  = from->trashed;
+	self->tasks_total = from->tasks_total;
+	self->tasks_done  = from->tasks_done;
+	self->attachments = from->attachments;
+	char **tags		  = g_strdupv(from->tags);
+	g_strfreev(self->tags);
+	self->tags = tags;
+	g_set_str(&self->first_image, from->first_image);
+}
+
 
 /* ==== a folder ==== */
 
