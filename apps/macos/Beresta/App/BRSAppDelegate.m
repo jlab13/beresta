@@ -45,24 +45,43 @@ static const NSTimeInterval maintainCheck = 3600;
 		return;
 	}
 	if (key) {
-		[self openWithKey:key];
+		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:NSHost.currentHost.localizedName error:&error];
+		if (_library)
+			[self libraryOpened];
+		else
+			[self fail:error];
 		return;
 	}
-	[BRSOnboardingWindowController runWithCompletion:^(NSData *newKey) {
+	[BRSOnboardingWindowController runWithCompletion:^BOOL(NSData *newKey, NSError **failure) {
 	  if (newKey)
-		  [self openWithKey:newKey];
-	  else
-		  [NSApp terminate:nil];
+		  return [self openFirstWithKey:newKey error:failure];
+	  [NSApp terminate:nil];
+	  return YES;
 	}];
 }
 
-- (void)openWithKey:(NSData *)key {
-	NSError *error = nil;
-	_library	   = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:NSHost.currentHost.localizedName error:&error];
-	if (!_library) {
-		[self fail:error];
-		return;
+// the first run's key: kept only once it has opened the library
+- (BOOL)openFirstWithKey:(NSData *)key error:(NSError **)error {
+	NSError *failed = nil;
+	_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath keepingKey:key deviceName:NSHost.currentHost.localizedName error:&failed];
+	if (_library) {
+		[self libraryOpened];
+		return YES;
 	}
+	if ([failed.domain isEqualToString:BRSErrorDomain] && failed.code == BRS_ERR_CRYPTO)
+		failed = [NSError errorWithDomain:BRSErrorDomain
+									 code:BRS_ERR_CRYPTO
+								 userInfo:@{
+									 NSLocalizedDescriptionKey : T(@"This computer already has a library, and this key does not open it. "
+																   @"Join it with its own recovery key.")
+								 }];
+	if (error)
+		*error = failed;
+	return NO;
+}
+
+// the library is open: what works on it starts
+- (void)libraryOpened {
 	[_library trimCacheToBytes:cacheLimit];
 	[self maintainIfDue];
 	_maintainTimer = [NSTimer scheduledTimerWithTimeInterval:maintainCheck

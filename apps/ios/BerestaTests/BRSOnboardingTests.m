@@ -4,6 +4,8 @@
 
 #import <XCTest/XCTest.h>
 
+#import "Core/BRSKeychain.h"
+#import "Core/BRSLibrary.h"
 #import "Sync/BRSJoinCode.h"
 #import "Sync/BRSOnboardingViewController.h"
 #import "Sync/BRSPairing.h"
@@ -46,8 +48,8 @@ static NSData *newKey(void) {
 	NSUserDefaults *_defaults;
 	BRSOnboardingSecrets *_secrets;
 	UIWindow *_window;
-	NSData *_saved; // what saveKey was given
-	NSData *_done;	// what the completion was given
+	NSData *_done;		// what the completion took
+	NSString *_refusal; // why it does not take a key
 }
 
 - (void)setUp {
@@ -64,20 +66,20 @@ static NSData *newKey(void) {
 
 - (BRSOnboardingViewController *)flow {
 	__weak typeof(self) weak		= self;
-	BRSOnboardingViewController *vc = [[BRSOnboardingViewController alloc] initWithCompletion:^(NSData *key) {
+	BRSOnboardingViewController *vc = [[BRSOnboardingViewController alloc] initWithCompletion:^BOOL(NSData *key, NSError **error) {
 	  typeof(self) me = weak;
-	  me->_done		  = key;
+	  if (me->_refusal) {
+		  *error = [NSError errorWithDomain:BRSErrorDomain code:BRS_ERR_CRYPTO userInfo:@{NSLocalizedDescriptionKey : me->_refusal}];
+		  return NO;
+	  }
+	  me->_done = key;
+	  return YES;
 	}];
 	vc.defaults						= _defaults;
 	vc.secrets						= _secrets;
-	vc.saveKey						= ^BOOL(NSData *key, NSError **error) {
-	  typeof(self) me = weak;
-	  me->_saved	  = key;
-	  return YES;
-	};
-	UIWindowScene *scene	   = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
-	_window					   = [[UIWindow alloc] initWithWindowScene:scene];
-	_window.rootViewController = vc;
+	UIWindowScene *scene			= (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	_window							= [[UIWindow alloc] initWithWindowScene:scene];
+	_window.rootViewController		= vc;
 	[_window makeKeyAndVisible];
 	[self spin];
 	return vc;
@@ -305,14 +307,26 @@ static NSData *newKey(void) {
 	[vc createDone];
 	[self spin];
 	XCTAssertEqualObjects([page rowWithID:BRSOnboardingProblemRow].text, T(@"Enter the bucket."));
-	XCTAssertNil(_saved);
 	XCTAssertNil(_done);
 
-	// Not Now: the key saved, sync off
+	// Not Now, but the app does not take the key (a library of another one is here): said, and the
+	// page stays
 	s.kind		  = BRSStorageKindNone;
 	form.settings = s;
+	_refusal	  = @"another key's library";
 	[vc createDone];
-	XCTAssertEqualObjects(_saved, made);
+	[self spin];
+	XCTAssertNil(_done);
+	XCTAssertEqual(vc.topViewController, page);
+	UIAlertController *alert = (UIAlertController *)vc.presentedViewController;
+	XCTAssertTrue([alert isKindOfClass:UIAlertController.class]);
+	XCTAssertEqualObjects(alert.title, _refusal);
+	[alert dismissViewControllerAnimated:NO completion:nil];
+	[self spin];
+
+	// it takes it: done, sync off
+	_refusal = nil;
+	[vc createDone];
 	XCTAssertEqualObjects(_done, made);
 	XCTAssertEqual([BRSSyncSettings loadFromDefaults:_defaults secrets:_secrets].kind, BRSStorageKindNone);
 }
@@ -367,7 +381,6 @@ static NSData *newKey(void) {
 	form.settings	   = s;
 	[vc join];
 	XCTAssertEqualObjects(_done, key);
-	XCTAssertEqualObjects(_saved, key);
 	BRSSyncSettings *loaded = [BRSSyncSettings loadFromDefaults:_defaults secrets:_secrets];
 	XCTAssertEqual(loaded.kind, BRSStorageKindS3);
 	XCTAssertEqualObjects(loaded.s3Endpoint, @"https://acc.r2.cloudflarestorage.com");
@@ -408,6 +421,62 @@ static NSData *newKey(void) {
 	XCTAssertEqual([BRSSyncSettings loadFromDefaults:_defaults secrets:_secrets].kind, BRSStorageKindNone);
 }
 
+/* ==== the key of the first run ==== */
+
+// it is kept only once it has opened the library
+- (void)testKeyIsKeptOnceItOpens {
+	NSString *dir	= [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+	NSString *path	= [dir stringByAppendingPathComponent:@"lib.db"];
+	NSString *file	= [dir stringByAppendingPathComponent:@"key"]; // never the Keychain
+	NSString *other = [dir stringByAppendingPathComponent:@"other.db"];
+	NSData *own = newKey(), *foreign = newKey();
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	[d registerDefaults:@{@"BRSKeyFile" : file}];
+	XCTAssertEqualObjects([d stringForKey:@"BRSKeyFile"], file);
+
+	// a library whose key the Keychain has lost
+	NSError *error	= nil;
+	BRSLibrary *lib = [BRSLibrary openAtPath:path key:own deviceName:@"test" error:&error];
+	XCTAssertNotNil(lib, @"%@", error);
+	NSString *note = [lib createNoteInFolder:nil text:@"тут" error:&error];
+	[lib close];
+	XCTAssertNil([BRSKeychain loadKeyWithError:&error]);
+
+	// "Create a New Library" makes another key: it does not open the library, and is not kept
+	XCTAssertNil([BRSLibrary openAtPath:path keepingKey:foreign deviceName:@"test" error:&error]);
+	XCTAssertEqualObjects(error.domain, BRSErrorDomain);
+	XCTAssertEqual(error.code, BRS_ERR_CRYPTO);
+	XCTAssertNil([BRSKeychain loadKeyWithError:&error]);
+
+	// the library's own key (its recovery key, typed in) opens it, as it was, and is kept
+	lib = [BRSLibrary openAtPath:path keepingKey:own deviceName:@"test" error:&error];
+	XCTAssertNotNil(lib, @"%@", error);
+	XCTAssertEqualObjects([lib textOfNote:note error:&error], @"тут");
+	XCTAssertEqualObjects([BRSKeychain loadKeyWithError:&error], own);
+	[lib close];
+
+	// no library yet: any key makes one and is kept
+	lib = [BRSLibrary openAtPath:other keepingKey:foreign deviceName:@"test" error:&error];
+	XCTAssertNotNil(lib, @"%@", error);
+	XCTAssertEqualObjects([BRSKeychain loadKeyWithError:&error], foreign);
+	[lib close];
+
+	// a key that cannot be kept (its file's folder is a file): no library, and the reason
+	[d registerDefaults:@{@"BRSKeyFile" : [path stringByAppendingPathComponent:@"key"]}];
+	error = nil;
+	XCTAssertNil([BRSLibrary openAtPath:path keepingKey:own deviceName:@"test" error:&error]);
+	XCTAssertNotNil(error);
+
+	NSMutableDictionary *reg = [[d volatileDomainForName:NSRegistrationDomain] mutableCopy];
+	[reg removeObjectForKey:@"BRSKeyFile"];
+	[d setVolatileDomain:reg forName:NSRegistrationDomain];
+	XCTAssertNil([d stringForKey:@"BRSKeyFile"]);
+	[NSFileManager.defaultManager removeItemAtPath:dir error:NULL];
+}
+
+
+/* ==== the strings ==== */
+
 - (void)testUkrainianTable {
 	NSString *path = [NSBundle.mainBundle pathForResource:@"Sync" ofType:@"strings" inDirectory:nil forLocalization:@"uk"];
 	XCTAssertNotNil(path);
@@ -419,6 +488,15 @@ static NSData *newKey(void) {
 			 @"Welcome to Beresta", @"Scan QR Code", @"Check and Save", @"Bucket", @"Secret Access Key", @"Version",
 			 @"This code was made by a newer version of Beresta. Update the app on this iPhone.",
 			 @"This code was made by a newer version of Beresta. Update the app on this iPad."
+		 ])
+		XCTAssertNotNil(table[k], @"%@", k);
+	table = [NSDictionary dictionaryWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"App"
+																					 ofType:@"strings"
+																				inDirectory:nil
+																			forLocalization:@"uk"]];
+	for (NSString *k in @[
+			 @"This iPhone already has a library, and this key does not open it. Join it with its own recovery key.",
+			 @"This iPad already has a library, and this key does not open it. Join it with its own recovery key."
 		 ])
 		XCTAssertNotNil(table[k], @"%@", k);
 }

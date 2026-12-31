@@ -213,9 +213,10 @@ static void checkLayout(NSWindow *w) {
 	NSString *file		  = [self useKeyFile];
 	__block NSData *given = nil;
 	__block BOOL called	  = NO;
-	[BRSOnboardingWindowController runWithCompletion:^(NSData *key) {
+	[BRSOnboardingWindowController runWithCompletion:^BOOL(NSData *key, NSError **error) {
 	  given	 = key;
 	  called = YES;
+	  return [BRSKeychain saveKey:key error:error];
 	}];
 	NSWindow *w = windowTitled(NSLocalizedStringFromTable(@"Welcome to Beresta", @"Sync", nil));
 	XCTAssertNotNil(w);
@@ -245,12 +246,20 @@ static void checkLayout(NSWindow *w) {
 }
 
 - (void)testOnboardingJoinWithPairingText {
-	NSString *file		  = [self useKeyFile];
-	NSData *key			  = BRSTestKey();
-	NSString *storage	  = [_dir stringByAppendingPathComponent:@"shared storage"];
-	__block NSData *given = nil;
-	[BRSOnboardingWindowController runWithCompletion:^(NSData *k) {
+	NSString *file			  = [self useKeyFile];
+	NSData *key				  = BRSTestKey();
+	NSString *storage		  = [_dir stringByAppendingPathComponent:@"shared storage"];
+	__block NSData *given	  = nil;
+	__block NSString *refused = @"another key's library";
+	[BRSOnboardingWindowController runWithCompletion:^BOOL(NSData *k, NSError **error) {
+	  // the app opens the library with it and keeps it (BRSLibrary's openAtPath:keepingKey:…); at
+	  // first it is not this library's
+	  if (refused) {
+		  *error = [NSError errorWithDomain:BRSErrorDomain code:BRS_ERR_CRYPTO userInfo:@{NSLocalizedDescriptionKey : refused}];
+		  return NO;
+	  }
 	  given = k;
+	  return [BRSKeychain saveKey:k error:error];
 	}];
 	NSWindow *w = windowTitled(NSLocalizedStringFromTable(@"Welcome to Beresta", @"Sync", nil));
 	id wc		= w.windowController;
@@ -276,7 +285,19 @@ static void checkLayout(NSWindow *w) {
 	XCTAssertTrue(form.kindLocked);
 	checkLayout(w);
 
+	// the key does not open the library: said, and the window stays, with no key kept
 	call(wc, @"join:");
+	XCTAssertTrue(w.isVisible);
+	NSMutableArray<NSTextField *> *said = [NSMutableArray array];
+	findViews(w.attachedSheet.contentView, NSTextField.class, said);
+	XCTAssertTrue([[said valueForKey:@"stringValue"] containsObject:refused], @"%@", said);
+	XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:file]);
+	[w endSheet:w.attachedSheet];
+
+	// another try
+	refused = nil;
+	call(wc, @"join:");
+	XCTAssertFalse(w.isVisible);
 	XCTAssertEqualObjects(given, key);
 	XCTAssertEqualObjects([NSData dataWithContentsOfFile:file], key);
 	BRSSyncSettings *saved = [BRSSyncSettings loadFromDefaults:BRSSyncSettings.standardDefaults secrets:[[BRSMemorySecrets alloc] init]];
@@ -288,9 +309,10 @@ static void checkLayout(NSWindow *w) {
 - (void)testOnboardingClosedGivesUp {
 	__block BOOL called	  = NO;
 	__block NSData *given = [NSData data];
-	[BRSOnboardingWindowController runWithCompletion:^(NSData *key) {
+	[BRSOnboardingWindowController runWithCompletion:^BOOL(NSData *key, NSError **error) {
 	  called = YES;
 	  given	 = key;
+	  return YES;
 	}];
 	NSWindow *w = windowTitled(NSLocalizedStringFromTable(@"Welcome to Beresta", @"Sync", nil));
 	[w performClose:nil];

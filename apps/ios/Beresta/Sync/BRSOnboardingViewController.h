@@ -5,7 +5,7 @@
  * the first run (docs/ui.md §2.5): a new library (a new key, its recovery key shown, a storage
  * or not yet) or joining one (a pairing text scanned, pasted or read from an image, or the
  * recovery key and a storage). A navigation stack of pages that fills the window in place of the
- * notes; the key and the settings are saved before it is done.
+ * notes; it is done once the app has opened the library with the key and kept it.
  * ========================================================= */
 
 #import <UIKit/UIKit.h>
@@ -23,12 +23,12 @@ extern NSString *const BRSOnboardingSavedRow;
 
 @interface BRSOnboardingViewController : UINavigationController
 
-// done: the key of the library, saved already (with the settings of the storage chosen)
-- (instancetype)initWithCompletion:(void (^)(NSData *key))done;
+// done: the key of the library, with the settings of the storage chosen saved already: the app opens
+// the library with it and keeps it. NO with an error if it cannot: the page says so and stays for
+// another try
+- (instancetype)initWithCompletion:(BOOL (^)(NSData *key, NSError **error))done;
 
-// where the key and the settings go: the Keychain (or the file of -BRSKeyFile) and the standard
-// defaults at first; tests put their own
-@property(copy) BOOL (^saveKey)(NSData *key, NSError **error);
+// where the settings go: the standard defaults and the Keychain at first; tests put their own
 @property NSUserDefaults *defaults;
 @property id<BRSSecretStore> secrets;
 

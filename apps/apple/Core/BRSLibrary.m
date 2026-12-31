@@ -1,5 +1,7 @@
 #import "Core/BRSLibrary.h"
 
+#import "Core/BRSKeychain.h"
+
 NSNotificationName const BRSLibraryDidChangeNotification			 = @"BRSLibraryDidChange";
 NSString *const BRSChangedNotesKey									 = @"notes";
 NSString *const BRSGoneNotesKey										 = @"gone";
@@ -151,6 +153,15 @@ static struct brs_note_query_t cquery(BRSNoteQuery *q) {
 	if (!BRSCheck(brs_lib_open(&cfg, &lib), error))
 		return nil;
 	return [[self alloc] initWithHandle:lib path:path key:key];
+}
+
++ (instancetype)openAtPath:(NSString *)path keepingKey:(NSData *)key deviceName:(NSString *)deviceName error:(NSError **)error {
+	BRSLibrary *library = [self openAtPath:path key:key deviceName:deviceName error:error];
+	if (library && ![BRSKeychain saveKey:key error:error]) {
+		[library close];
+		return nil;
+	}
+	return library;
 }
 
 - (instancetype)initWithHandle:(brs_lib_t *)lib path:(NSString *)path key:(NSData *)key {

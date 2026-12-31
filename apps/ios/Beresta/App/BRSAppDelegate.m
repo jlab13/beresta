@@ -9,6 +9,7 @@
 #import "Editor/BRSEditorStyle.h"
 #import "Sync/BRSSettingsViewController.h"
 #import "Sync/BRSSyncController+iOS.h"
+#import "Sync/BRSSyncUI.h"
 
 #define T(s) NSLocalizedStringFromTable(s, @"App", nil)
 
@@ -59,34 +60,53 @@ static const uint64_t cacheLimit = 1ull << 30;
 			_needsOnboarding = YES;
 			return;
 		}
-		// a test library (-BRSKeyFile) gets a key of its own at once
+		// a test library (-BRSKeyFile) gets a key of its own at once; one that is there already
+		// without its key file stays as it is
 		NSMutableData *fresh = [NSMutableData dataWithLength:BRS_KEY_LEN];
 		brs_key_generate(fresh.mutableBytes);
-		if ([BRSKeychain saveKey:fresh error:&error])
-			key = fresh;
-	}
-	[self openLibraryWithKey:key error:error];
+		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath keepingKey:fresh deviceName:UIDevice.currentDevice.name error:&error];
+	} else if (key)
+		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:UIDevice.currentDevice.name error:&error];
+	if (_library)
+		[self libraryOpened];
+	else
+		_libraryError = error ?: BRSErrorMake(BRS_ERR_STATE);
 }
 
-- (void)openLibraryWithKey:(NSData *)key error:(NSError *)error {
-	if (key)
-		_library = [BRSLibrary openAtPath:BRSLibrary.defaultPath key:key deviceName:UIDevice.currentDevice.name error:&error];
-	if (!_library) {
-		_libraryError = error ?: BRSErrorMake(BRS_ERR_STATE);
-		return;
-	}
+// the library is open: what works on it starts
+- (void)libraryOpened {
 	[BRSSeed seedIfRequested:_library];
 	[_library trimCacheToBytes:cacheLimit];
 	[self maintainIfDue];
 	[self startSync];
 }
 
-- (void)finishOnboardingWithKey:(NSData *)key {
+- (BOOL)finishOnboardingWithKey:(NSData *)key error:(NSError **)error {
+	// another window was first
 	if (!_needsOnboarding)
-		return;
+		return YES;
+	NSError *failed = nil;
+	_library		= [BRSLibrary openAtPath:BRSLibrary.defaultPath keepingKey:key deviceName:UIDevice.currentDevice.name error:&failed];
+	if (!_library) {
+		if ([failed.domain isEqualToString:BRSErrorDomain] && failed.code == BRS_ERR_CRYPTO)
+			failed = [NSError
+					errorWithDomain:BRSErrorDomain
+							   code:BRS_ERR_CRYPTO
+						   userInfo:@{
+							   NSLocalizedDescriptionKey :
+									   BRSDeviceText(T(@"This iPhone already has a library, and this key does not open it. Join it with "
+													   @"its own recovery key."),
+											   T(@"This iPad already has a library, and this key does not open it. Join it with its own "
+												 @"recovery key."))
+						   }];
+		if (error)
+			*error = failed;
+		return NO;
+	}
 	_needsOnboarding = NO;
-	[self openLibraryWithKey:key error:nil];
+	[self libraryOpened];
 	[NSNotificationCenter.defaultCenter postNotificationName:BRSLibraryDidOpenNotification object:self];
+	return YES;
 }
 
 /* ==== sync (Sync/BRSSyncController) ==== */

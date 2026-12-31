@@ -1,3 +1,5 @@
 /* the app and its windows (App/) */
 "Beresta cannot open the library." = "Beresta не може відкрити бібліотеку.";
 "New Note" = "Нова нотатка";
+"This iPhone already has a library, and this key does not open it. Join it with its own recovery key." = "На цьому iPhone вже є бібліотека, і цей ключ її не відкриває. Приєднайтеся до неї з її власним ключем відновлення.";
+"This iPad already has a library, and this key does not open it. Join it with its own recovery key." = "На цьому iPad вже є бібліотека, і цей ключ її не відкриває. Приєднайтеся до неї з її власним ключем відновлення.";

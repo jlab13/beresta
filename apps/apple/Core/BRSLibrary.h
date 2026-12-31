@@ -46,6 +46,13 @@ extern NSNotificationName const BRSLibraryCompositionDidEndNotification;
 + (NSString *)defaultPath;
 
 + (nullable instancetype)openAtPath:(NSString *)path key:(NSData *)key deviceName:(nullable NSString *)deviceName error:(NSError **)error;
+// the first run: opens (or makes) the library with a key that is not kept yet, and keeps the key
+// (BRSKeychain) only once it has opened it. A key that does not open a library already there
+// (BRS_ERR_CRYPTO) is not kept: it would be loaded at every start, each ending in an error
++ (nullable instancetype)openAtPath:(NSString *)path
+						 keepingKey:(NSData *)key
+						 deviceName:(nullable NSString *)deviceName
+							  error:(NSError **)error;
 
 @property(readonly) brs_lib_t *handle;
 @property(readonly, copy) NSString *path;

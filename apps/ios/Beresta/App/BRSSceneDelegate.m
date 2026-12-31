@@ -38,8 +38,8 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 	if (!_library && app.needsOnboarding) {
 		// the first run: the welcome pages in place of the notes, in every window, until one of them
 		// gives the key
-		BRSOnboardingViewController *welcome = [[BRSOnboardingViewController alloc] initWithCompletion:^(NSData *key) {
-		  [BRSAppDelegate.shared finishOnboardingWithKey:key];
+		BRSOnboardingViewController *welcome = [[BRSOnboardingViewController alloc] initWithCompletion:^BOOL(NSData *key, NSError **error) {
+		  return [BRSAppDelegate.shared finishOnboardingWithKey:key error:error];
 		}];
 		self.window.rootViewController		 = welcome;
 		[NSNotificationCenter.defaultCenter addObserver:self
@@ -92,16 +92,12 @@ NSString *const BRSShortcutOpenNote = @"net.jlab13.beresta.open-note";
 // the first run is over (here or in another window): the notes in place of the welcome pages
 - (void)libraryDidOpen:(NSNotification *)note {
 	[NSNotificationCenter.defaultCenter removeObserver:self name:BRSLibraryDidOpenNotification object:nil];
-	BRSAppDelegate *app = BRSAppDelegate.shared;
-	_library			= app.library;
+	_library = BRSAppDelegate.shared.library;
 	[UIView transitionWithView:self.window
 					  duration:0.3
 					   options:UIViewAnimationOptionTransitionCrossDissolve
 					animations:^{
-					  if (self->_library)
-						  [self showMainWindow];
-					  else
-						  self.window.rootViewController = [self failureWithError:app.libraryError];
+					  [self showMainWindow];
 					}
 					completion:nil];
 }

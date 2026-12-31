@@ -4,7 +4,6 @@
 
 #include <beresta/beresta.h>
 
-#import "Core/BRSKeychain.h"
 #import "Sync/BRSJoinCode.h"
 #import "Sync/BRSPairing.h"
 #import "Sync/BRSQRScannerViewController.h"
@@ -146,7 +145,7 @@ static UILabel *label(NSString *text, UIFontTextStyle style, UIColor *color) {
 @end
 
 @implementation BRSOnboardingViewController {
-	void (^_done)(NSData *);
+	BOOL (^_done)(NSData *, NSError **);
 	BOOL _finished;
 
 	/* create */
@@ -166,15 +165,12 @@ static UILabel *label(NSString *text, UIFontTextStyle style, UIColor *color) {
 	NSString *_lastCode; // the field's text before the change: a paste is many characters at once
 }
 
-- (instancetype)initWithCompletion:(void (^)(NSData *))done {
+- (instancetype)initWithCompletion:(BOOL (^)(NSData *, NSError **))done {
 	BRSWelcomeViewController *welcome = [[BRSWelcomeViewController alloc] init];
 	if (!(self = [super initWithRootViewController:welcome]))
 		return nil;
-	welcome.flow = self;
-	_done		 = [done copy];
-	_saveKey	 = ^BOOL(NSData *key, NSError **error) {
-	  return [BRSKeychain saveKey:key error:error];
-	};
+	welcome.flow						  = self;
+	_done								  = [done copy];
 	_defaults							  = BRSSyncSettings.standardDefaults;
 	_secrets							  = BRSSyncSettings.standardSecrets;
 	self.delegate						  = self;
@@ -221,7 +217,8 @@ static BRSFormRow *noteRow(NSString *identifier, NSString *symbol, UIColor *tint
 	[self presentViewController:alert animated:YES completion:nil];
 }
 
-// the key and the storage, then the app opens the library
+// the storage is saved, then the app opens the library with the key and keeps it; if it cannot, the
+// page stays
 - (void)finishWithKey:(NSData *)key settings:(BRSSyncSettings *)settings {
 	if (_finished)
 		return;
@@ -229,14 +226,12 @@ static BRSFormRow *noteRow(NSString *identifier, NSString *symbol, UIColor *tint
 	[_defaults removeObjectForKey:[BRSSyncSettings defaultsKey:@"BRSSyncLastSync"]];
 	[_defaults removeObjectForKey:[BRSSyncSettings defaultsKey:@"BRSSyncLastCompact"]];
 	NSError *error = nil;
-	if (![settings saveToDefaults:_defaults secrets:_secrets error:&error] || !_saveKey(key, &error)) {
+	if (![settings saveToDefaults:_defaults secrets:_secrets error:&error] || !_done(key, &error)) {
 		[self alertError:error];
 		return;
 	}
 	_finished = YES;
 	[self.view endEditing:YES];
-	if (_done)
-		_done(key);
 }
 
 

@@ -1,3 +1,4 @@
 /* the app delegate (App/) */
 "Beresta cannot open the library." = "Beresta не може відкрити бібліотеку.";
 "Quit" = "Вийти";
+"This computer already has a library, and this key does not open it. Join it with its own recovery key." = "На цьому комп'ютері вже є бібліотека, і цей ключ її не відкриває. Приєднайтеся до неї з її власним ключем відновлення.";

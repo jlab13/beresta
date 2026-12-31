@@ -48,6 +48,55 @@
 	XCTAssertFalse([self element:@"startUsing"].exists);
 }
 
+// launches again on the library of the last launch, with the key file given
+- (void)relaunchWithKeyFile:(NSString *)file arguments:(NSArray<NSString *> *)arguments {
+	[self.app terminate];
+	NSMutableArray *a = [self.app.launchArguments mutableCopy];
+	NSUInteger at	  = [a indexOfObject:@"-BRSKeyFile"] + 1;
+	a[at]			  = file;
+	for (NSString *name in @[ @"-BRSSeed", @"-BRSOnboarding" ])
+		if ((at = [a indexOfObject:name]) != NSNotFound)
+			[a removeObjectsInRange:NSMakeRange(at, 2)];
+	[a addObjectsFromArray:arguments];
+	self.app.launchArguments = a;
+	[self.app launch];
+}
+
+// a library is here already and its key is lost: a new key does not open it, is not kept, and the
+// first run goes on; the library stays as it was
+- (void)testForeignKeyIsNotKept {
+	[self launchSeeded:YES arguments:@[ @"-AppleLanguages", @"(en)", @"-AppleLocale", @"en" ]];
+	[self waitFor:@"notelist"];
+	NSArray *args	  = self.app.launchArguments;
+	NSString *own	  = args[[args indexOfObject:@"-BRSKeyFile"] + 1];
+	NSString *foreign = [own stringByAppendingString:@"-foreign"];
+
+	[self relaunchWithKeyFile:foreign arguments:@[ @"-BRSOnboarding", @"YES" ]];
+	[[self waitFor:@"createLibrary"] tap];
+	[[self waitFor:@"savedRecoveryKey"] tap];
+	[[self waitFor:@"continue"] tap];
+	XCTAssertTrue([[self element:@"storage.kind"] waitForExistenceWithTimeout:5]);
+	[[self waitFor:@"startUsing"] tap];
+	XCUIElement *alert = self.app.alerts.firstMatch;
+	XCTAssertTrue([alert waitForExistenceWithTimeout:5]);
+	NSString *text =
+			[NSString stringWithFormat:@"This %@ already has a library, and this key does not open it. Join it with its own recovery key.",
+					self.pad ? @"iPad" : @"iPhone"];
+	XCTAssertTrue(alert.staticTexts[text].exists, @"%@", alert.debugDescription);
+	[self shot:@"foreign key"];
+	[alert.buttons.firstMatch tap];
+	XCTAssertTrue([alert waitForNonExistenceWithTimeout:5]);
+	XCTAssertTrue([self element:@"startUsing"].exists);
+
+	// no key was kept in the file: the key that a test library gets at once does not open it either
+	[self relaunchWithKeyFile:foreign arguments:@[]];
+	XCTAssertTrue([[self element:@"Beresta cannot open the library."] waitForExistenceWithTimeout:5]);
+
+	// its own key still does
+	[self relaunchWithKeyFile:own arguments:@[]];
+	XCTAssertTrue([[self element:@"notelist"] waitForExistenceWithTimeout:10]);
+}
+
 - (void)testJoinWithRecoveryKey {
 	[self launchOnboarding];
 	[[self waitFor:@"joinLibrary"] tap];

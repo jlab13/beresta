@@ -71,10 +71,11 @@ Apple і в GTK, потоки й помилки. Точні контракти �
 ```objc
 uint8_t key[BRS_KEY_LEN];
 brs_key_generate(key);
-[BRSKeychain saveKey:[NSData dataWithBytes:key length:sizeof key] error:&error]; // ядро ключ не зберігає
 struct brs_lib_cfg_t cfg = {.path = path.fileSystemRepresentation, .key = key, .device_name = "MacBook"};
 brs_lib_t *lib = NULL;
 int rc = brs_lib_open(&cfg, &lib);
+if (rc >= 0) // ядро ключ не зберігає; чужий ключ (BRS_ERR_CRYPTO) зберігати не можна
+    [BRSKeychain saveKey:[NSData dataWithBytes:key length:sizeof key] error:&error];
 char text[BRS_RECOVERY_LEN + 1];
 brs_key_to_recovery(key, text, sizeof text); // показати й попросити зберегти
 ```
@@ -93,9 +94,9 @@ brs_key_to_recovery(key, text, sizeof text); // показати й попрос
 Облікових даних у тексті немає ніколи: частину `user:password@` URI відкинуто, секрет relay
 виводиться з ключа, а ключі S3 чи пароль WebDAV користувач вводить на новому пристрої сам.
 
-На новому пристрої: сканер дає текст → `brs_pairing_decode(text, key, uri, cap)` → ключ у
-Keychain/libsecret → `brs_lib_open` з новою базою → (S3/WebDAV: спитати облікові дані) → раунд
-синхронізації з `BRS_SYNC_ALL`. Пошкоджений текст — `BRS_ERR_INVALID`, новіший формат —
+На новому пристрої: сканер дає текст → `brs_pairing_decode(text, key, uri, cap)` →
+`brs_lib_open` з новою базою → ключ у Keychain/libsecret → (S3/WebDAV: спитати облікові дані) →
+раунд синхронізації з `BRS_SYNC_ALL`. Пошкоджений текст — `BRS_ERR_INVALID`, новіший формат —
 `BRS_ERR_VERSION`.
 
 **Ключ відновлення.** Користувач вводить його (`brs_key_from_recovery`) і вибирає сховище

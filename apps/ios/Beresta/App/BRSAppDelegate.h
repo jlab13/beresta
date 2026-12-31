@@ -15,8 +15,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// the first run is over: the library is open (or failed to open: libraryError); object: the app's
-// delegate
+// the first run is over: the library is open; object: the app's delegate
 extern NSNotificationName const BRSLibraryDidOpenNotification;
 
 @interface BRSAppDelegate : UIResponder <UIApplicationDelegate>
@@ -33,8 +32,9 @@ extern NSNotificationName const BRSLibraryDidOpenNotification;
 
 // no key yet (or -BRSOnboarding YES): the windows show the first run's pages
 @property(readonly) BOOL needsOnboarding;
-// the first run gave the key (saved already): the library opens and every window shows it
-- (void)finishOnboardingWithKey:(NSData *)key;
+// the first run gave the key: the library opens, the key is kept and every window shows the library.
+// NO if it cannot (a library of another key is here already): the first run goes on, no key is kept
+- (BOOL)finishOnboardingWithKey:(NSData *)key error:(NSError **)error;
 
 @end
 

@@ -4,7 +4,6 @@
 
 #include <beresta/beresta.h>
 
-#import "Core/BRSKeychain.h"
 #import "Core/BRSLibrary.h"
 #import "Sync/BRSPairing.h"
 #import "Sync/BRSSyncSettings.h"
@@ -48,7 +47,7 @@ static const CGFloat textWidth = 460;
 @end
 
 @implementation BRSOnboardingWindowController {
-	void (^_completion)(NSData *);
+	BOOL (^_completion)(NSData *, NSError **);
 	BOOL _done;
 	NSData *_newKey;  // "Create": made once, so the key the user saved stays the key
 	NSData *_joinKey; // "Join": the key of the code typed or dropped
@@ -71,14 +70,14 @@ static const CGFloat textWidth = 460;
 
 static BRSOnboardingWindowController *running;
 
-+ (void)runWithCompletion:(void (^)(NSData *))completion {
++ (void)runWithCompletion:(BOOL (^)(NSData *, NSError **))completion {
 	running = [[self alloc] initWithCompletion:completion];
 	[running showWindow:nil];
 	[running.window center];
 	[NSApp activate];
 }
 
-- (instancetype)initWithCompletion:(void (^)(NSData *))completion {
+- (instancetype)initWithCompletion:(BOOL (^)(NSData *, NSError **))completion {
 	NSWindow *w =
 			[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 400)
 										styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
@@ -96,21 +95,31 @@ static BRSOnboardingWindowController *running;
 
 // closing the window gives up: the app quits
 - (void)windowWillClose:(NSNotification *)note {
-	[self finishWithKey:nil];
-}
-
-- (void)finishWithKey:(NSData *)key {
 	if (_done)
 		return;
-	_done = YES;
-	// this object goes with `running`: keep it for the rest of the call
-	BRSOnboardingWindowController *me = self;
-	void (^completion)(NSData *)	  = _completion;
-	_completion						  = nil;
-	me.window.delegate				  = nil;
-	[me.window orderOut:nil];
+	BOOL (^completion)(NSData *, NSError **) = _completion;
+	[self dismiss];
+	completion(nil, NULL);
+}
+
+// the app opens the library with the key and keeps it; if it cannot, the window stays
+- (void)finishWithKey:(NSData *)key settings:(BRSSyncSettings *)settings {
+	if (_done)
+		return;
+	NSError *error = nil;
+	if (!saveSettings(settings, &error) || !_completion(key, &error)) {
+		showError(self.window, error);
+		return;
+	}
+	[self dismiss];
+}
+
+- (void)dismiss {
+	_done				 = YES;
+	self.window.delegate = nil;
+	[self.window orderOut:nil];
+	// this object goes with `running`: nothing of it is used after this
 	running = nil;
-	completion(key);
 }
 
 - (void)showPage:(NSView *)content {
@@ -144,12 +153,12 @@ static NSStackView *buttons(NSArray<NSButton *> *left, NSArray<NSButton *> *righ
 	return row;
 }
 
-static void saveSettings(BRSSyncSettings *s, NSError **error, BOOL *ok) {
+static BOOL saveSettings(BRSSyncSettings *s, NSError **error) {
 	// a library new to this Mac: what an earlier one synced says nothing, the first round is whole
 	NSUserDefaults *d = BRSSyncSettings.standardDefaults;
 	[d removeObjectForKey:[BRSSyncSettings defaultsKey:@"BRSSyncLastSync"]];
 	[d removeObjectForKey:[BRSSyncSettings defaultsKey:@"BRSSyncLastCompact"]];
-	*ok = [s saveToDefaults:d secrets:BRSSyncSettings.standardSecrets error:error];
+	return [s saveToDefaults:d secrets:BRSSyncSettings.standardSecrets error:error];
 }
 
 // what is wrong with a storage before anything is saved: the fields, then the core's view of
@@ -282,14 +291,7 @@ static void showError(NSWindow *w, NSError *error) {
 		[_createForm focusFirstEmptyField];
 		return;
 	}
-	NSError *error = nil;
-	BOOL ok		   = NO;
-	saveSettings(s, &error, &ok);
-	if (!ok || ![BRSKeychain saveKey:_newKey error:&error]) {
-		showError(self.window, error);
-		return;
-	}
-	[self finishWithKey:_newKey];
+	[self finishWithKey:_newKey settings:s];
 }
 
 
@@ -472,15 +474,8 @@ static void showError(NSWindow *w, NSError *error) {
 		[self updateJoin:NO];
 		return;
 	}
-	NSError *error = nil;
-	BOOL ok		   = NO;
-	saveSettings(s, &error, &ok);
-	if (!ok || ![BRSKeychain saveKey:_joinKey error:&error]) {
-		showError(self.window, error);
-		return;
-	}
 	// the controller's first round (a whole one) brings the library
-	[self finishWithKey:_joinKey];
+	[self finishWithKey:_joinKey settings:s];
 }
 
 @end
