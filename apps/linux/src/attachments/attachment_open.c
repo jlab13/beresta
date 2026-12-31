@@ -111,25 +111,69 @@ static gboolean make_private_dir(const char *dir, GError **error) {
 	return TRUE;
 }
 
-GFile *beresta_attachment_named_copy(const char *path, const char *id, const char *name, GError **error) {
+typedef struct {
+	char *part; // what is written, beside dest
+	char *dest;
+} NamedCopy;
+
+static void named_copy_free(gpointer data) {
+	NamedCopy *c = data;
+	g_free(c->part);
+	g_free(c->dest);
+	g_free(c);
+}
+
+static void named_copy_done(GObject *src, GAsyncResult *res, gpointer data) {
+	g_autoptr(GTask) task = data;
+	NamedCopy *c		  = g_task_get_task_data(task);
+	GError *error		  = NULL;
+	if (!g_file_copy_finish(G_FILE(src), res, &error)) {
+		g_remove(c->part);
+		g_task_return_error(task, error);
+		return;
+	}
+	// a fresh copy each time (an app may have changed the last one), whole from its first moment:
+	// an app still opening the last one or another copy of the same attachment never sees a part
+	if (g_rename(c->part, c->dest) < 0) {
+		int e = errno;
+		g_remove(c->part);
+		g_task_return_new_error(task, G_FILE_ERROR, g_file_error_from_errno(e), "%s", g_strerror(e));
+		return;
+	}
+	g_task_return_pointer(task, g_file_new_for_path(c->dest), g_object_unref);
+}
+
+void beresta_attachment_named_copy_async(const char *path, const char *id, const char *name, GCancellable *cancellable,
+		GAsyncReadyCallback callback, gpointer data) {
+	static guint serial;
+	GTask *task = g_task_new(NULL, cancellable, callback, data);
+	g_task_set_source_tag(task, beresta_attachment_named_copy_async);
 	beresta_attachments_remove_old_copies(DAY_SECONDS);
 	g_autofree char *root = beresta_attachments_temporary_dir(BERESTA_OPEN_DIR);
 	g_autofree char *safe = g_strdup(id);
 	g_strdelimit(safe, "/.", '-');
 	g_autofree char *dir  = g_build_filename(root, safe, NULL);
 	g_autofree char *base = file_name(name, safe, path);
-	g_autofree char *dest = g_build_filename(dir, base, NULL);
-	if (!make_private_dir(root, error) || !make_private_dir(dir, error))
-		return NULL;
-	// a fresh copy each time: an app may have changed the last one
-	g_remove(dest);
-	g_autoptr(GFile) src = g_file_new_for_path(path);
-	GFile *dst			 = g_file_new_for_path(dest);
-	if (!g_file_copy(src, dst, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, error)) {
-		g_object_unref(dst);
-		return NULL;
+	GError *error		  = NULL;
+	if (!make_private_dir(root, &error) || !make_private_dir(dir, &error)) {
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
 	}
-	return dst;
+	NamedCopy *c = g_new0(NamedCopy, 1);
+	c->dest		 = g_build_filename(dir, base, NULL);
+	// hidden: no attachment's copy has such a name (file_name())
+	g_autofree char *part_name = g_strdup_printf(".part-%u", ++serial);
+	c->part					   = g_build_filename(dir, part_name, NULL);
+	g_task_set_task_data(task, c, named_copy_free);
+	g_autoptr(GFile) src  = g_file_new_for_path(path);
+	g_autoptr(GFile) part = g_file_new_for_path(c->part);
+	g_file_copy_async(src, part, G_FILE_COPY_OVERWRITE, G_PRIORITY_DEFAULT, cancellable, NULL, NULL, named_copy_done, task);
+}
+
+GFile *beresta_attachment_named_copy_finish(GAsyncResult *result, GError **error) {
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 

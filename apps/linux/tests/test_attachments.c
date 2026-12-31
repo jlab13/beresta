@@ -1024,6 +1024,33 @@ static void on_launch(GFile *file, gboolean preview, gpointer data) {
 	g_array_append_val(l->previews, preview);
 }
 
+// how many files and directories dir has, hidden ones too
+static guint entries(const char *dir) {
+	GDir *d = g_dir_open(dir, 0, NULL);
+	g_assert_nonnull(d);
+	guint n = 0;
+	while (g_dir_read_name(d))
+		n++;
+	g_dir_close(d);
+	return n;
+}
+
+typedef struct {
+	Launched *l;
+	guint n;
+} LaunchWait;
+
+static gboolean launched_n(gpointer data) {
+	LaunchWait *w = data;
+	return w->l->files->len >= w->n;
+}
+
+// n files reached the hook: each after its copy, on a later turn of the main loop
+static gboolean wait_launched(Launched *l, guint n) {
+	LaunchWait w = {l, n};
+	return test_wait_until(launched_n, &w, 10000);
+}
+
 static gboolean clipboard_has_link(gpointer data) {
 	GdkClipboard *c = data;
 	return gdk_content_formats_contain_mime_type(gdk_clipboard_get_formats(c), BERESTA_ATTACHMENT_LINK_MIME);
@@ -1040,7 +1067,9 @@ static void test_open_and_copy(void) {
 	g_assert_cmpuint(views->len, ==, 1);
 	GtkWidget *box = views->pdata[0];
 	g_assert_true(gtk_widget_activate_action(box, "attachment.open", NULL));
-	test_spin(50);
+	// the copy is made off the main loop: nothing is opened on the click's own turn
+	g_assert_cmpuint(l.files->len, ==, 0);
+	g_assert_true(wait_launched(&l, 1));
 	g_assert_cmpuint(l.files->len, ==, 1);
 	g_assert_false(g_array_index(l.previews, gboolean, 0));
 	// a copy named as the attachment in "Beresta Open/<id>/", private
@@ -1059,14 +1088,21 @@ static void test_open_and_copy(void) {
 	// with Sushi there, Quick Look previews
 	beresta_attachments_set_launch_hook(on_launch, TRUE, &l);
 	g_assert_true(gtk_widget_activate_action(box, "attachment.preview", NULL));
-	test_spin(50);
+	g_assert_cmpuint(l.files->len, ==, 1);
+	g_assert_true(wait_launched(&l, 2));
 	g_assert_cmpuint(l.files->len, ==, 2);
 	g_assert_true(g_array_index(l.previews, gboolean, 1));
+	// a small file: no spinner while it is copied
+	g_assert_true(gtk_widget_activate_action(box, "attachment.open", NULL));
+	g_assert_false(beresta_attachment_view_get_busy(BERESTA_ATTACHMENT_VIEW(box)));
+	g_assert_true(wait_launched(&l, 3));
 
 	// copy: the file for other apps and the link for notes
 	GdkClipboard *clipboard = gtk_widget_get_clipboard(box);
+	gdk_clipboard_set_text(clipboard, "before");
 	g_assert_true(gtk_widget_activate_action(box, "attachment.copy", NULL));
-	g_assert_true(test_wait_until(clipboard_has_link, clipboard, 2000));
+	g_assert_false(clipboard_has_link(clipboard));
+	g_assert_true(test_wait_until(clipboard_has_link, clipboard, 10000));
 	g_assert_true(gdk_content_formats_contain_gtype(gdk_clipboard_get_formats(clipboard), GDK_TYPE_FILE_LIST));
 	g_assert_true(beresta_attachment_presenter_can_paste(h->presenter, gdk_clipboard_get_formats(clipboard)));
 	// pasted back: the same link
@@ -1105,7 +1141,61 @@ static gboolean alert_shown(gpointer data) {
 
 static gboolean not_busy(gpointer data) { return !beresta_attachment_view_get_busy(data); }
 
-// ≥ 16 MB: the sheet while it is encrypted, the spinner while it is decrypted
+static gboolean gone(gpointer data) { return *(gpointer *)data == NULL; }
+
+// the note goes away while an attachment's file is copied for another app: opening and preview
+// are dropped, a copy to the clipboard still gets there (one copies to paste in another note)
+static void test_open_dropped(void) {
+	Launched l = {g_ptr_array_new_with_free_func(g_free), g_array_new(FALSE, FALSE, sizeof(gboolean))};
+	beresta_attachments_set_launch_hook(on_launch, TRUE, &l);
+	Harness *h			   = harness_new("x ", 700);
+	g_autofree char *photo = write_image(h->t->dir, "photo.png", 120, 80, FALSE, "png");
+	attach(h, 2, photo, "photo.png", "image/png");
+	settle(h);
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(h->view));
+	gdk_clipboard_set_text(clipboard, "before");
+	static const char *const actions[] = {"attachment.open", "attachment.preview", "attachment.copy"};
+	for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
+		g_autoptr(GPtrArray) views = boxes(h);
+		g_assert_cmpuint(views->len, ==, 1);
+		gpointer box = views->pdata[0];
+		g_object_add_weak_pointer(box, &box);
+		g_assert_true(gtk_widget_activate_action(box, actions[i], NULL));
+		// another note, as the editor shows it: on the same turn, before the copy can be there
+		beresta_attachment_presenter_set_editor(h->presenter, NULL, FALSE);
+		beresta_attachment_presenter_update(h->presenter, NULL, 0);
+		// the request holds the box until its copy has answered
+		g_assert_true(test_wait_until(gone, &box, 10000));
+		test_spin(50);
+		g_assert_cmpuint(l.files->len, ==, 0);
+		g_assert_cmpint(clipboard_has_link(clipboard), ==, g_str_equal(actions[i], "attachment.copy"));
+		g_assert_false(alert_shown(NULL));
+		beresta_attachment_presenter_set_editor(h->presenter, h->ed, TRUE);
+		refresh(h);
+		settle(h);
+	}
+
+	// the same note again: its attachments open as before
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	g_assert_true(gtk_widget_activate_action(views->pdata[0], "attachment.open", NULL));
+	g_assert_true(wait_launched(&l, 1));
+
+	// the editor itself goes while a file is copied
+	g_assert_true(gtk_widget_activate_action(views->pdata[0], "attachment.open", NULL));
+	gpointer presenter = h->presenter;
+	g_object_add_weak_pointer(presenter, &presenter);
+	harness_free(h);
+	g_assert_true(test_wait_until(gone, &presenter, 10000));
+	test_spin(50);
+	g_assert_cmpuint(l.files->len, ==, 1);
+
+	beresta_attachments_set_launch_hook(ignore_launch, FALSE, NULL);
+	g_ptr_array_unref(l.files);
+	g_array_unref(l.previews);
+}
+
+// ≥ 16 MB: the sheet while it is encrypted, the spinner while it is decrypted and copied
 static void test_large_file(void) {
 	Launched l = {g_ptr_array_new_with_free_func(g_free), g_array_new(FALSE, FALSE, sizeof(gboolean))};
 	beresta_attachments_set_launch_hook(on_launch, FALSE, &l);
@@ -1148,6 +1238,38 @@ static void test_large_file(void) {
 	g_assert_cmpint(g_stat(l.files->pdata[0], &st), ==, 0);
 	g_assert_cmpint(st.st_size, ==, (goffset)size);
 
+	// opened again, decrypted by now: the copy alone, off the main loop, with the spinner too; a
+	// second request waits for the first one's file
+	const struct brs_attachment_ref_t *refs = NULL;
+	size_t n								= 0;
+	g_assert_cmpint(brs_editor_attachments(h->ed, &refs, &n), >=, 0);
+	g_assert_cmpuint(n, ==, 1);
+	BerestaAttachment *a = beresta_library_attachment(h->t->library, refs[0].id, NULL);
+	g_assert_nonnull(a);
+	g_assert_true(a->cached);
+	beresta_attachment_free(a);
+	g_assert_true(gtk_widget_activate_action(GTK_WIDGET(box), "attachment.open", NULL));
+	g_assert_true(beresta_attachment_view_get_busy(box));
+	g_assert_cmpuint(l.files->len, ==, 1);
+	g_assert_true(gtk_widget_activate_action(GTK_WIDGET(box), "attachment.open", NULL));
+	g_assert_true(test_wait_until(not_busy, box, 20000));
+	test_spin(100);
+	g_assert_cmpuint(l.files->len, ==, 2);
+	g_assert_cmpint(g_stat(l.files->pdata[1], &st), ==, 0);
+	g_assert_cmpint(st.st_size, ==, (goffset)size);
+
+	// another note shown while it is copied: the spinner goes, nothing is opened
+	g_assert_true(gtk_widget_activate_action(GTK_WIDGET(box), "attachment.open", NULL));
+	g_assert_true(beresta_attachment_view_get_busy(box));
+	beresta_attachment_presenter_set_editor(h->presenter, NULL, FALSE);
+	g_assert_true(test_wait_until(not_busy, box, 20000));
+	test_spin(100);
+	g_assert_cmpuint(l.files->len, ==, 2);
+	// and no part of a copy is left
+	g_autofree char *copy_dir = g_path_get_dirname(l.files->pdata[1]);
+	g_assert_cmpuint(entries(copy_dir), ==, 1);
+	beresta_attachment_presenter_set_editor(h->presenter, h->ed, TRUE);
+
 	beresta_attachments_set_launch_hook(ignore_launch, FALSE, NULL);
 	g_ptr_array_unref(l.files);
 	g_array_unref(l.previews);
@@ -1160,13 +1282,49 @@ static void set_age(const char *path, gint64 seconds) {
 	g_assert_cmpint(utime(path, &t), ==, 0);
 }
 
+typedef struct {
+	GFile *file;
+	GError *error;
+	gboolean done;
+} Copied;
+
+static void on_copied(GObject *src, GAsyncResult *res, gpointer data) {
+	Copied *c = data;
+	g_assert_false(c->done);
+	c->file = beresta_attachment_named_copy_finish(res, &c->error);
+	c->done = TRUE;
+}
+
+static gboolean copy_done(gpointer data) { return ((Copied *)data)->done; }
+
+// the copy once it is there, or NULL and the error
+static GFile *named_copy(const char *path, const char *id, const char *name, GError **error) {
+	Copied c = {0};
+	beresta_attachment_named_copy_async(path, id, name, NULL, on_copied, &c);
+	// never on the caller's turn, an early failure neither
+	g_assert_false(c.done);
+	g_assert_true(test_wait_until(copy_done, &c, 10000));
+	g_assert_true(!c.file != !c.error);
+	if (error)
+		*error = c.error;
+	else
+		g_clear_error(&c.error);
+	return c.file;
+}
+
+static void assert_contents(GFile *file, const char *expected) {
+	g_autofree char *text = NULL;
+	g_assert_true(g_file_load_contents(file, NULL, &text, NULL, NULL, NULL));
+	g_assert_cmpstr(text, ==, expected);
+}
+
 static void test_temporary_copies(void) {
 	g_autofree char *open = beresta_attachments_temporary_dir(BERESTA_OPEN_DIR);
 	g_autofree char *src  = g_build_filename(cache_dir, "source.bin", NULL);
 	g_assert_true(g_file_set_contents(src, "data", 4, NULL));
 	// a copy made two days ago goes with the next copy; the one on the clipboard stays
-	g_autoptr(GFile) old  = beresta_attachment_named_copy(src, "old", "old.bin", NULL);
-	g_autoptr(GFile) kept = beresta_attachment_named_copy(src, "kept", "kept.bin", NULL);
+	g_autoptr(GFile) old  = named_copy(src, "old", "old.bin", NULL);
+	g_autoptr(GFile) kept = named_copy(src, "kept", "kept.bin", NULL);
 	g_assert_nonnull(old);
 	g_assert_nonnull(kept);
 	beresta_attachments_keep_copy(kept);
@@ -1174,16 +1332,66 @@ static void test_temporary_copies(void) {
 	g_autofree char *kept_dir = g_build_filename(open, "kept", NULL);
 	set_age(old_dir, 2 * 24 * 3600);
 	set_age(kept_dir, 2 * 24 * 3600);
-	g_autoptr(GFile) fresh = beresta_attachment_named_copy(src, "new", "a/b:c.bin", NULL);
+	g_autoptr(GFile) fresh = named_copy(src, "new", "a/b:c.bin", NULL);
 	g_assert_nonnull(fresh);
 	g_assert_false(g_file_test(old_dir, G_FILE_TEST_EXISTS));
 	g_assert_true(g_file_test(kept_dir, G_FILE_TEST_IS_DIR));
 	g_autofree char *name = g_file_get_basename(fresh);
 	g_assert_cmpstr(name, ==, "a-b:c.bin");
 	// a name that is not one: the id and the extension
-	g_autoptr(GFile) unnamed = beresta_attachment_named_copy(src, "x1", "", NULL);
+	g_autoptr(GFile) unnamed = named_copy(src, "x1", "", NULL);
 	g_autofree char *uname	 = g_file_get_basename(unnamed);
 	g_assert_cmpstr(uname, ==, "x1.bin");
+
+	// a fresh copy each time: what an app made of the last one is gone, and only the copy is there
+	g_autofree char *fresh_path = g_file_get_path(fresh);
+	g_autofree char *fresh_dir	= g_path_get_dirname(fresh_path);
+	g_assert_true(g_file_set_contents(fresh_path, "changed by an app", -1, NULL));
+	g_autoptr(GFile) again = named_copy(src, "new", "a/b:c.bin", NULL);
+	g_assert_nonnull(again);
+	g_assert_true(g_file_equal(again, fresh));
+	assert_contents(again, "data");
+	g_assert_cmpuint(entries(fresh_dir), ==, 1);
+	// two copies of one attachment at once: each request gets the whole file
+	Copied one = {0}, two = {0};
+	beresta_attachment_named_copy_async(src, "new", "a/b:c.bin", NULL, on_copied, &one);
+	beresta_attachment_named_copy_async(src, "new", "a/b:c.bin", NULL, on_copied, &two);
+	g_assert_true(test_wait_until(copy_done, &one, 10000));
+	g_assert_true(test_wait_until(copy_done, &two, 10000));
+	g_assert_no_error(one.error);
+	g_assert_no_error(two.error);
+	assert_contents(one.file, "data");
+	assert_contents(two.file, "data");
+	g_assert_cmpuint(entries(fresh_dir), ==, 1);
+	g_clear_object(&one.file);
+	g_clear_object(&two.file);
+
+	// cancelled: no copy for the request and no part of one left
+	Copied cancelled			  = {0};
+	g_autoptr(GCancellable) never = g_cancellable_new();
+	beresta_attachment_named_copy_async(src, "cancelled", "c.bin", never, on_copied, &cancelled);
+	g_cancellable_cancel(never);
+	g_assert_true(test_wait_until(copy_done, &cancelled, 10000));
+	g_assert_null(cancelled.file);
+	g_assert_error(cancelled.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&cancelled.error);
+	g_autofree char *cancelled_dir = g_build_filename(open, "cancelled", NULL);
+	g_assert_cmpuint(entries(cancelled_dir), ==, 0);
+
+	// failures come the same way: the file is not there; the directory cannot be made
+	g_autofree char *missing = g_build_filename(cache_dir, "missing.bin", NULL);
+	g_autoptr(GError) error	 = NULL;
+	g_assert_null(named_copy(missing, "missing", "m.bin", &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_autofree char *missing_dir = g_build_filename(open, "missing", NULL);
+	g_assert_cmpuint(entries(missing_dir), ==, 0);
+	g_autofree char *taken = g_build_filename(open, "taken", NULL);
+	g_assert_true(g_file_set_contents(taken, "a file", -1, NULL));
+	g_assert_null(named_copy(src, "taken", "t.bin", &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+
 	// all at start and quit
 	g_autofree char *paste = beresta_attachments_temporary_dir(BERESTA_PASTE_DIR);
 	g_assert_cmpint(g_mkdir_with_parents(paste, 0700), ==, 0);
@@ -1397,6 +1605,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/paste-image-and-link", test_paste_image_and_link);
 	g_test_add_func("/attachments/can-paste", test_can_paste);
 	g_test_add_func("/attachments/open-and-copy", test_open_and_copy);
+	g_test_add_func("/attachments/open-dropped", test_open_dropped);
 	g_test_add_func("/attachments/large-file", test_large_file);
 	g_test_add_func("/attachments/temporary-copies", test_temporary_copies);
 	g_test_add_func("/attachments/mime", test_mime);

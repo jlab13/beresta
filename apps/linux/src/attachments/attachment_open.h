@@ -18,8 +18,13 @@ char *beresta_attachments_temporary_dir(const char *name);
 #define BERESTA_PASTE_DIR "Beresta Paste"
 
 // a fresh copy of path in "Beresta Open/<id>/<name>" (directories 0700); copies made a day ago
-// or earlier go first (but the one on the clipboard)
-GFile *beresta_attachment_named_copy(const char *path, const char *id, const char *name, GError **error);
+// or earlier go first (but the one on the clipboard). Copied off the main loop (a large file
+// takes a while where copies cannot share its blocks); the last copy stays, whole, until the new
+// one takes its place. callback: on the main loop, never before this returns
+void beresta_attachment_named_copy_async(const char *path, const char *id, const char *name, GCancellable *cancellable,
+		GAsyncReadyCallback callback, gpointer data);
+// the copy, or NULL and the error
+GFile *beresta_attachment_named_copy_finish(GAsyncResult *result, GError **error);
 // the copy that is on the clipboard now: kept by the cleanup of old copies
 void beresta_attachments_keep_copy(GFile *file);
 // removes the copies older than max_age seconds

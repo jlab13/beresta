@@ -41,7 +41,9 @@ G_DECLARE_FINAL_TYPE(BerestaAttachmentPresenter, beresta_attachment_presenter, B
 BerestaAttachmentPresenter *beresta_attachment_presenter_new(BerestaLibrary *library, GtkTextView *view);
 
 // the editor of the note shown (NULL: none) and whether it can be edited (not in the trash).
-// A new editor cancels the rest of an import queue
+// A new editor cancels the rest of an import queue and the opening or preview of an attachment
+// whose file is not there yet (a large one waiting to be decrypted, a copy being made); a copy
+// to the clipboard goes on
 void beresta_attachment_presenter_set_editor(BerestaAttachmentPresenter *self, brs_editor_t *editor, gboolean editable);
 
 // after every batch of changes (the editor's style tags applied), with what
