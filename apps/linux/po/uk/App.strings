@@ -1,2 +1,3 @@
 /* the Linux app's own strings of the app (app/) */
 "Notes in Markdown with folders, tags, checklists, tables and attachments, synced end-to-end encrypted through a storage of your choice." = "Нотатки в Markdown з папками, тегами, чеклістами, таблицями й вкладеннями, що синхронізуються наскрізно зашифрованими через сховище на ваш вибір.";
+"This computer already has a library, and this key does not open it. Join it with its own recovery key." = "На цьому комп'ютері вже є бібліотека, і цей ключ її не відкриває. Приєднайтеся до неї з її власним ключем відновлення.";

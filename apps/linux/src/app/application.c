@@ -124,14 +124,14 @@ static void show_main_window(BerestaApplication *self) {
 	gtk_window_present(self->main_window);
 }
 
-static gboolean open_library(BerestaApplication *self, const uint8_t key[BRS_KEY_LEN]) {
-	g_autofree char *path	= self->library_path ? g_strdup(self->library_path) : beresta_library_default_path();
-	g_autoptr(GError) error = NULL;
-	self->library			= beresta_library_open(path, key, &error);
-	if (!self->library) {
-		fatal(self, error->message);
-		return FALSE;
-	}
+static gboolean open_library(BerestaApplication *self, const uint8_t key[BRS_KEY_LEN], GError **error) {
+	g_autofree char *path = self->library_path ? g_strdup(self->library_path) : beresta_library_default_path();
+	self->library		  = beresta_library_open(path, key, error);
+	return self->library != NULL;
+}
+
+// the library is open: what works on it starts
+static void library_opened(BerestaApplication *self) {
 	beresta_library_trim_cache(self->library, CACHE_BYTES);
 	maintain(self);
 	self->maintain_timer = g_timeout_add_seconds(3600, maintain, self);
@@ -140,18 +140,34 @@ static gboolean open_library(BerestaApplication *self, const uint8_t key[BRS_KEY
 			G_BINDING_SYNC_CREATE);
 	for (const char *const *a = (const char *const[]){"preferences", "show-recovery-key", "add-device", NULL}; *a; a++)
 		g_simple_action_set_enabled(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(self), *a)), TRUE);
-	return TRUE;
 }
 
-static void onboarding_done(const uint8_t *key, gboolean joined, gpointer data) {
+// the key is kept only once it has opened the library: one that does not (a library of another
+// key is here already) would be loaded at every start, each ending in "cannot open the library"
+// with no way back to the first run
+static gboolean onboarding_done(const uint8_t *key, gboolean joined, GError **error, gpointer data) {
 	BerestaApplication *self = data;
-	self->onboarding		 = FALSE;
-	if (key && open_library(self, key)) {
+	if (key) {
+		g_autofree char *path	 = self->library_path ? g_strdup(self->library_path) : beresta_library_default_path();
+		g_autoptr(GError) failed = NULL;
+		self->library			 = beresta_library_open_and_keep_key(path, key, &failed);
+		if (!self->library) {
+			if (beresta_error_code(failed) == BRS_ERR_CRYPTO)
+				g_set_error_literal(error, BERESTA_ERROR, BRS_ERR_CRYPTO,
+						C_("App", "This computer already has a library, and this key does not open it. Join it with its own "
+								  "recovery key."));
+			else
+				g_propagate_error(error, g_steal_pointer(&failed));
+			return FALSE;
+		}
+		library_opened(self);
 		show_main_window(self);
 		if (joined)
 			beresta_sync_now(self->sync);
 	}
+	self->onboarding = FALSE;
 	g_application_release(G_APPLICATION(self));
+	return TRUE;
 }
 
 static void beresta_application_activate(GApplication *app) {
@@ -165,8 +181,11 @@ static void beresta_application_activate(GApplication *app) {
 	uint8_t key[BRS_KEY_LEN];
 	g_autoptr(GError) error = NULL;
 	if (beresta_keyring_load_key(key, &error)) {
-		if (open_library(self, key))
+		if (open_library(self, key, &error)) {
+			library_opened(self);
 			show_main_window(self);
+		} else
+			fatal(self, error->message);
 		explicit_bzero(key, sizeof key);
 		return;
 	}

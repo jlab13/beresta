@@ -104,6 +104,48 @@ static GSimpleActionGroup *group_with(const char *name, int tag) {
 	return g;
 }
 
+// the first run keeps a key only once it has opened the library
+static void test_key_kept_once_it_opens(void) {
+	TestLib *t					= test_lib_new(); // a library and its key, in the key file
+	g_autoptr(GError) error		= NULL;
+	g_autofree char *path		= g_strdup(beresta_library_get_path(t->library));
+	g_autofree char *other_path = g_build_filename(t->dir, "other.db", NULL);
+	uint8_t own[BRS_KEY_LEN], other[BRS_KEY_LEN], kept[BRS_KEY_LEN];
+	memcpy(own, beresta_library_get_key(t->library), sizeof own);
+	beresta_library_close(t->library);
+	// the keyring lost the key (a new machine's, a copied home), the library is still there
+	g_assert_true(beresta_keyring_delete_key(&error));
+	g_assert_false(beresta_keyring_load_key(kept, &error));
+	g_assert_no_error(error);
+
+	// "Create a New Library" makes another key: it does not open the library, and is not kept
+	brs_key_generate(other);
+	g_assert_null(beresta_library_open_and_keep_key(path, other, &error));
+	g_assert_error(error, BERESTA_ERROR, BRS_ERR_CRYPTO);
+	g_clear_error(&error);
+	g_assert_false(beresta_keyring_load_key(kept, &error));
+	g_assert_no_error(error);
+
+	// the library's own key (its recovery key, typed in) opens it and is kept
+	BerestaLibrary *again = beresta_library_open_and_keep_key(path, own, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(again);
+	g_assert_true(beresta_keyring_load_key(kept, &error));
+	g_assert_cmpmem(kept, sizeof kept, own, sizeof own);
+	beresta_library_close(again);
+	g_object_unref(again);
+
+	// no library yet: any key makes one and is kept
+	BerestaLibrary *fresh = beresta_library_open_and_keep_key(other_path, other, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(fresh);
+	g_assert_true(beresta_keyring_load_key(kept, &error));
+	g_assert_cmpmem(kept, sizeof kept, other, sizeof other);
+	beresta_library_close(fresh);
+	g_object_unref(fresh);
+	test_lib_free(t);
+}
+
 static void test_router(void) {
 	GtkWidget *window = gtk_window_new();
 	GtkWidget *box	  = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -145,6 +187,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/core/errors", test_errors);
 	g_test_add_func("/core/lists", test_lists);
 	g_test_add_func("/core/sources", test_sources);
+	g_test_add_func("/core/key-kept-once-it-opens", test_key_kept_once_it_opens);
 	g_test_add_func("/actions/router", test_router);
 	return g_test_run();
 }

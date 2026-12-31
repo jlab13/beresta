@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/errors.h"
+#include "core/keyring.h"
 
 struct _BerestaLibrary {
 	GObject parent_instance;
@@ -138,6 +139,15 @@ BerestaLibrary *beresta_library_open(const char *path, const uint8_t key[BRS_KEY
 	self->path			 = g_strdup(path);
 	memcpy(self->key, key, BRS_KEY_LEN);
 	brs_lib_on_change(lib, on_change, self);
+	return self;
+}
+
+BerestaLibrary *beresta_library_open_and_keep_key(const char *path, const uint8_t key[BRS_KEY_LEN], GError **error) {
+	BerestaLibrary *self = beresta_library_open(path, key, error);
+	if (self && !beresta_keyring_save_key(key, error)) {
+		beresta_library_close(self);
+		g_clear_object(&self);
+	}
 	return self;
 }
 

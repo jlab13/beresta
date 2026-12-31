@@ -54,24 +54,27 @@ static Onboarding *of(GtkWidget *w) {
 
 /* ==== the window ==== */
 
-static void finish(Onboarding *o, const uint8_t *key, gboolean joined) {
+// the app opens the library with the key and keeps it; FALSE if it cannot: the window stays
+static gboolean finish(Onboarding *o, const uint8_t *key, gboolean joined, GError **error) {
 	if (o->finished)
-		return;
-	o->finished = TRUE;
+		return TRUE;
 	uint8_t k[BRS_KEY_LEN];
-	if (key)
-		memcpy(k, key, sizeof k);
+	memcpy(k, key, sizeof k);
 	GtkWindow *window = o->window;
-	o->done(key ? k : NULL, joined, o->data);
+	const gboolean ok = o->done(k, joined, error, o->data);
 	explicit_bzero(k, sizeof k);
+	if (!ok)
+		return FALSE;
+	o->finished = TRUE;
 	gtk_window_destroy(window);
+	return TRUE;
 }
 
 // closing the window gives up: the app quits
 static gboolean close_request(GtkWindow *window, Onboarding *o) {
 	if (!o->finished) {
 		o->finished = TRUE;
-		o->done(NULL, FALSE, o->data);
+		o->done(NULL, FALSE, NULL, o->data);
 	}
 	return FALSE;
 }
@@ -230,11 +233,8 @@ static void create_done(Onboarding *o) {
 		return;
 	}
 	g_autoptr(GError) error = NULL;
-	if (!save_settings(s, &error) || !beresta_keyring_save_key(o->new_key, &error)) {
+	if (!save_settings(s, &error) || !finish(o, o->new_key, FALSE, &error))
 		alert(o, error);
-		return;
-	}
-	finish(o, o->new_key, FALSE);
 }
 
 // the new library may sync at once; "Not Now" keeps it on this computer
@@ -439,12 +439,9 @@ static void join(Onboarding *o) {
 		return;
 	}
 	g_autoptr(GError) error = NULL;
-	if (!save_settings(s, &error) || !beresta_keyring_save_key(o->join_key, &error)) {
-		alert(o, error);
-		return;
-	}
 	// the controller's first round (a whole one) brings the library
-	finish(o, o->join_key, TRUE);
+	if (!save_settings(s, &error) || !finish(o, o->join_key, TRUE, &error))
+		alert(o, error);
 }
 
 static GtkWidget *code_field(Onboarding *o) {

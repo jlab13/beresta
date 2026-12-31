@@ -42,6 +42,10 @@ char *beresta_library_device_name(void);
 
 // creates the database if missing (and its directory)
 BerestaLibrary *beresta_library_open(const char *path, const uint8_t key[BRS_KEY_LEN], GError **error);
+// the first run: opens (or makes) the library with a key that is not kept yet, and keeps the key
+// (core/keyring.h) only once it has opened it. A key that does not open a library already there
+// (BRS_ERR_CRYPTO) is not kept: it would be loaded at every start, each ending in an error
+BerestaLibrary *beresta_library_open_and_keep_key(const char *path, const uint8_t key[BRS_KEY_LEN], GError **error);
 // stops sync, saves open notes and closes; later calls fail with BRS_ERR_STATE
 void beresta_library_close(BerestaLibrary *self);
 

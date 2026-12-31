@@ -82,10 +82,11 @@ void beresta_sync_present_add_device(BerestaSync *self, GtkWidget *parent);
 
 /* ==== the first run (docs/ui.md §2.5) ==== */
 
-// the user made a new library or joined one: the key is saved (and the sync settings); the app
-// opens the library and, when joining, runs a first round with BRS_SYNC_ALL. Cancelled
-// (the window closed): key NULL, the app quits
-typedef void (*BerestaOnboardingDone)(const uint8_t *key, gboolean joined, gpointer data);
+// the user made a new library or joined one (the sync settings are saved): the app opens the
+// library with the key, keeps the key and, when joining, runs a first round with BRS_SYNC_ALL.
+// FALSE with an error if it cannot: the window says so and stays for another try. Cancelled (the
+// window closed): key NULL, the app quits
+typedef gboolean (*BerestaOnboardingDone)(const uint8_t *key, gboolean joined, GError **error, gpointer data);
 void beresta_onboarding_present(GtkApplication *app, BerestaOnboardingDone done, gpointer data);
 
 G_END_DECLS
