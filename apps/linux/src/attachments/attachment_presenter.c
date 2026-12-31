@@ -117,6 +117,8 @@ struct _BerestaAttachmentPresenter {
 	// a click's preview, once no second click came
 	GtkWidget *preview_view; // weak
 	guint preview_source;
+	// stops the copies being made for other apps (open, preview, copy) when the note goes
+	GCancellable *copying;
 
 	// the import queue: one file per turn
 	GQueue queue; // BerestaAttachmentFile
@@ -1538,8 +1540,56 @@ static void copy_to_clipboard(BerestaAttachmentPresenter *self, GFile *file, con
 	beresta_attachments_keep_copy(file);
 }
 
-static void with_file(BerestaAttachmentPresenter *self, Act what, const BerestaAttachment *a, const char *path, const char *link) {
+typedef struct {
+	BerestaAttachmentPresenter *self;
+	guint generation;
+	GtkWidget *view;
+	Act what;
+	char *link;
+} CopyCall;
+
+static void copied(GObject *src, GAsyncResult *res, gpointer data) {
+	CopyCall *c						 = data;
+	BerestaAttachmentPresenter *self = c->self;
+	g_autoptr(GError) error			 = NULL;
+	g_autoptr(GFile) copy			 = beresta_attachment_named_copy_finish(res, &error);
+	beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(c->view), FALSE);
+	// another note is shown by now (or none): what was asked for the last one is dropped
+	gboolean wanted = self->library && c->generation == self->generation;
+	if (wanted && !copy)
+		act_error(self, c->what, error);
+	else if (wanted)
+		switch (c->what) {
+		case ACT_PREVIEW:
+		case ACT_TOGGLE_PREVIEW:
+			beresta_attachment_preview(window_of(self), copy, c->what == ACT_TOGGLE_PREVIEW);
+			break;
+		case ACT_OPEN:
+			beresta_attachment_launch(window_of(self), copy, launched, g_object_ref(self));
+			break;
+		case ACT_COPY:
+			copy_to_clipboard(self, copy, c->link);
+			break;
+		default:
+			break;
+		}
+	g_object_unref(c->self);
+	g_object_unref(c->view);
+	g_free(c->link);
+	g_free(c);
+}
+
+static void cancel_copies(BerestaAttachmentPresenter *self) {
+	if (self->copying)
+		g_cancellable_cancel(self->copying);
+	g_clear_object(&self->copying);
+}
+
+// view: the attachment's box; its spinner, if it shows one, goes when the file is there
+static void with_file(BerestaAttachmentPresenter *self, GtkWidget *view, Act what, const BerestaAttachment *a, const char *path,
+		const char *link) {
 	if (what == ACT_SAVE) {
+		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(view), FALSE);
 		g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
 		gtk_file_dialog_set_initial_name(dialog, a->name);
 		gtk_file_dialog_set_modal(dialog, TRUE);
@@ -1549,43 +1599,39 @@ static void with_file(BerestaAttachmentPresenter *self, Act what, const BerestaA
 		gtk_file_dialog_save(dialog, window_of(self), NULL, save_chosen, c);
 		return;
 	}
-	// other apps get a copy named as the attachment (the cache's file has the blob's name)
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GFile) copy	= beresta_attachment_named_copy(path, a->id, a->name, &error);
-	if (!copy) {
-		act_error(self, what, error);
-		return;
-	}
-	switch (what) {
-	case ACT_PREVIEW:
-	case ACT_TOGGLE_PREVIEW:
-		beresta_attachment_preview(window_of(self), copy, what == ACT_TOGGLE_PREVIEW);
-		break;
-	case ACT_OPEN:
-		beresta_attachment_launch(window_of(self), copy, launched, g_object_ref(self));
-		break;
-	case ACT_COPY:
-		copy_to_clipboard(self, copy, link);
-		break;
-	default:
-		break;
-	}
+	// other apps get a copy named as the attachment (the cache's file has the blob's name), made
+	// off the main loop: where files cannot share their blocks a large one takes seconds. The
+	// action follows it
+	CopyCall *c	  = g_new0(CopyCall, 1);
+	c->self		  = g_object_ref(self);
+	c->generation = self->generation;
+	c->view		  = g_object_ref(view);
+	c->what		  = what;
+	c->link		  = g_strdup(link);
+	// as for the decryption: a small file is there before a spinner would show
+	if (a->size >= LARGE_FILE)
+		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(view), TRUE);
+	if (!self->copying)
+		self->copying = g_cancellable_new();
+	beresta_attachment_named_copy_async(path, a->id, a->name, self->copying, copied, c);
 }
 
-static void decrypt(BerestaAttachmentPresenter *self, Act what, const BerestaAttachment *a, const char *link) {
+static void decrypt(BerestaAttachmentPresenter *self, GtkWidget *view, Act what, const BerestaAttachment *a, const char *link) {
 	g_autoptr(GError) error = NULL;
 	g_autofree char *path	= beresta_library_open_attachment(self->library, a->id, &error);
 	if (!path) {
+		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(view), FALSE);
 		act_error(self, what, error);
 		return;
 	}
-	with_file(self, what, a, path, link);
+	with_file(self, view, what, a, path, link);
 	// decrypted now: a sharper picture can be made of it
 	refresh_id(self, a->id);
 }
 
 typedef struct {
 	BerestaAttachmentPresenter *self;
+	guint generation;
 	GtkWidget *view;
 	Act what;
 	BerestaAttachment *a;
@@ -1594,9 +1640,10 @@ typedef struct {
 
 static gboolean decrypt_later(gpointer data) {
 	Decrypt *d = data;
-	if (d->self->library)
-		decrypt(d->self, d->what, d->a, d->link);
-	beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(d->view), FALSE);
+	if (d->self->library && d->generation == d->self->generation)
+		decrypt(d->self, d->view, d->what, d->a, d->link);
+	else
+		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(d->view), FALSE);
 	g_object_unref(d->self);
 	g_object_unref(d->view);
 	beresta_attachment_free(d->a);
@@ -1623,23 +1670,24 @@ static void act(BerestaAttachmentPresenter *self, GtkWidget *view, Act what) {
 		return;
 	}
 	if (a->cached && a->path && g_file_test(a->path, G_FILE_TEST_IS_REGULAR)) {
-		with_file(self, what, a, a->path, link);
+		with_file(self, view, what, a, a->path, link);
 		beresta_attachment_free(a);
 		return;
 	}
 	if (a->size >= LARGE_FILE) {
 		// decrypted on the main loop: the spinner is drawn first
-		Decrypt *d = g_new0(Decrypt, 1);
-		d->self	   = g_object_ref(self);
-		d->view	   = g_object_ref(view);
-		d->what	   = what;
-		d->a	   = a;
-		d->link	   = g_steal_pointer(&link);
+		Decrypt *d	  = g_new0(Decrypt, 1);
+		d->self		  = g_object_ref(self);
+		d->generation = self->generation;
+		d->view		  = g_object_ref(view);
+		d->what		  = what;
+		d->a		  = a;
+		d->link		  = g_steal_pointer(&link);
 		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(view), TRUE);
 		g_timeout_add(50, decrypt_later, d);
 		return;
 	}
-	decrypt(self, what, a, link);
+	decrypt(self, view, what, a, link);
 	beresta_attachment_free(a);
 }
 
@@ -2113,6 +2161,7 @@ static void beresta_attachment_presenter_dispose(GObject *obj) {
 	BerestaAttachmentPresenter *self = BERESTA_ATTACHMENT_PRESENTER(obj);
 	abandon_queue(self);
 	cancel_preview(self);
+	cancel_copies(self);
 	g_clear_handle_id(&self->blink_source, g_source_remove);
 	g_clear_handle_id(&self->settle_source, g_source_remove);
 	g_clear_handle_id(&self->place_source, g_source_remove);
@@ -2217,6 +2266,7 @@ void beresta_attachment_presenter_set_editor(BerestaAttachmentPresenter *self, b
 		self->generation++;
 		abandon_queue(self);
 		cancel_preview(self);
+		cancel_copies(self);
 		beresta_attachment_preview_close();
 	} else if (!editable && self->editable)
 		abandon_queue(self);
