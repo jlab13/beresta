@@ -74,6 +74,12 @@ GPtrArray *beresta_library_notes(BerestaLibrary *self, const struct brs_note_que
 guint beresta_library_note_count(BerestaLibrary *self, const struct brs_note_query_t *query);
 // NULL if unknown or purged
 BerestaNote *beresta_library_note(BerestaLibrary *self, const char *id);
+// TRUE if a list above (folders, notes, their count, tags, a search) could not be read since
+// the last call of this (the database held by another program, a disk error): it came back
+// empty, and who read it keeps what it shows and reads again later
+gboolean beresta_library_take_read_error(BerestaLibrary *self);
+// tests: the lists fail with rc (a brs_err_t; 0: read again)
+void beresta_library_fail_reads(BerestaLibrary *self, int rc);
 // folder NULL or "": the default one; text may be NULL
 char *beresta_library_create_note(BerestaLibrary *self, const char *folder, const char *text, GError **error);
 gboolean beresta_library_move_note(BerestaLibrary *self, const char *id, const char *folder, GError **error);
@@ -103,7 +109,8 @@ char *beresta_library_open_attachment(BerestaLibrary *self, const char *id, GErr
 /* ==== housekeeping (docs/api.md §14) ==== */
 
 void beresta_library_flush(BerestaLibrary *self);
-void beresta_library_maintain(BerestaLibrary *self);
+// FALSE if it could not be done now (tried again later)
+gboolean beresta_library_maintain(BerestaLibrary *self);
 void beresta_library_trim_cache(BerestaLibrary *self, guint64 max_bytes);
 
 

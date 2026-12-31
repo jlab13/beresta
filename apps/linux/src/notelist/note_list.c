@@ -15,6 +15,8 @@
 // typing in the search field asks the core this long after its last key: each query builds the
 // list anew (docs/ui.md §4.4)
 #define SEARCH_DELAY_MS 120
+// a list that could not be read is read again this long after
+#define READ_RETRY_MS 2000
 // thumbnails decoded at a time (each in a thread)
 #define THUMB_LOADS 4
 // rows kept for the view's next list items: it has about two hundred at a time
@@ -43,6 +45,7 @@ struct _BerestaNoteList {
 	GtkWidget *delete_button, *sort_button;
 	GtkSearchEntry *search;
 	guint search_timer; // a query typed and not asked yet
+	guint read_retry;	// the library could not be read: again after a moment
 	GtkListView *view;
 	AdwStatusPage *empty;
 	GtkWidget *menu; // the context menu, a child of the list
@@ -109,9 +112,34 @@ static const char *order_nick(enum brs_note_order_t order) {
 
 static const char *folder_name(BerestaFolder *f) { return beresta_folder_is_default(f) ? C_("NoteList", "Notes") : f->name; }
 
+static void reload(BerestaNoteList *self);
+static void render_all(BerestaNoteList *self);
+static gboolean read_folders(BerestaNoteList *self);
+
+static gboolean read_retry_cb(gpointer data) {
+	BerestaNoteList *self = data;
+	self->read_retry	  = 0;
+	if (read_folders(self))
+		render_all(self);
+	reload(self);
+	return G_SOURCE_REMOVE;
+}
+
+// the library could not be read (held by another program, a disk error): what is shown stays,
+// and is read again after a moment
+static void retry_read(BerestaNoteList *self) {
+	if (!self->read_retry)
+		self->read_retry = g_timeout_add(READ_RETRY_MS, read_retry_cb, self);
+}
+
 // the names of the folders; TRUE if they changed
 static gboolean read_folders(BerestaNoteList *self) {
+	beresta_library_take_read_error(self->library);
 	g_autoptr(GPtrArray) folders = beresta_library_folders(self->library);
+	if (beresta_library_take_read_error(self->library)) {
+		retry_read(self);
+		return FALSE;
+	}
 	gboolean changed			 = g_hash_table_size(self->folders) != folders->len;
 	for (guint i = 0; i < folders->len && !changed; i++) {
 		BerestaFolder *f = folders->pdata[i];
@@ -1442,6 +1470,7 @@ static void beresta_note_list_dispose(GObject *obj) {
 	g_clear_handle_id(&self->day_timer, g_source_remove);
 	g_clear_handle_id(&self->thumb_idle, g_source_remove);
 	g_clear_handle_id(&self->search_timer, g_source_remove);
+	g_clear_handle_id(&self->read_retry, g_source_remove);
 	self->disposed = TRUE; // a thumbnail still being decoded holds the list until it is done
 	g_clear_handle_id(&self->menu_idle, g_source_remove);
 	g_clear_weak_pointer(&self->menu_focus);
@@ -1624,6 +1653,7 @@ GtkWidget *beresta_note_list_new(BerestaLibrary *library) {
 	beresta_note_list_set_trash_undo(self, undo);
 	self->pages		= beresta_note_pages_new(library);
 	g_signal_connect(self->pages, "changed-in-place", G_CALLBACK(on_changed_in_place), self);
+	g_signal_connect_swapped(self->pages, "read-failed", G_CALLBACK(retry_read), self);
 	self->selection = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(self->pages))));
 	g_signal_connect(self->selection, "selection-changed", G_CALLBACK(on_selection_changed), self);
 	gtk_list_view_set_model(self->view, self->selection);

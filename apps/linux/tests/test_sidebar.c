@@ -11,7 +11,8 @@
 typedef struct {
 	TestLib *t;
 	BerestaSidebar *sidebar;
-	int told; // source-changed
+	int told;			// source-changed
+	const char *wanted; // a folder a test waits for
 } Fixture;
 
 static void on_source_changed(BerestaSidebar *sidebar, Fixture *f) { f->told++; }
@@ -208,6 +209,41 @@ static void test_tag_that_leaves_its_last_note(Fixture *f, gconstpointer data) {
 	g_autofree char *now = source(f->sidebar);
 	g_assert_cmpstr(now, ==, "all");
 	g_assert_cmpint(f->told, ==, 1);
+}
+
+static gboolean has_folder(gpointer data) {
+	Fixture *f					= data;
+	g_autoptr(BerestaSource) fs = folder_src(f->wanted);
+	return beresta_sidebar_get_title(f->sidebar, fs) != NULL;
+}
+
+// the library cannot be read for a while (held by another program, a disk error): the folders
+// and tags do not look gone, the selected tag stays, and they are read again
+static void test_read_failure_keeps_the_rows(Fixture *f, gconstpointer data) {
+	g_autofree char *home		 = folder(f, "Дім");
+	g_autofree char *id			 = note(f, "plan #дім", home);
+	f->sidebar					 = make_sidebar(f);
+	g_autoptr(BerestaSource) tag = beresta_source_new(BERESTA_SOURCE_TAG, "дім");
+	beresta_sidebar_select(f->sidebar, tag);
+	g_autofree char *before = sources(f->sidebar);
+	f->told					= 0;
+
+	beresta_library_fail_reads(f->t->library, BRS_ERR_BUSY);
+	g_autofree char *work = folder(f, "Робота"); // a change the sidebar reads the library for
+	test_spin(100);
+	g_autofree char *during = sources(f->sidebar);
+	g_assert_cmpstr(during, ==, before);
+	g_autofree char *selected = source(f->sidebar);
+	g_assert_cmpstr(selected, ==, "tag:дім");
+	g_assert_cmpint(f->told, ==, 0);
+	g_assert_cmpint(beresta_sidebar_get_count(f->sidebar, tag), ==, 1);
+
+	// readable again: read by itself after a moment
+	beresta_library_fail_reads(f->t->library, 0);
+	f->wanted = work;
+	g_assert_true(test_wait_until(has_folder, f, 6000));
+	g_autofree char *still = source(f->sidebar);
+	g_assert_cmpstr(still, ==, "tag:дім");
 }
 
 static void test_empty_trash_stays_while_selected(Fixture *f, gconstpointer data) {
@@ -619,6 +655,7 @@ int main(int argc, char **argv) {
 	ADD("restore-falls-back", test_restore_falls_back);
 	ADD("deleted-folder-falls-back", test_deleted_folder_falls_back);
 	ADD("tag-that-leaves-its-last-note", test_tag_that_leaves_its_last_note);
+	ADD("read-failure-keeps-the-rows", test_read_failure_keeps_the_rows);
 	ADD("empty-trash-stays-while-selected", test_empty_trash_stays_while_selected);
 	ADD("typing-keeps-the-rows", test_typing_keeps_the_rows);
 	ADD("new-folder-has-a-unique-name", test_new_folder_has_a_unique_name);

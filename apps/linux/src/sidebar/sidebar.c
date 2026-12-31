@@ -36,6 +36,9 @@ typedef enum {
 
 enum { SECTION_FOLDERS, SECTION_TAGS, N_SECTIONS };
 
+// a library that could not be read is read again this long after
+#define READ_RETRY_MS 2000
+
 #define BERESTA_TYPE_SIDEBAR_ROW (beresta_sidebar_row_get_type())
 G_DECLARE_FINAL_TYPE(BerestaSidebarRow, beresta_sidebar_row, BERESTA, SIDEBAR_ROW, GtkListBoxRow)
 
@@ -207,6 +210,7 @@ struct _BerestaSidebar {
 	gboolean quiet;					// the selection changes by code, not by the user
 	gboolean stale;					// a change came while a folder was renamed
 	guint reload_idle;
+	guint read_retry; // the library could not be read: again after a moment
 	guint rename_idle;
 	char *rename_later;			  // a folder to rename once the click or menu is done
 	BerestaSidebarRow *renaming;  // the row renamed in place
@@ -361,6 +365,15 @@ static void set_rows(BerestaSidebar *self, GPtrArray *items) {
 	update_sections(self);
 }
 
+static void reload(BerestaSidebar *self);
+
+static gboolean read_retry_cb(gpointer data) {
+	BerestaSidebar *self = data;
+	self->read_retry	 = 0;
+	reload(self);
+	return G_SOURCE_REMOVE;
+}
+
 static void reload(BerestaSidebar *self) {
 	// not under the user's fingers: after the rename
 	if (self->renaming) {
@@ -370,9 +383,20 @@ static void reload(BerestaSidebar *self) {
 	self->stale = FALSE;
 	g_clear_handle_id(&self->reload_idle, g_source_remove);
 
-	BerestaSidebarRow *had	   = focus_row(self);
-	g_autofree char *had_key   = had ? g_strdup(had->key) : NULL;
+	BerestaSidebarRow *had	 = focus_row(self);
+	g_autofree char *had_key = had ? g_strdup(had->key) : NULL;
+	const guint had_all = self->all_count, had_trash = self->trash_count;
+	beresta_library_take_read_error(self->library);
 	g_autoptr(GPtrArray) items = read_items(self);
+	if (beresta_library_take_read_error(self->library)) {
+		// not read (the database held by another program, a disk error): what came is not the
+		// library, its folders and tags would look gone. The rows stay, read again after a moment
+		self->all_count	  = had_all;
+		self->trash_count = had_trash;
+		if (!self->read_retry)
+			self->read_retry = g_timeout_add(READ_RETRY_MS, read_retry_cb, self);
+		return;
+	}
 	set_rows(self, items);
 	gboolean gone = !row_for(self, self->source);
 	if (gone) {
@@ -949,6 +973,7 @@ static void beresta_sidebar_dispose(GObject *obj) {
 	if (self->list)
 		g_signal_handlers_disconnect_by_data(self->list, self);
 	g_clear_handle_id(&self->reload_idle, g_source_remove);
+	g_clear_handle_id(&self->read_retry, g_source_remove);
 	g_clear_handle_id(&self->rename_idle, g_source_remove);
 	g_clear_pointer(&self->rename_later, g_free);
 	if (self->menu) {

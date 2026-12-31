@@ -14,6 +14,8 @@ struct _BerestaLibrary {
 	// changes collected until the next turn of the main loop
 	BerestaChanges changes;
 	guint changes_idle;
+	gboolean read_error; // a list could not be read since beresta_library_take_read_error()
+	int fail_reads;		 // tests: the lists fail with this error
 };
 
 G_DEFINE_FINAL_TYPE(BerestaLibrary, beresta_library, G_TYPE_OBJECT)
@@ -198,10 +200,29 @@ static void path_cb(void *arg, const char *path) { *(char **)arg = g_strdup(path
 
 static brs_lib_t *lib_of(BerestaLibrary *self) { return self->lib; }
 
+// the result of reading a list: a failure is remembered for who reads (an empty list is all the
+// reader gets, and must not take it for an empty library)
+static gboolean read_ok(BerestaLibrary *self, int rc) {
+	if (rc < 0)
+		self->read_error = TRUE;
+	return rc >= 0;
+}
+
+// what stands in for the core's call while the tests make the lists fail
+#define READ(self, call) read_ok(self, (self)->fail_reads ? (self)->fail_reads : (call))
+
+gboolean beresta_library_take_read_error(BerestaLibrary *self) {
+	const gboolean failed = self->read_error;
+	self->read_error	  = FALSE;
+	return failed;
+}
+
+void beresta_library_fail_reads(BerestaLibrary *self, int rc) { self->fail_reads = rc; }
+
 GPtrArray *beresta_library_folders(BerestaLibrary *self) {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
 	if (self->lib)
-		brs_folders(self->lib, folder_cb, out);
+		READ(self, brs_folders(self->lib, folder_cb, out));
 	return out;
 }
 
@@ -231,14 +252,14 @@ GPtrArray *beresta_library_notes(BerestaLibrary *self, const struct brs_note_que
 	struct brs_note_query_t q = query ? *query : (struct brs_note_query_t){0};
 	q.limit					  = limit;
 	q.offset				  = offset;
-	brs_notes(self->lib, &q, note_cb, out);
+	READ(self, brs_notes(self->lib, &q, note_cb, out));
 	return out;
 }
 
 guint beresta_library_note_count(BerestaLibrary *self, const struct brs_note_query_t *query) {
 	uint32_t n = 0;
-	if (self->lib)
-		brs_note_count(self->lib, query, &n);
+	if (self->lib && !READ(self, brs_note_count(self->lib, query, &n)))
+		n = 0;
 	return n;
 }
 
@@ -288,14 +309,14 @@ char *beresta_library_note_text(BerestaLibrary *self, const char *id, GError **e
 GPtrArray *beresta_library_tags(BerestaLibrary *self) {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
 	if (self->lib)
-		brs_tags(self->lib, tag_cb, out);
+		READ(self, brs_tags(self->lib, tag_cb, out));
 	return out;
 }
 
 GPtrArray *beresta_library_search(BerestaLibrary *self, const char *query, guint limit) {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
 	if (self->lib)
-		brs_search(self->lib, query, limit, note_cb, out);
+		READ(self, brs_search(self->lib, query, limit, note_cb, out));
 	return out;
 }
 
@@ -321,10 +342,7 @@ void beresta_library_flush(BerestaLibrary *self) {
 		brs_lib_flush(self->lib);
 }
 
-void beresta_library_maintain(BerestaLibrary *self) {
-	if (self->lib)
-		brs_lib_maintain(self->lib);
-}
+gboolean beresta_library_maintain(BerestaLibrary *self) { return self->lib && brs_lib_maintain(self->lib) >= 0; }
 
 void beresta_library_trim_cache(BerestaLibrary *self, guint64 max_bytes) {
 	if (self->lib)

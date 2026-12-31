@@ -16,7 +16,7 @@ struct _BerestaNotePages {
 	BerestaNote *placeholder;
 };
 
-enum { SIGNAL_CHANGED_IN_PLACE, N_SIGNALS };
+enum { SIGNAL_CHANGED_IN_PLACE, SIGNAL_READ_FAILED, N_SIGNALS };
 static guint signals[N_SIGNALS];
 
 static void list_iface_init(GListModelInterface *iface);
@@ -42,8 +42,12 @@ static void read_through(BerestaNotePages *self, guint position) {
 	guint end = MIN(self->items->len, (position / BERESTA_NOTE_PAGE + 1) * BERESTA_NOTE_PAGE);
 	if (self->search || position < self->read || end <= self->read)
 		return;
-	struct brs_note_query_t q  = query(self);
+	struct brs_note_query_t q = query(self);
+	beresta_library_take_read_error(self->library);
 	g_autoptr(GPtrArray) notes = beresta_library_notes(self->library, &q, end - self->read, self->read);
+	// not read: the rows stay empty until the list is read again (reload() replaces them)
+	if (beresta_library_take_read_error(self->library))
+		g_signal_emit(self, signals[SIGNAL_READ_FAILED], 0);
 	// fewer than counted: the library changed this turn, a reload comes before the frame
 	for (guint i = 0; self->read + i < end; i++)
 		self->items->pdata[self->read + i] = i < notes->len ? g_object_ref(notes->pdata[i]) : empty_note();
@@ -127,6 +131,7 @@ gboolean beresta_note_pages_same_row(const BerestaNote *a, const BerestaNote *b)
 // among the new items (that would read every page)
 static void reset(BerestaNotePages *self) {
 	guint old = self->items->len;
+	beresta_library_take_read_error(self->library);
 	g_ptr_array_set_size(self->items, 0);
 	self->read = 0;
 	if (old)
@@ -142,6 +147,9 @@ static void reset(BerestaNotePages *self) {
 	}
 	if (self->items->len)
 		g_list_model_items_changed(G_LIST_MODEL(self), 0, 0, self->items->len);
+	// not read: empty for now, read again by who shows it
+	if (beresta_library_take_read_error(self->library))
+		g_signal_emit(self, signals[SIGNAL_READ_FAILED], 0);
 }
 
 typedef struct {
@@ -166,6 +174,7 @@ void beresta_note_pages_reload(BerestaNotePages *self) {
 	const guint n_old = self->items->len, known_old = self->read;
 	g_autoptr(GPtrArray) fresh = NULL;
 	guint n_new;
+	beresta_library_take_read_error(self->library);
 	if (self->search) {
 		fresh = beresta_library_search(self->library, self->search, BERESTA_SEARCH_LIMIT);
 		n_new = fresh->len;
@@ -178,6 +187,12 @@ void beresta_note_pages_reload(BerestaNotePages *self) {
 		fresh = want ? beresta_library_notes(self->library, &q, want, 0) : g_ptr_array_new_with_free_func(g_object_unref);
 		if (fresh->len < want)
 			n_new = fresh->len;
+	}
+	// not read (the database held by another program, a disk error): what came is not the list.
+	// The rows stay as they are, and who shows them reads again
+	if (beresta_library_take_read_error(self->library)) {
+		g_signal_emit(self, signals[SIGNAL_READ_FAILED], 0);
+		return;
 	}
 	const guint known_new = fresh->len;
 
@@ -355,6 +370,8 @@ static void beresta_note_pages_finalize(GObject *obj) {
 static void beresta_note_pages_class_init(BerestaNotePagesClass *klass) {
 	G_OBJECT_CLASS(klass)->dispose	= beresta_note_pages_dispose;
 	G_OBJECT_CLASS(klass)->finalize = beresta_note_pages_finalize;
+	signals[SIGNAL_READ_FAILED] =
+			g_signal_new("read-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 	signals[SIGNAL_CHANGED_IN_PLACE] = g_signal_new("changed-in-place", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 			G_TYPE_NONE, 1, BERESTA_TYPE_NOTE);
 }

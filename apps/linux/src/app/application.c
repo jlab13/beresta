@@ -136,10 +136,9 @@ static gboolean maintain(gpointer data) {
 	if (!self->library)
 		return G_SOURCE_CONTINUE;
 	gint64 now = g_get_real_time() / 1000, last = g_settings_get_int64(beresta_settings(), "last-maintenance");
-	if (now - last >= DAY_MS || now < last) {
-		beresta_library_maintain(self->library);
+	// one that failed (the database busy) is tried again at the next hour
+	if ((now - last >= DAY_MS || now < last) && beresta_library_maintain(self->library))
 		g_settings_set_int64(beresta_settings(), "last-maintenance", now);
-	}
 	return G_SOURCE_CONTINUE;
 }
 

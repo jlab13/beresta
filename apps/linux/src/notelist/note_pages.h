@@ -18,6 +18,8 @@
  * Signals:
  *   changed-in-place (BerestaNote *note): an item of the model shows other values now (no
  *     items-changed for it: the view keeps the row and only has to show it again)
+ *   read-failed: the library could not be read (busy, a disk error): reload() left the list as
+ *     it was, a new source or search is empty for now; reload() again later
  * ========================================================= */
 
 #include <gio/gio.h>

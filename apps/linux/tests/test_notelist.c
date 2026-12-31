@@ -725,6 +725,44 @@ static void test_list_search_typed(void) {
 	test_lib_free(t);
 }
 
+static gboolean four_listed(gpointer model) { return g_list_model_get_n_items(model) == 4; }
+
+static gboolean one_listed(gpointer model) { return g_list_model_get_n_items(model) == 1; }
+
+// the library cannot be read for a while (held by another program, a disk error): the list does
+// not look empty, the note selected stays, and it is read again
+static void test_list_read_failure(void) {
+	TestLib *t				= test_lib_new();
+	g_autofree char *apple	= make_note(t, NULL, "# Apple\nfruit red");
+	g_autofree char *banana = make_note(t, NULL, "# Banana\nfruit yellow");
+	g_autofree char *cherry = make_note(t, NULL, "# Cherry\nberry red");
+	Heard heard				= {0};
+	BerestaNoteList *list	= list_new(t, &heard);
+	GListModel *model		= beresta_note_list_get_model(list);
+	beresta_note_list_select(list, banana);
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+
+	beresta_library_fail_reads(t->library, BRS_ERR_BUSY);
+	g_autofree char *date = make_note(t, NULL, "# Date\nfruit brown");
+	settle();
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	g_assert_cmpstr(beresta_note_list_get_primary(list), ==, banana);
+	g_assert_cmpstr(id_at(model, 0), !=, date);
+	// a search that cannot be read leaves the list as it was for now
+	beresta_note_list_search(list, "berry");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+
+	// readable again: read by itself after a moment, the search first
+	beresta_library_fail_reads(t->library, 0);
+	g_assert_true(test_wait_until(one_listed, model, 6000));
+	g_assert_cmpstr(id_at(model, 0), ==, cherry);
+	beresta_note_list_search(list, "");
+	g_assert_true(test_wait_until(four_listed, model, 6000));
+	g_assert_cmpint(beresta_note_pages_find(BERESTA_NOTE_PAGES(model), date, -1), >=, 0);
+	list_free(list, &heard);
+	test_lib_free(t);
+}
+
 static void test_list_order(void) {
 	set_order("title");
 	TestLib *t		   = test_lib_new();
@@ -994,6 +1032,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/notelist/several", test_list_several);
 	g_test_add_func("/notelist/search", test_list_search);
 	g_test_add_func("/notelist/search-typed", test_list_search_typed);
+	g_test_add_func("/notelist/read-failure", test_list_read_failure);
 	g_test_add_func("/notelist/order", test_list_order);
 	g_test_add_func("/notelist/copy", test_list_copy);
 	g_test_add_func("/notelist/import-export", test_list_import_export);
