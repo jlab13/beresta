@@ -18,7 +18,8 @@ BOOL BRSEditorConcealGlyphs(NSTextStorage *storage, const NSUInteger *chars, NSU
 		if (c >= len)
 			continue;
 		if (!NSLocationInRange(c, run))
-			kind = [storage attribute:BRSConcealAttribute atIndex:c longestEffectiveRange:&run inRange:NSMakeRange(0, len)];
+			// not longestEffectiveRange: it walks the whole text when nothing is hidden, at every chunk of glyphs
+			kind = [storage attribute:BRSConcealAttribute atIndex:c effectiveRange:&run];
 		if (!kind)
 			continue;
 		switch (kind.intValue) {
@@ -37,6 +38,9 @@ BOOL BRSEditorConcealGlyphs(NSTextStorage *storage, const NSUInteger *chars, NSU
 		case BRS_CONCEAL_DASH: {
 			// the marker itself (its first glyph); the white space after it stays
 			if (c != run.location || (i && chars[i - 1] == c))
+				break;
+			// the run may be cut by another attribute inside the marker
+			if (c && [[storage attribute:BRSConcealAttribute atIndex:c - 1 effectiveRange:NULL] isEqual:kind])
 				break;
 			const UniChar u = kind.intValue == BRS_CONCEAL_BULLET ? 0x2022 : 0x2013;
 			CGGlyph g		= 0;

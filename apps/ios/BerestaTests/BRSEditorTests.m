@@ -814,4 +814,21 @@
 	XCTAssertTrue(p.editor == NULL);
 }
 
+// a marker cut by another attribute gets one bullet, not one at each part
+- (void)testABulletIsDrawnOnce {
+	NSTextStorage *ts = [[NSTextStorage alloc] initWithString:@"ab* cd"];
+	UIFont *font	  = [UIFont systemFontOfSize:15];
+	[ts addAttribute:BRSConcealAttribute value:@(BRS_CONCEAL_BULLET) range:NSMakeRange(2, 2)];
+	[ts addAttribute:NSForegroundColorAttributeName value:UIColor.redColor range:NSMakeRange(3, 2)];
+	const NSUInteger chars[6] = {0, 1, 2, 3, 4, 5};
+	CGGlyph glyphs[6]		  = {0};
+	NSGlyphProperty props[6]  = {0};
+	XCTAssertTrue(BRSEditorConcealGlyphs(ts, chars, 6, font, glyphs, props));
+	for (int i = 0; i < 6; i++)
+		XCTAssertEqual(glyphs[i] != 0, i == 2, @"%d", i);
+	// a chunk of glyphs that begins inside the marker
+	glyphs[2] = 0;
+	XCTAssertFalse(BRSEditorConcealGlyphs(ts, chars + 3, 3, font, glyphs + 3, props + 3));
+}
+
 @end

@@ -228,6 +228,23 @@
 	[self assertInStep:vc note:note];
 }
 
+// a marker cut by another attribute gets one bullet, not one at each part
+- (void)testABulletIsDrawnOnce {
+	NSTextStorage *ts = [[NSTextStorage alloc] initWithString:@"ab* cd"];
+	NSFont *font	  = [NSFont systemFontOfSize:15];
+	[ts addAttribute:BRSConcealAttribute value:@(BRS_CONCEAL_BULLET) range:NSMakeRange(2, 2)];
+	[ts addAttribute:NSForegroundColorAttributeName value:NSColor.redColor range:NSMakeRange(3, 2)];
+	const NSUInteger chars[6] = {0, 1, 2, 3, 4, 5};
+	CGGlyph glyphs[6]		  = {0};
+	NSGlyphProperty props[6]  = {0};
+	XCTAssertTrue(BRSEditorConcealGlyphs(ts, chars, 6, font, glyphs, props));
+	for (int i = 0; i < 6; i++)
+		XCTAssertEqual(glyphs[i] != 0, i == 2, @"%d", i);
+	// a chunk of glyphs that begins inside the marker
+	glyphs[2] = 0;
+	XCTAssertFalse(BRSEditorConcealGlyphs(ts, chars + 3, 3, font, glyphs + 3, props + 3));
+}
+
 // Notes' two unordered lists: Shift-Cmd-7 "* ", Shift-Cmd-8 "- "; the other one changes the marker
 - (void)testBulletedAndDashedLists {
 	NSString *note				= [self noteWithText:@"один\nдва"];
