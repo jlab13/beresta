@@ -28,11 +28,13 @@ static const CGFloat rowHeight2 = 52, rowHeight3 = 68;
 @property BOOL search; // the snippet marks the matches
 @property(nullable) NSImage *thumbnail;
 - (void)render;
+- (void)renderIfChanged; // nothing to lay out again when the row shows the same
 @end
 
 @implementation BRSNoteCell {
 	NSTextField *_title, *_tasks, *_detail, *_infoField;
 	NSImageView *_pin, *_infoIcon, *_thumb;
+	NSArray *_rendered; // what renderIfChanged drew last
 }
 
 static NSTextField *label(NSFont *font) {
@@ -103,6 +105,19 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 // the colours change with the row's selection
 - (void)setBackgroundStyle:(NSBackgroundStyle)style {
 	[super setBackgroundStyle:style];
+	[self render];
+}
+
+- (void)renderIfChanged {
+	id none			 = NSNull.null;
+	BRSNote *n		 = _note;
+	NSArray *content = @[
+		n.title ?: none, n.snippet ?: none, @(n.pinned), @(n.trashed), @(n.tasksDone), @(n.tasksTotal), _date ?: none, _info ?: none,
+		_infoSymbol ?: none, @(_search), _thumbnail ?: none
+	];
+	if ([content isEqual:_rendered])
+		return;
+	_rendered = content;
 	[self render];
 }
 
@@ -413,12 +428,36 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 	return ids;
 }
 
+// the rows on screen are still those of the same notes (typing in the note at the top): their cells
+// take the new contents. reloadData would make every one of them anew, at each key. NO: it has to
+- (BOOL)updateRowsInPlace {
+	if (_table.numberOfRows != (NSInteger)_count || _table.rowHeight != (_showsInfo ? rowHeight3 : rowHeight2))
+		return NO;
+	NSMutableDictionary<NSNumber *, BRSNoteCell *> *cells = [NSMutableDictionary dictionary];
+	__block BOOL same									  = YES;
+	[_table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *view, NSInteger row) {
+	  BRSNoteCell *cell = view.numberOfColumns ? [view viewAtColumn:0] : nil;
+	  if (![cell isKindOfClass:BRSNoteCell.class] || ![cell.note.noteID isEqualToString:[self noteAtRow:row].noteID])
+		  same = NO;
+	  else
+		  cells[@(row)] = cell;
+	}];
+	if (!same)
+		return NO;
+	[cells enumerateKeysAndObjectsUsingBlock:^(NSNumber *row, BRSNoteCell *cell, BOOL *stop) {
+	  [self fillCell:cell row:row.integerValue];
+	}];
+	return YES;
+}
+
 - (void)reloadTable {
 	if (!self.isViewLoaded)
 		return;
-	_quiet			 = YES;
-	_table.rowHeight = _showsInfo ? rowHeight3 : rowHeight2;
-	[_table reloadData];
+	_quiet = YES;
+	if (![self updateRowsInPlace]) {
+		_table.rowHeight = _showsInfo ? rowHeight3 : rowHeight2;
+		[_table reloadData];
+	}
 	// the other selected notes where they are now; gone from the list, they are no longer selected
 	NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
 	for (NSString *other in [_others.array copy]) { // a copy: the gone ones are taken out on the way
@@ -608,6 +647,11 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 		cell			= [[BRSNoteCell alloc] initWithFrame:NSZeroRect];
 		cell.identifier = @"note";
 	}
+	[self fillCell:cell row:row];
+	return cell;
+}
+
+- (void)fillCell:(BRSNoteCell *)cell row:(NSInteger)row {
 	BRSNote *note = [self noteAtRow:row];
 	cell.note	  = note;
 	cell.search	  = self.searching;
@@ -625,8 +669,7 @@ static NSImageView *symbol(NSString *name, CGFloat size) {
 		cell.infoSymbol = nil;
 	}
 	cell.thumbnail = note.firstImageID ? [self thumbnailOf:note.firstImageID] : nil;
-	[cell render];
-	return cell;
+	[cell renderIfChanged];
 }
 
 - (nullable id<NSPasteboardWriting>)tableView:(NSTableView *)tableView pasteboardWriterForRow:(NSInteger)row {

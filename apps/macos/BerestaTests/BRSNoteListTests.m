@@ -109,6 +109,31 @@
 	XCTAssertEqual(list.tableView.selectedRow, 201);
 }
 
+// typing in the note at the top changes its row where it is: the cells are not made again
+- (void)testTypingKeepsTheCells {
+	[self note:@"A" in:nil];
+	NSString *b						= [self note:@"B" in:nil];
+	BRSNoteListViewController *list = [self makeList:[BRSSource all]];
+	NSTableView *table				= list.tableView;
+	[table layoutSubtreeIfNeeded];
+	NSTableCellView *top = [table viewAtColumn:0 row:0 makeIfNecessary:YES], *below = [table viewAtColumn:0 row:1 makeIfNecessary:YES];
+	XCTAssertEqualObjects(top.textField.stringValue, @"B");
+	[self setText:@"B edited" ofNote:b];
+	[self spin];
+	XCTAssertEqual([table viewAtColumn:0 row:0 makeIfNecessary:YES], top);
+	XCTAssertEqual([table viewAtColumn:0 row:1 makeIfNecessary:YES], below);
+	XCTAssertEqualObjects(top.textField.stringValue, @"B edited");
+	XCTAssertEqualObjects(below.textField.stringValue, @"A");
+	XCTAssertEqual(table.selectedRow, 0);
+	// the order changes: each row shows its note
+	NSString *a = [list noteAtRow:1].noteID;
+	[self setText:@"A edited" ofNote:a];
+	[self spin];
+	XCTAssertEqualObjects(((NSTableCellView *)[table viewAtColumn:0 row:0 makeIfNecessary:YES]).textField.stringValue, @"A edited");
+	XCTAssertEqualObjects(((NSTableCellView *)[table viewAtColumn:0 row:1 makeIfNecessary:YES]).textField.stringValue, @"B edited");
+	XCTAssertEqual(table.selectedRow, 1);
+}
+
 - (void)testSelectionFollowsTheNoteWhenTheOrderChanges {
 	NSString *a						= [self note:@"A" in:nil];
 	NSString *b						= [self note:@"B" in:nil];
