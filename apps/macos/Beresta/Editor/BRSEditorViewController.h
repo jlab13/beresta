@@ -32,11 +32,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(copy, nullable) NSString *noteID;
 // shown in the middle while no note is (several notes selected); nil: nothing
 @property(copy, nullable) NSString *emptyText;
-// make the text view the first responder; a new note (empty, or "\n#tag ") gets the caret at its start
+// make the text view the first responder, the caret where it was (at the start in a note just
+// opened, and in a new one: empty, or "\n#tag ")
 - (void)focusText;
-// the focus from the list (Return, Tab, ⌘3): the caret where it was in this note, at its end the
-// first time
-- (void)enterText;
 
 @property(weak, nullable) id<BRSEditorViewControllerDelegate> delegate;
 // what deletes the note and brings it back: the main window's, or (a note's own window) its own

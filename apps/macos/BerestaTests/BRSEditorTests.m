@@ -228,6 +228,22 @@
 	[self assertInStep:vc note:note];
 }
 
+// Shift-Tab: an item moves out and stays there at the outermost level; outside a list it asks for
+// the note list, which this window (as a note's own) has not
+- (void)testShiftTabOutsideAListKeepsTheText {
+	NSString *text				= @"- один\n\nдва";
+	NSString *note				= [self noteWithText:text];
+	BRSEditorViewController *vc = [self editorOn:note];
+	NSTextView *tv				= vc.textView;
+	for (NSNumber *at in @[ @3, @(text.length) ]) {
+		[tv setSelectedRange:NSMakeRange(at.unsignedIntegerValue, 0)];
+		[tv doCommandBySelector:@selector(insertBacktab:)];
+		XCTAssertEqualObjects(tv.string, text);
+		XCTAssertEqual(tv.window.firstResponder, tv);
+	}
+	[self assertInStep:vc note:note];
+}
+
 // a marker cut by another attribute gets one bullet, not one at each part
 - (void)testABulletIsDrawnOnce {
 	NSTextStorage *ts = [[NSTextStorage alloc] initWithString:@"ab* cd"];

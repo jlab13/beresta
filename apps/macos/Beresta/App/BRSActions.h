@@ -83,7 +83,7 @@
 
 /* view (the main window): the focus between its columns */
 - (IBAction)focusFolders:(id)sender;  // ⌘1; Shift-Tab in the list
-- (IBAction)focusNoteList:(id)sender; // ⌘2; ⌘Return in the note, Tab in the sidebar
+- (IBAction)focusNoteList:(id)sender; // ⌘2; ⌘Return or Shift-Tab in the note, Return or Tab in the sidebar
 - (IBAction)focusNote:(id)sender;	  // ⌘3; Return or Tab in the list
 
 @end

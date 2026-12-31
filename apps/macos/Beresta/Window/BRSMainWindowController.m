@@ -233,7 +233,7 @@ static NSToolbarItemIdentifier const itemListSep   = @"listSeparator";
 }
 
 - (IBAction)focusNote:(id)sender {
-	[_editor enterText];
+	[_editor focusText];
 }
 
 - (IBAction)focusSearch:(id)sender {

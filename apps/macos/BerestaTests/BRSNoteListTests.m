@@ -483,7 +483,7 @@ static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventMo
 								keyCode:code];
 }
 
-// ⌘1 ⌘2 ⌘3, Tab and Shift-Tab, Return in the list and ⌘Return in the note move the focus between the columns
+// ⌘1 ⌘2 ⌘3, Tab and Shift-Tab, Return in the sidebar and the list and ⌘Return in the note move the focus between the columns
 - (void)testFocusMovesBetweenColumns {
 	XCTAssertNotNil([_lib createNoteInFolder:nil text:@"one\ntext" error:NULL]);
 	BRSMainWindowController *main = [[BRSMainWindowController alloc] initWithLibrary:_lib sync:nil];
@@ -501,8 +501,8 @@ static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventMo
 	[actions focusNote:nil];
 	text = (NSView *)w.firstResponder;
 	XCTAssertTrue([text isKindOfClass:NSTextView.class]);
-	// the first time at the end of the note, then where it was left
-	XCTAssertEqual(((NSTextView *)text).selectedRange.location, 8u);
+	// a note just opened: at the start, then where it was left
+	XCTAssertEqual(((NSTextView *)text).selectedRange.location, 0u);
 	[(NSTextView *)text setSelectedRange:NSMakeRange(2, 0)];
 	[actions focusNoteList:nil];
 	[actions focusNote:nil];
@@ -521,6 +521,18 @@ static NSEvent *key(NSWindow *w, NSString *chars, unsigned short code, NSEventMo
 	XCTAssertEqual(w.firstResponder, outline);
 	[outline keyDown:key(w, @"\t", 48, 0)];
 	XCTAssertEqual(w.firstResponder, table);
+	for (NSString *enter in @[ @"\r", @"\x03" ]) { // Return, and Enter of the numeric pad
+		[actions focusFolders:nil];
+		XCTAssertGreaterThanOrEqual(((NSOutlineView *)outline).selectedRow, 0);
+		const BOOL pad = [enter isEqualToString:@"\x03"];
+		[outline keyDown:key(w, enter, pad ? 76 : 36, pad ? NSEventModifierFlagNumericPad : 0)];
+		XCTAssertEqual(w.firstResponder, table);
+	}
+	// Shift-Tab in the text goes back to the list, the text as it was
+	[actions focusNote:nil];
+	[(NSTextView *)text doCommandBySelector:@selector(insertBacktab:)];
+	XCTAssertEqual(w.firstResponder, table);
+	XCTAssertEqualObjects(((NSTextView *)text).string, @"one\ntext");
 	// ⌘Return is the note's only while it has the focus
 	XCTAssertFalse([text performKeyEquivalent:key(w, @"\r", 36, NSEventModifierFlagCommand)]);
 	[main close];
