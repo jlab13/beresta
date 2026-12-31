@@ -117,7 +117,8 @@ struct _BerestaAttachmentPresenter {
 	// a click's preview, once no second click came
 	GtkWidget *preview_view; // weak
 	guint preview_source;
-	// stops the copies being made for other apps (open, preview, copy) when the note goes
+	// stops the copies being made for other apps to open or preview when the note goes (one made
+	// for the clipboard goes on)
 	GCancellable *copying;
 
 	// the import queue: one file per turn
@@ -1554,8 +1555,9 @@ static void copied(GObject *src, GAsyncResult *res, gpointer data) {
 	g_autoptr(GError) error			 = NULL;
 	g_autoptr(GFile) copy			 = beresta_attachment_named_copy_finish(res, &error);
 	beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(c->view), FALSE);
-	// another note is shown by now (or none): what was asked for the last one is dropped
-	gboolean wanted = self->library && c->generation == self->generation;
+	// another note is shown by now (or none): what was asked for the last one is dropped. But a
+	// copy to the clipboard: one copies in a note to paste in the next
+	gboolean wanted = self->library && (c->what == ACT_COPY || c->generation == self->generation);
 	if (wanted && !copy)
 		act_error(self, c->what, error);
 	else if (wanted)
@@ -1613,7 +1615,7 @@ static void with_file(BerestaAttachmentPresenter *self, GtkWidget *view, Act wha
 		beresta_attachment_view_set_busy(BERESTA_ATTACHMENT_VIEW(view), TRUE);
 	if (!self->copying)
 		self->copying = g_cancellable_new();
-	beresta_attachment_named_copy_async(path, a->id, a->name, self->copying, copied, c);
+	beresta_attachment_named_copy_async(path, a->id, a->name, what == ACT_COPY ? NULL : self->copying, copied, c);
 }
 
 static void decrypt(BerestaAttachmentPresenter *self, GtkWidget *view, Act what, const BerestaAttachment *a, const char *link) {

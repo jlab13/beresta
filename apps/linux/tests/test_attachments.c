@@ -1143,7 +1143,8 @@ static gboolean not_busy(gpointer data) { return !beresta_attachment_view_get_bu
 
 static gboolean gone(gpointer data) { return *(gpointer *)data == NULL; }
 
-// the note goes away while an attachment's file is copied for another app: the action is dropped
+// the note goes away while an attachment's file is copied for another app: opening and preview
+// are dropped, a copy to the clipboard still gets there (one copies to paste in another note)
 static void test_open_dropped(void) {
 	Launched l = {g_ptr_array_new_with_free_func(g_free), g_array_new(FALSE, FALSE, sizeof(gboolean))};
 	beresta_attachments_set_launch_hook(on_launch, TRUE, &l);
@@ -1167,7 +1168,7 @@ static void test_open_dropped(void) {
 		g_assert_true(test_wait_until(gone, &box, 10000));
 		test_spin(50);
 		g_assert_cmpuint(l.files->len, ==, 0);
-		g_assert_false(clipboard_has_link(clipboard));
+		g_assert_cmpint(clipboard_has_link(clipboard), ==, g_str_equal(actions[i], "attachment.copy"));
 		g_assert_false(alert_shown(NULL));
 		beresta_attachment_presenter_set_editor(h->presenter, h->ed, TRUE);
 		refresh(h);
