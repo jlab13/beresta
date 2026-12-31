@@ -885,6 +885,44 @@ static void test_list_rows(void) {
 	test_lib_free(t);
 }
 
+static gboolean has_thumbnail(gpointer window) {
+	g_autofree char *row = describe_row(window, 0);
+	return row && g_str_has_suffix(row, "|thumb");
+}
+
+static void test_list_thumbnail(void) {
+	TestLib *t			= test_lib_new();
+	g_autofree char *id = make_note(t, NULL, "# Photo\n");
+	// attached without a thumbnail of its own: the list reads the image itself, off the main loop
+	g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 64, 48);
+	gdk_pixbuf_fill(pixbuf, 0xff0000ff);
+	g_autofree char *file = g_build_filename(t->dir, "photo.png", NULL);
+	g_assert_true(gdk_pixbuf_save(pixbuf, file, "png", NULL, NULL));
+	brs_editor_t *ed = NULL;
+	g_assert_cmpint(brs_editor_open(beresta_library_get_handle(t->library), id, BRS_UNIT_CODEPOINT, &ed), ==, BRS_OK);
+	g_assert_cmpint(brs_editor_attach(ed, brs_editor_length(ed), file, "photo.png", "image/png", NULL, 0, 64, 48), ==, BRS_OK);
+	brs_editor_close(ed);
+
+	Heard heard			  = {0};
+	BerestaNoteList *list = list_new(t, &heard);
+	GtkWidget *window	  = gtk_window_new();
+	gtk_window_set_default_size(GTK_WINDOW(window), 400, 700);
+	gtk_window_set_child(GTK_WINDOW(window), GTK_WIDGET(list));
+	gtk_window_present(GTK_WINDOW(window));
+	g_assert_true(test_wait_until(has_thumbnail, window, 5000));
+
+	// a list that goes while a thumbnail is being read is left alone by it
+	g_autofree char *other = make_note(t, NULL, "# Second\n");
+	g_assert_cmpint(brs_editor_open(beresta_library_get_handle(t->library), other, BRS_UNIT_CODEPOINT, &ed), ==, BRS_OK);
+	g_assert_cmpint(brs_editor_attach(ed, brs_editor_length(ed), file, "photo.png", "image/png", NULL, 0, 64, 48), ==, BRS_OK);
+	brs_editor_close(ed);
+	test_spin(5); // the list hears of the note and asks for its thumbnail
+	gtk_window_destroy(GTK_WINDOW(window));
+	list_free(list, &heard);
+	test_spin(300);
+	test_lib_free(t);
+}
+
 
 int main(int argc, char **argv) {
 	test_init(&argc, &argv);
@@ -905,5 +943,6 @@ int main(int argc, char **argv) {
 	g_test_add_func("/notelist/copy", test_list_copy);
 	g_test_add_func("/notelist/import-export", test_list_import_export);
 	g_test_add_func("/notelist/rows", test_list_rows);
+	g_test_add_func("/notelist/thumbnail", test_list_thumbnail);
 	return g_test_run();
 }

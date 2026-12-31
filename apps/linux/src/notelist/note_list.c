@@ -12,6 +12,8 @@
 
 // thumbnails kept in memory (attachment id -> texture)
 #define THUMB_CACHE 500
+// thumbnails decoded at a time (each in a thread)
+#define THUMB_LOADS 4
 // rows kept for the view's next list items: it has about two hundred at a time
 #define SPARE_ROWS 256
 // a thumbnail is read this big at most (its shorter side): 42 px at 2x and some
@@ -71,6 +73,8 @@ struct _BerestaNoteList {
 	GHashTable *thumb_wanted;
 	GQueue thumb_queue; // attachment ids to load
 	guint thumb_idle;
+	guint thumb_loading; // being decoded in threads
+	gboolean disposed;
 	guint day_timer;
 };
 
@@ -156,46 +160,94 @@ static GdkTexture *read_thumbnail(const char *path) {
 	return gdk_texture_new_for_pixbuf(square);
 }
 
-static GdkTexture *load_thumbnail(BerestaNoteList *self, const char *id) {
+// the file a thumbnail is read from (the core's part: on the main loop), NULL if there is none yet
+static char *thumbnail_path(BerestaNoteList *self, const char *id) {
 	g_autoptr(BerestaAttachment) att = beresta_library_attachment(self->library, id, NULL);
 	if (att && att->thumb)
-		return read_thumbnail(att->thumb);
+		return g_strdup(att->thumb);
 	if (att && att->cached && att->path)
-		return read_thumbnail(att->path);
-	if (att && att->local && att->size <= THUMB_DECRYPT_MAX && g_str_has_prefix(att->mime ? att->mime : "", "image/")) {
-		// attached without a thumbnail (by another client, the CLI): the image itself
-		g_autofree char *path = beresta_library_open_attachment(self->library, id, NULL);
-		if (path)
-			return read_thumbnail(path);
-	}
+		return g_strdup(att->path);
+	// attached without a thumbnail (by another client, the CLI): the image itself
+	if (att && att->local && att->size <= THUMB_DECRYPT_MAX && g_str_has_prefix(att->mime ? att->mime : "", "image/"))
+		return beresta_library_open_attachment(self->library, id, NULL);
 	// none yet: the attachment's change event comes when it arrives
 	return NULL;
 }
 
 static void render(BerestaNoteList *self, BerestaNoteRow *row, BerestaNote *note);
 
+// the thumbnail of id is known (NULL: there is none): the rows that show it show it. Takes both
+static void thumbnail_ready(BerestaNoteList *self, char *id, GdkTexture *texture) {
+	g_hash_table_remove(self->thumb_wanted, id);
+	if (g_hash_table_size(self->thumbs) >= THUMB_CACHE)
+		g_hash_table_remove_all(self->thumbs);
+	g_hash_table_insert(self->thumbs, id, texture);
+	GHashTableIter it;
+	gpointer row;
+	g_hash_table_iter_init(&it, self->rows);
+	while (g_hash_table_iter_next(&it, &row, NULL)) {
+		BerestaNote *note = beresta_note_row_get_note(row);
+		if (note && g_strcmp0(note->first_image, id) == 0)
+			render(self, row, note);
+	}
+}
+
+typedef struct {
+	char *id;
+	char *path;
+} ThumbLoad;
+
+static void thumb_load_free(ThumbLoad *l) {
+	g_free(l->id);
+	g_free(l->path);
+	g_free(l);
+}
+
+// decoding is not the core's work, so it leaves the main loop: gdk-pixbuf may hand an image to a
+// loader process (glycin) and wait for it, a fifth of the time the window took to come up
+static void thumb_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable) {
+	ThumbLoad *l = data;
+	g_task_return_pointer(task, read_thumbnail(l->path), g_object_unref);
+}
+
+static gboolean load_thumbnails(gpointer data);
+
+static void thumb_done(GObject *source, GAsyncResult *res, gpointer data) {
+	BerestaNoteList *self = BERESTA_NOTE_LIST(source);
+	ThumbLoad *l		  = g_task_get_task_data(G_TASK(res));
+	GdkTexture *texture	  = g_task_propagate_pointer(G_TASK(res), NULL);
+	self->thumb_loading--;
+	if (self->disposed) {
+		g_clear_object(&texture);
+		return;
+	}
+	thumbnail_ready(self, g_strdup(l->id), texture);
+	if (!self->thumb_idle && !g_queue_is_empty(&self->thumb_queue))
+		self->thumb_idle = g_idle_add_full(G_PRIORITY_LOW, load_thumbnails, self, NULL);
+}
+
 // a few at a time, while the main loop has nothing else to do: a list of many images scrolls
 static gboolean load_thumbnails(gpointer data) {
 	BerestaNoteList *self = data;
 	gint64 until		  = g_get_monotonic_time() + 8000;
 	char *id;
-	while ((id = g_queue_pop_head(&self->thumb_queue))) {
-		g_hash_table_remove(self->thumb_wanted, id);
-		if (g_hash_table_size(self->thumbs) >= THUMB_CACHE)
-			g_hash_table_remove_all(self->thumbs);
-		g_hash_table_insert(self->thumbs, id, load_thumbnail(self, id));
-		// the rows that show it
-		GHashTableIter it;
-		gpointer row;
-		g_hash_table_iter_init(&it, self->rows);
-		while (g_hash_table_iter_next(&it, &row, NULL)) {
-			BerestaNote *note = beresta_note_row_get_note(row);
-			if (note && g_strcmp0(note->first_image, id) == 0)
-				render(self, row, note);
+	while (self->thumb_loading < THUMB_LOADS && (id = g_queue_pop_head(&self->thumb_queue))) {
+		char *path = thumbnail_path(self, id);
+		if (!path)
+			thumbnail_ready(self, id, NULL);
+		else {
+			ThumbLoad *l = g_new0(ThumbLoad, 1);
+			l->id		 = id;
+			l->path		 = path;
+			self->thumb_loading++;
+			g_autoptr(GTask) task = g_task_new(self, NULL, thumb_done, NULL);
+			g_task_set_task_data(task, l, (GDestroyNotify)thumb_load_free);
+			g_task_run_in_thread(task, thumb_thread);
 		}
 		if (g_get_monotonic_time() > until)
 			return G_SOURCE_CONTINUE;
 	}
+	// the rest when one of those under way is done
 	self->thumb_idle = 0;
 	return G_SOURCE_REMOVE;
 }
@@ -1361,6 +1413,7 @@ static void beresta_note_list_dispose(GObject *obj) {
 		g_signal_handlers_disconnect_by_data(self->selection, self);
 	g_clear_handle_id(&self->day_timer, g_source_remove);
 	g_clear_handle_id(&self->thumb_idle, g_source_remove);
+	self->disposed = TRUE; // a thumbnail still being decoded holds the list until it is done
 	g_clear_handle_id(&self->menu_idle, g_source_remove);
 	g_clear_weak_pointer(&self->menu_focus);
 	if (self->menu) {
