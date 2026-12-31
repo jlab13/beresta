@@ -212,6 +212,7 @@ struct _BerestaSidebar {
 	guint reload_idle;
 	guint read_retry; // the library could not be read: again after a moment
 	guint rename_idle;
+	guint rename_left;			  // the focus left the name: the rename ends on the next turn
 	char *rename_later;			  // a folder to rename once the click or menu is done
 	BerestaSidebarRow *renaming;  // the row renamed in place
 	BerestaSidebarRow *drop_line; // the row that shows where a dragged folder goes
@@ -552,7 +553,21 @@ static gboolean on_rename_key(GtkEventControllerKey *keys, guint keyval, guint k
 	return TRUE;
 }
 
-static void on_rename_leave(GtkEventControllerFocus *focus, BerestaSidebar *self) { end_rename(self, TRUE); }
+static gboolean rename_left(gpointer data) {
+	BerestaSidebar *self = data;
+	self->rename_left	 = 0;
+	end_rename(self, TRUE);
+	return G_SOURCE_REMOVE;
+}
+
+// the focus goes elsewhere: the name is taken. On the next turn: GTK is still walking from the
+// entry up its parents to tell them the focus left, and ending the rename here takes the entry
+// from under it (a critical in a window that is active, and the entry's memory read after it
+// was freed)
+static void on_rename_leave(GtkEventControllerFocus *focus, BerestaSidebar *self) {
+	if (self->renaming && !self->rename_left)
+		self->rename_left = g_idle_add(rename_left, self);
+}
 
 static void begin_rename(BerestaSidebar *self, BerestaSidebarRow *row) {
 	if (!row_is_user_folder(row) || row == self->renaming)
@@ -592,6 +607,7 @@ static void begin_rename(BerestaSidebar *self, BerestaSidebarRow *row) {
 
 // commit: Return or the focus going elsewhere (a name, trimmed, that differs); else Escape
 static void end_rename(BerestaSidebar *self, gboolean commit) {
+	g_clear_handle_id(&self->rename_left, g_source_remove);
 	BerestaSidebarRow *row = self->renaming;
 	if (!row)
 		return;
@@ -975,6 +991,7 @@ static void beresta_sidebar_dispose(GObject *obj) {
 	g_clear_handle_id(&self->reload_idle, g_source_remove);
 	g_clear_handle_id(&self->read_retry, g_source_remove);
 	g_clear_handle_id(&self->rename_idle, g_source_remove);
+	g_clear_handle_id(&self->rename_left, g_source_remove);
 	g_clear_pointer(&self->rename_later, g_free);
 	if (self->menu) {
 		gtk_widget_unparent(GTK_WIDGET(self->menu));
