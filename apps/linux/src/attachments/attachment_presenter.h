@@ -50,6 +50,9 @@ void beresta_attachment_presenter_set_editor(BerestaAttachmentPresenter *self, b
 // brs_editor_attachments() gave, or NULL, 0
 void beresta_attachment_presenter_update(BerestaAttachmentPresenter *self, const struct brs_attachment_ref_t *refs, size_t n);
 
+// tests: how many times a sharper picture was asked of a decrypted file
+guint beresta_attachment_presenter_get_full_loads(BerestaAttachmentPresenter *self);
+
 // the attachment link that holds offset (start <= offset < end): TRUE and its range, for the
 // editor's caret and selection rules (the caret never stands inside a link)
 gboolean beresta_attachment_presenter_range_at(BerestaAttachmentPresenter *self, int offset, int *start, int *end);

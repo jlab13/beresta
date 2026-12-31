@@ -645,6 +645,33 @@ static void test_no_size(void) {
 	harness_free(h);
 }
 
+// a decrypted image that cannot be read (damaged, or of a kind without a loader) is tried once,
+// not again at every change of the note
+static void test_unreadable_image(void) {
+	Harness *h			  = harness_new("Photo: ", 700);
+	g_autofree char *path = g_build_filename(h->t->dir, "broken.png", NULL);
+	g_assert_true(g_file_set_contents(path, "not a picture at all", -1, NULL));
+	g_assert_cmpint(brs_editor_attach(h->ed, 7, path, "broken.png", "image/png", NULL, 0, 200, 120), ==, BRS_OK);
+	g_autofree char *text	   = buffer_text(h);
+	g_autofree char *id		   = g_strndup(strstr(text, "blob:") + 5, 32);
+	g_autoptr(GError) error	   = NULL;
+	g_autofree char *decrypted = beresta_library_open_attachment(h->t->library, id, &error);
+	g_assert_no_error(error);
+	refresh(h);
+	settle(h);
+	g_assert_cmpuint(beresta_attachment_presenter_get_full_loads(h->presenter), ==, 1);
+	// typing around it, as the editor tells of every key
+	for (int i = 0; i < 5; i++) {
+		gtk_text_buffer_insert_at_cursor(h->buffer, "x", 1);
+		refresh(h);
+		settle(h);
+	}
+	g_assert_cmpuint(beresta_attachment_presenter_get_full_loads(h->presenter), ==, 1);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	harness_free(h);
+}
+
 static int cursor_offset(Harness *h) {
 	GtkTextIter it;
 	gtk_text_buffer_get_iter_at_mark(h->buffer, &it, gtk_text_buffer_get_insert(h->buffer));
@@ -857,6 +884,45 @@ static gboolean not_inserting(gpointer data) {
 }
 
 static void count_flip(guint *flips) { (*flips)++; }
+
+// the note goes while a pasted image is read for its size and thumbnail (off the main loop):
+// nothing is attached to it, and the next paste works
+static void test_paste_abandoned(void) {
+	Harness *h				= harness_new("Start  end", 700);
+	g_autofree char *photo	= write_image(h->t->dir, "big.png", 3000, 2000, FALSE, "png");
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(h->view));
+	GFile *f				= g_file_new_for_path(photo);
+	GSList list				= {f, NULL};
+	GdkFileList *fl			= gdk_file_list_new_from_list(&list);
+	gdk_clipboard_set(clipboard, GDK_TYPE_FILE_LIST, fl);
+	g_boxed_free(GDK_TYPE_FILE_LIST, fl);
+
+	beresta_attachment_presenter_paste(h->presenter, clipboard, 6);
+	g_assert_true(beresta_attachment_presenter_get_inserting(h->presenter));
+	test_spin(40); // the clipboard is read, the image is being decoded
+	beresta_attachment_presenter_set_editor(h->presenter, NULL, FALSE);
+	beresta_attachment_presenter_update(h->presenter, NULL, 0);
+	g_assert_false(beresta_attachment_presenter_get_inserting(h->presenter));
+	test_spin(1500);
+	const char *core = NULL;
+	g_assert_cmpint(brs_editor_text(h->ed, &core, NULL), ==, BRS_OK);
+	g_assert_cmpstr(core, ==, "Start  end");
+
+	// the same note again: the paste attaches the image with its size and thumbnail
+	beresta_attachment_presenter_set_editor(h->presenter, h->ed, TRUE);
+	refresh(h);
+	h->inserting_changes = 0;
+	beresta_attachment_presenter_paste(h->presenter, clipboard, 6);
+	g_assert_true(test_wait_until(not_inserting, h, 20000));
+	g_assert_cmpint(brs_editor_text(h->ed, &core, NULL), ==, BRS_OK);
+	g_assert_true(g_str_has_prefix(core, "Start ![big.png](blob:"));
+	settle(h);
+	g_autoptr(GPtrArray) views = boxes(h);
+	g_assert_cmpuint(views->len, ==, 1);
+	g_assert_nonnull(beresta_attachment_view_get_picture(views->pdata[0]));
+	g_object_unref(f);
+	harness_free(h);
+}
 
 static void test_paste_files(void) {
 	Harness *h			   = harness_new("Start  end", 700);
@@ -1606,6 +1672,8 @@ int main(int argc, char **argv) {
 	g_test_add_func("/attachments/can-paste", test_can_paste);
 	g_test_add_func("/attachments/open-and-copy", test_open_and_copy);
 	g_test_add_func("/attachments/open-dropped", test_open_dropped);
+	g_test_add_func("/attachments/unreadable-image", test_unreadable_image);
+	g_test_add_func("/attachments/paste-abandoned", test_paste_abandoned);
 	g_test_add_func("/attachments/large-file", test_large_file);
 	g_test_add_func("/attachments/temporary-copies", test_temporary_copies);
 	g_test_add_func("/attachments/mime", test_mime);

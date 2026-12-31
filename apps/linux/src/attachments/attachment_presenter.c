@@ -62,6 +62,7 @@ typedef struct {
 	BerestaAttachment *a; // NULL: not known (yet)
 	GdkTexture *thumb;
 	GdkTexture *full;  // sharper, from the decrypted file
+	char *full_failed; // the file no picture could be made of: not tried again at every change
 	int width, height; // the decrypted file's, for an image attached without its size
 	gboolean loading;
 	GIcon *icon;
@@ -117,6 +118,7 @@ struct _BerestaAttachmentPresenter {
 	// a click's preview, once no second click came
 	GtkWidget *preview_view; // weak
 	guint preview_source;
+	guint full_loads; // sharper pictures asked for (tests)
 	// stops the copies being made for other apps to open or preview when the note goes (one made
 	// for the clipboard goes on)
 	GCancellable *copying;
@@ -126,6 +128,13 @@ struct _BerestaAttachmentPresenter {
 	brs_cursor_t queue_cursor;
 	guint queue_generation;
 	guint queue_source;
+	// the image at the head of the queue is being read for its size and thumbnail (in a thread),
+	// or has been: prepared is for prepared_for
+	gboolean preparing;
+	guint prepare_serial; // another one after the queue was abandoned: a late answer is dropped
+	BerestaAttachmentFile *prepared_for;
+	BerestaImageInfo prepared;
+	gboolean prepared_image;
 	gboolean queue_inserted;
 	gboolean preedit, waiting_preedit;
 	GPtrArray *failed_names;
@@ -306,6 +315,7 @@ static void info_free(Info *info) {
 	g_clear_object(&info->thumb);
 	g_clear_object(&info->full);
 	g_clear_object(&info->icon);
+	g_free(info->full_failed);
 	g_free(info);
 }
 
@@ -426,8 +436,11 @@ static void full_image_done(GObject *source, GAsyncResult *res, gpointer data) {
 	if (!info)
 		return;
 	info->loading = FALSE;
-	if (!texture)
+	if (!texture) {
+		// damaged, or of a kind without a loader: the thumbnail stays
+		g_set_str(&info->full_failed, f->path);
 		return;
+	}
 	g_set_object(&info->full, texture);
 	gboolean sized = info->width == f->width && info->height == f->height;
 	info->width	   = f->width;
@@ -448,6 +461,8 @@ static void maybe_load_full(BerestaAttachmentPresenter *self, Ref *r, Info *info
 	BerestaAttachment *a = info->a;
 	if (!r->image || !a || !a->cached || !a->path || info->full || info->loading || !r->width)
 		return;
+	if (!g_strcmp0(info->full_failed, a->path))
+		return;
 	int pixels = r->width * gtk_widget_get_scale_factor(GTK_WIDGET(self->view));
 	int have   = info->thumb ? gdk_texture_get_width(info->thumb) : 0;
 	if (have >= pixels || (a->width && have >= (int)a->width))
@@ -458,7 +473,8 @@ static void maybe_load_full(BerestaAttachmentPresenter *self, Ref *r, Info *info
 	f->size		 = MIN(FULL_IMAGE, (int)MAX(a->width, a->height));
 	if (f->size <= 0)
 		f->size = FULL_IMAGE;
-	info->loading		  = TRUE;
+	info->loading = TRUE;
+	self->full_loads++;
 	g_autoptr(GTask) task = g_task_new(self, NULL, full_image_done, NULL);
 	g_task_set_task_data(task, f, (GDestroyNotify)full_image_free);
 	g_task_run_in_thread(task, full_image_thread);
@@ -1432,6 +1448,8 @@ void beresta_attachment_presenter_update(BerestaAttachmentPresenter *self, const
 	update_caret(self);
 }
 
+guint beresta_attachment_presenter_get_full_loads(BerestaAttachmentPresenter *self) { return self->full_loads; }
+
 gboolean beresta_attachment_presenter_range_at(BerestaAttachmentPresenter *self, int offset, int *start, int *end) {
 	g_return_val_if_fail(BERESTA_IS_ATTACHMENT_PRESENTER(self), FALSE);
 	for (guint i = 0; i < self->refs->len; i++) {
@@ -1736,8 +1754,16 @@ static void remove_queued(BerestaAttachmentPresenter *self) {
 	}
 }
 
+static void forget_prepared(BerestaAttachmentPresenter *self) {
+	self->prepare_serial++;
+	self->preparing	   = FALSE;
+	self->prepared_for = NULL;
+	beresta_image_info_clear(&self->prepared);
+}
+
 // the note went away (another one shown, the trash): the rest is not attached
 static void abandon_queue(BerestaAttachmentPresenter *self) {
+	forget_prepared(self);
 	remove_queued(self);
 	g_clear_handle_id(&self->queue_source, g_source_remove);
 	self->waiting_preedit = FALSE;
@@ -1779,14 +1805,17 @@ static void attach(BerestaAttachmentPresenter *self, BerestaAttachmentFile *f) {
 	size_t len = brs_editor_length(ed), pos = len;
 	if (brs_editor_cursor_pos(ed, &self->queue_cursor, &pos) < 0)
 		pos = len;
-	pos					   = MIN(pos, len);
+	pos = MIN(pos, len);
+	// an image's size and thumbnail were worked out off the main loop (prepare())
 	BerestaImageInfo image = {0};
-	gboolean is_image	   = g_str_has_prefix(f->mime, "image/") && beresta_image_info_for_file(f->path, &image);
-	gsize thumb_len		   = 0;
-	const void *thumb	   = is_image && image.thumbnail ? g_bytes_get_data(image.thumbnail, &thumb_len) : NULL;
+	if (self->prepared_for == f && self->prepared_image)
+		image = self->prepared;
+	gsize thumb_len	  = 0;
+	const void *thumb = image.thumbnail ? g_bytes_get_data(image.thumbnail, &thumb_len) : NULL;
 	brs_editor_break_undo(ed);
 	int rc = brs_editor_attach(ed, pos, f->path, f->name, f->mime, thumb, thumb_len, image.width, image.height);
-	beresta_image_info_clear(&image);
+	self->prepared_for = NULL;
+	beresta_image_info_clear(&self->prepared);
 	if (rc < 0) {
 		g_ptr_array_add(self->failed_names, g_strdup(f->name));
 		g_clear_error(&self->failure);
@@ -1801,6 +1830,55 @@ static void attach(BerestaAttachmentPresenter *self, BerestaAttachmentFile *f) {
 }
 
 static void schedule_next(BerestaAttachmentPresenter *self);
+static gboolean attach_next(gpointer data);
+
+typedef struct {
+	char *path;
+	BerestaAttachmentFile *file; // the queue's head: only compared
+	guint serial;
+	BerestaImageInfo info;
+	gboolean image;
+} Prepare;
+
+static void prepare_free(gpointer data) {
+	Prepare *p = data;
+	g_free(p->path);
+	beresta_image_info_clear(&p->info);
+	g_free(p);
+}
+
+static void prepare_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable) {
+	Prepare *p = data;
+	p->image   = beresta_image_info_for_file(p->path, &p->info);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void prepare_done(GObject *source, GAsyncResult *res, gpointer data) {
+	BerestaAttachmentPresenter *self = BERESTA_ATTACHMENT_PRESENTER(source);
+	Prepare *p						 = g_task_get_task_data(G_TASK(res));
+	if (p->serial != self->prepare_serial)
+		return; // the queue was abandoned meanwhile
+	self->preparing		 = FALSE;
+	self->prepared_for	 = p->file;
+	self->prepared		 = p->info;
+	self->prepared_image = p->image;
+	p->info.thumbnail	 = NULL; // ours now
+	if (!self->queue_source)
+		self->queue_source = g_idle_add(attach_next, self);
+}
+
+// decoding an image and making its thumbnail is not the core's work and takes a while (half a
+// second for a photo, more for a large PNG): in a thread, the queue goes on when it is done
+static void prepare(BerestaAttachmentPresenter *self, BerestaAttachmentFile *f) {
+	Prepare *p			  = g_new0(Prepare, 1);
+	p->path				  = g_strdup(f->path);
+	p->file				  = f;
+	p->serial			  = self->prepare_serial;
+	self->preparing		  = TRUE;
+	g_autoptr(GTask) task = g_task_new(self, NULL, prepare_done, NULL);
+	g_task_set_task_data(task, p, prepare_free);
+	g_task_run_in_thread(task, prepare_thread);
+}
 
 static gboolean attach_next(gpointer data) {
 	BerestaAttachmentPresenter *self = data;
@@ -1818,6 +1896,12 @@ static gboolean attach_next(gpointer data) {
 	// the link would come as a remote edit in the middle of a composition: it waits for its end
 	if (self->preedit) {
 		self->waiting_preedit = TRUE;
+		return G_SOURCE_REMOVE;
+	}
+	if (self->preparing)
+		return G_SOURCE_REMOVE; // its answer comes back here
+	if (g_str_has_prefix(f->mime, "image/") && self->prepared_for != f) {
+		prepare(self, f);
 		return G_SOURCE_REMOVE;
 	}
 	g_queue_pop_head(&self->queue);
@@ -1849,7 +1933,7 @@ static void enqueue(BerestaAttachmentPresenter *self, GPtrArray *files, size_t p
 			beresta_attachment_file_remove_temporary(files->pdata[i]);
 		return;
 	}
-	gboolean running = !g_queue_is_empty(&self->queue) || self->queue_source || self->waiting_preedit;
+	gboolean running = !g_queue_is_empty(&self->queue) || self->queue_source || self->waiting_preedit || self->preparing;
 	while (files->len)
 		g_queue_push_tail(&self->queue, g_ptr_array_steal_index(files, 0));
 	if (running)
