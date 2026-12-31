@@ -88,9 +88,9 @@
 	[self shot:@"find-in-note"];
 }
 
-// ⌘1, ⌘2 and ⌘3 move between the columns; the arrows move in the list and Return goes into the
-// note, where ⌘Return leaves it for the list (iPad: the keyboard's focus, which XCUIAutomation
-// does not report on iOS: what the keys do shows it)
+// ⌘3 goes into the note, ⌘2 and ⌘Return leave it for the list, ⌘1 for the folders (iPad). The rows
+// the focus goes to, and Return on one, are BRSWindowTests': XCUIAutomation takes its keyboard away
+// after every key, iPadOS the focus with it, and the arrows and Return find none
 // (Return is typed as "\n": XCUIAutomation drops XCUIKeyboardKeyReturn, "\r", without a text field)
 - (void)testColumnKeys {
 	if (!self.pad)
@@ -98,36 +98,16 @@
 	[self launchEnglish];
 	XCUIElement *editor = [self waitFor:@"editor"];
 	[self wait:@"value BEGINSWITH 'Без назви'" for:editor];
-	// the list takes the focus on its selected note: the arrow goes to the next one (the newest
-	// of the seeded notes after the pinned one)
+	// the first key only connects the keyboard
 	[self key:@"2" modifiers:XCUIKeyModifierCommand];
-	[self key:XCUIKeyboardKeyDownArrow modifiers:0];
-	[self wait:@"value BEGINSWITH '# Карпати'" for:editor];
-	XCTAssertTrue([self row:@"Карпати"].isSelected);
-	[self shot:@"list-focus"];
-
-	// Return: into the note; ⌘Return: back to the list, where the arrows go on
-	[self key:@"\n" modifiers:0];
-	[self wait:@"hasKeyboardFocus == YES" for:editor];
-	[self key:@"\n" modifiers:XCUIKeyModifierCommand];
-	[self wait:@"hasKeyboardFocus == NO" for:editor];
-	XCTAssertTrue([[editor valueForKey:@"value"] hasPrefix:@"# Карпати"], @"⌘Return typed into the note");
-	[self key:XCUIKeyboardKeyDownArrow modifiers:0];
-	[self wait:@"value BEGINSWITH '# Ідеї'" for:editor];
-
-	// ⌘1: the sidebar, on its selected row (Робота): the arrow up and Return pick Notes
-	NSPredicate *work = [NSPredicate predicateWithFormat:@"identifier BEGINSWITH 'source.folder.' AND label BEGINSWITH 'Робота'"];
-	[[self.app.cells matchingPredicate:work].firstMatch tap];
-	[self waitFor:@"1 Note"];
-	[self key:@"1" modifiers:XCUIKeyModifierCommand];
-	[self key:XCUIKeyboardKeyUpArrow modifiers:0];
-	[self key:@"\n" modifiers:0];
-	[self waitFor:@"2 Notes"];
-
-	// ⌘3: the note's text, the caret in it
-	[self key:@"3" modifiers:XCUIKeyModifierCommand];
-	[self wait:@"hasKeyboardFocus == YES" for:editor];
-	[self shot:@"note-focus"];
+	for (NSString *leave in @[ @"\n", @"2", @"1" ]) {
+		[self key:@"3" modifiers:XCUIKeyModifierCommand];
+		[self wait:@"hasKeyboardFocus == YES" for:editor];
+		[self key:leave modifiers:XCUIKeyModifierCommand];
+		[self wait:@"hasKeyboardFocus == NO" for:editor];
+		XCTAssertTrue([[editor valueForKey:@"value"] hasPrefix:@"Без назви"], @"⌘%@ typed into the note", leave);
+	}
+	[self shot:@"folders"];
 }
 
 

@@ -87,7 +87,11 @@
 		// a plain key first: XCUIAutomation loses the first ⌘ key it makes after another test's ⇧⌘
 		// keys (by hand ⌘Z works straight away)
 		[editor typeKey:XCUIKeyboardKeyRightArrow modifierFlags:0];
-		[editor typeKey:@"z" modifierFlags:XCUIKeyModifierCommand];
+		// and again if that one was lost too, never once the change is back
+		for (int i = 0; i < 3 && ![[self textOf:editor] containsString:@"- [ ] яблука"]; i++) {
+			[editor typeKey:@"z" modifierFlags:XCUIKeyModifierCommand];
+			[NSThread sleepForTimeInterval:1];
+		}
 	} else {
 		[[self button:@"formatClose"] tap];
 		[[self button:@"undo"] tap];

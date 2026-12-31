@@ -29,15 +29,18 @@
 	XCUIElement *ql = [self.app.otherElements matchingIdentifier:@"quickLook"].firstMatch;
 	XCTAssertTrue([ql waitForExistenceWithTimeout:10]);
 	[self shot:@"quickLook"];
-	// Quick Look hides its bars once the picture is in, and a tap shows or hides them: tapped
-	// until the close button is there (it may have been hiding them as the tap came; slow while
-	// both simulators run the tests)
+	// until Quick Look itself is gone: while the picture loads (seconds on a simulator) its close
+	// button does nothing and may leave the tree, and later it hides its bars, which a tap in the
+	// middle shows again
 	XCUIElement *close = self.app.buttons[@"QLOverlayDoneButtonAccessibilityIdentifier"];
-	for (int i = 0; i < 8 && ![close waitForExistenceWithTimeout:3]; i++)
-		[[ql coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
-	XCTAssertTrue(close.exists);
-	[close tap];
-	XCTAssertTrue([close waitForNonExistenceWithTimeout:5]);
+	for (int i = 0; i < 10 && ql.exists; i++) {
+		if ([close waitForExistenceWithTimeout:3])
+			[close tap];
+		else if (ql.exists)
+			[[ql coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+		[ql waitForNonExistenceWithTimeout:2];
+	}
+	XCTAssertFalse(ql.exists);
 	// back in the note, no keyboard brought up by the tap
 	XCTAssertTrue([[self element:@"editor"] waitForExistenceWithTimeout:5]);
 	XCTAssertTrue(picture.exists);
