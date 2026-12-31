@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <time.h>
 
 #include "md/md.h"
@@ -1023,6 +1024,159 @@ TEST(test_fuzz_mutate) {
 	free(buf);
 }
 
+// everything a parse gives, as bytes to compare
+static void snapshot(const brs_md_t *m, brs_buf_t *out) {
+	size_t n;
+	const struct brs_md_span_t *spans = brs_md_spans(m, &n);
+	CHECK_OK(brs_buf_append(out, spans, n * sizeof *spans));
+	CHECK_OK(brs_buf_append(out, "|T", 2));
+	const struct brs_md_task_t *tasks = brs_md_tasks(m, &n);
+	for (size_t i = 0; i < n; i++) {
+		const uint32_t t[2] = {tasks[i].pos, tasks[i].checked};
+		CHECK_OK(brs_buf_append(out, t, sizeof t));
+	}
+	CHECK_OK(brs_buf_append(out, "|R", 2));
+	const struct brs_md_blob_ref_t *refs = brs_md_blob_refs(m, &n);
+	for (size_t i = 0; i < n; i++) {
+		const uint32_t r[3] = {refs[i].start, refs[i].end, refs[i].image};
+		CHECK_OK(brs_buf_append(out, r, sizeof r));
+		CHECK_OK(brs_buf_append(out, refs[i].id, sizeof refs[i].id));
+	}
+	CHECK_OK(brs_buf_append(out, "|C", 2));
+	const struct brs_md_conceal_t *conceal = brs_md_conceal(m, &n);
+	for (size_t i = 0; i < n; i++) {
+		const uint32_t c[5] = {conceal[i].start, conceal[i].end, conceal[i].keep_start, conceal[i].keep_end, (uint32_t)conceal[i].kind};
+		CHECK_OK(brs_buf_append(out, c, sizeof c));
+	}
+	CHECK_OK(brs_buf_append(out, "|t", 2));
+	CHECK_OK(brs_md_title(m, out));
+	CHECK_OK(brs_buf_append(out, "|p", 2));
+	CHECK_OK(brs_md_plain(m, out));
+	CHECK_OK(brs_buf_append(out, "|g", 2));
+	CHECK_OK(brs_md_tags(m, out, &n));
+	CHECK_OK(brs_buf_append(out, "|b", 2));
+	CHECK_OK(brs_md_blobs(m, out, &n));
+}
+
+// a parser that has parsed other texts before (it keeps what it can of the last parse: the
+// block tree, the trees of the paragraphs that did not change) gives what a new one gives
+static bool same_as_fresh(brs_md_t *kept, const char *text, size_t len) {
+	brs_md_t *fresh = brs_md_new();
+	if (!fresh)
+		return false;
+	const int rc_kept = brs_md_parse(kept, text, len), rc_fresh = brs_md_parse(fresh, text, len);
+	brs_buf_t a = BRS_BUF_INIT, b = BRS_BUF_INIT;
+	if (rc_kept >= 0)
+		snapshot(kept, &a);
+	if (rc_fresh >= 0)
+		snapshot(fresh, &b);
+	const bool same = rc_kept == rc_fresh && a.len == b.len && (!a.len || !memcmp(a.data, b.data, a.len));
+	brs_buf_free(&a);
+	brs_buf_free(&b);
+	brs_md_free(fresh);
+	return same;
+}
+
+static void dump_text(const char *what, const char *text, size_t len) {
+	fprintf(stderr, "  %s (%zu bytes): \"", what, len);
+	for (size_t i = 0; i < len; i++) {
+		const unsigned char ch = (unsigned char)text[i];
+		if (ch == '\n')
+			fputs("\\n", stderr);
+		else if (ch == '\r')
+			fputs("\\r", stderr);
+		else if (ch == '"' || ch == '\\')
+			fprintf(stderr, "\\%c", ch);
+		else if (ch < 0x20 || ch == 0x7f)
+			fprintf(stderr, "\\x%02x", ch);
+		else
+			fputc(ch, stderr);
+	}
+	fputs("\"\n", stderr);
+}
+
+// as a note is typed and edited: small changes anywhere in a text, each parsed by the same parser
+TEST(test_incremental_edits) {
+	const uint64_t seed = test_seed(0x696e6372656d21ULL);
+	uint64_t rng		= seed;
+	const size_t base	= strlen(SAMPLE);
+	const size_t cap	= 4 * base + 4096;
+	char *buf = malloc(cap), *before = malloc(cap);
+	brs_md_t *kept = brs_md_new();
+	CHECK(buf && before && kept);
+	size_t len = 0;
+	// BRS_TEST_EDITS: more of them for a long run
+	const char *more = getenv("BRS_TEST_EDITS");
+	const int edits	 = more ? atoi(more) : 2000;
+	for (int iter = 0; iter < edits; iter++) {
+		if (iter % 300 == 0) {
+			// another note in the same parser: the sample, a random text, or nothing
+			const uint64_t kind = test_rand(&rng) % 3;
+			len					= 0;
+			if (kind == 0) {
+				len = base;
+				memcpy(buf, SAMPLE, base);
+			} else if (kind == 1) {
+				const size_t target = test_rand(&rng) % 900;
+				while (len < target)
+					len += test_rand(&rng) % 8 ? piece(&rng, buf + len) : random_cp(&rng, buf + len);
+			}
+			CHECK(same_as_fresh(kept, buf, len));
+		}
+		const size_t before_len = len;
+		memcpy(before, buf, len);
+		size_t at = len ? test_rand(&rng) % (len + 1) : 0;
+		// near the last edit most of the time, as typing is
+		while (at < len && ((uint8_t)buf[at] & 0xc0) == 0x80)
+			at++;
+		const uint64_t op = test_rand(&rng) % 8;
+		if (op < 2 && at < len) {
+			// delete a character or a short run
+			const size_t r = op ? 1 + test_rand(&rng) % 12 : 1;
+			size_t end	   = MIN(len, at + r);
+			while (end < len && ((uint8_t)buf[end] & 0xc0) == 0x80)
+				end++;
+			memmove(buf + at, buf + end, len - end);
+			len -= end - at;
+		} else if (len + 64 < cap) {
+			// type a piece of markup, a line break or a character
+			char p[64];
+			const size_t n = op < 6 ? piece(&rng, p) : op == 6 ? (p[0] = '\n', (size_t)1) : random_cp(&rng, p);
+			memmove(buf + at + n, buf + at, len - at);
+			memcpy(buf + at, p, n);
+			len += n;
+		}
+		if (len > 3 * base)
+			len = base;
+		if (!same_as_fresh(kept, buf, len)) {
+			fprintf(stderr, "  seed 0x%llx iteration %d: the parser that had parsed the text before gives another result\n",
+					(unsigned long long)seed, iter);
+			dump_text("before", before, before_len);
+			dump_text("after", buf, len);
+			CHECK(false);
+			break;
+		}
+	}
+	// a parser told to keep nothing (one that parses unrelated notes in turn) gives the same
+	brs_md_t *plain = brs_md_new();
+	CHECK(plain != NULL);
+	brs_md_set_reuse(plain, false);
+	for (int k = 0; k < 3; k++) {
+		CHECK(same_as_fresh(plain, SAMPLE, base - (size_t)k * 7));
+		CHECK(same_as_fresh(plain, "# a\n\n*b* `c`\n", 14));
+	}
+	// and one told so after it has parsed
+	brs_md_set_reuse(kept, false);
+	CHECK(same_as_fresh(kept, SAMPLE, base));
+	brs_md_set_reuse(kept, true);
+	CHECK(same_as_fresh(kept, SAMPLE, base - 3));
+	CHECK(same_as_fresh(kept, SAMPLE, base));
+	brs_md_free(plain);
+	brs_md_free(kept);
+	free(buf);
+	free(before);
+}
+
 
 /* =========================================================
  * performance: a realistic 100 KB note (printed, not asserted)
@@ -1089,6 +1243,7 @@ int main(void) {
 	RUN(test_long_line);
 	RUN(test_fuzz_random);
 	RUN(test_fuzz_mutate);
+	RUN(test_incremental_edits);
 	RUN(test_perf);
 	brs_md_free(M);
 	return test_summary();

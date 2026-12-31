@@ -661,6 +661,9 @@ int brs_store_open(const struct brs_store_cfg_t *cfg, brs_store_t **out) {
 	s->wall_ms	 = cfg->wall_ms;
 	s->clock_arg = cfg->clock_arg;
 	int rc		 = (s->md = brs_md_new()) ? BRS_OK : BRS_ERR_NOMEM;
+	// it parses one note after another (a sync, an import): none is a change of the last
+	if (rc >= 0)
+		brs_md_set_reuse(s->md, false);
 	if (rc >= 0)
 		rc = blob_dirs(s, cfg);
 	if (rc >= 0)

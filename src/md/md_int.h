@@ -130,6 +130,19 @@ struct md_isyms {
 	TSSymbol bang;
 };
 
+// a piece of inline content parsed before (see parse_ranges() in tree.c): its ranges and bytes
+// (the key), the tree tree-sitter made of them, and where its first range began then
+struct md_piece {
+	uint64_t hash;
+	uint8_t *key;
+	uint32_t key_len;
+	uint32_t base;
+	TSTree *tree;
+};
+// the most pieces kept from one parse to the next (a note of that many paragraphs is far beyond
+// what one types in)
+#define MD_PIECES_MAX 8192
+
 struct brs_md_t {
 	TSParser *block;
 	TSParser *inl;
@@ -160,6 +173,18 @@ struct brs_md_t {
 	MD_VEC(struct brs_md_conceal_t) conceal;
 	struct md_ranges runs;
 
+	// what the last parse left for the next: tree-sitter is nine tenths of a parse, and a note
+	// typed in is the note it was a key ago but for a few bytes. The block tree and the text it was
+	// made from (the next one is parsed as an edit of it), and the trees of the inline pieces
+	// (kept: the last parse's, found by their content through index; made: this parse's)
+	bool no_reuse; // brs_md_set_reuse(): nothing is kept
+	TSTree *btree;
+	brs_buf_t btext;
+	MD_VEC(struct md_piece) kept;
+	MD_VEC(struct md_piece) made;
+	MD_VEC(uint32_t) index;
+	brs_buf_t key;
+
 	// scratch
 	MD_VEC(uint32_t) bounds;
 	MD_VEC(uint32_t) stack;
@@ -170,6 +195,8 @@ struct brs_md_t {
 
 // the block pass: block spans, then the inline pass over every inline node
 int md_tree_parse(brs_md_t *m);
+// forgets what was kept of the last parse
+void md_tree_forget(brs_md_t *m);
 // sorted, merged copies of hidden and opaque; bounds = every span start and end, sorted
 int md_prepare_scan(brs_md_t *m);
 // bare URLs, then tags: URL and TAG spans, tag ranges, more opaque ranges

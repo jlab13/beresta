@@ -202,6 +202,12 @@ brs_md_t *brs_md_new(void) {
 	return m;
 }
 
+void brs_md_set_reuse(brs_md_t *m, bool reuse) {
+	m->no_reuse = !reuse;
+	if (!reuse)
+		md_tree_forget(m);
+}
+
 void brs_md_free(brs_md_t *m) {
 	if (!m)
 		return;
@@ -209,6 +215,12 @@ void brs_md_free(brs_md_t *m) {
 		ts_parser_delete(m->block);
 	if (m->inl)
 		ts_parser_delete(m->inl);
+	md_tree_forget(m);
+	free(m->kept.v);
+	free(m->made.v);
+	free(m->index.v);
+	brs_buf_free(&m->btext);
+	brs_buf_free(&m->key);
 	brs_buf_free(&m->text);
 	free(m->raw.v);
 	free(m->spans.v);

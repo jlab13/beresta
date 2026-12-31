@@ -571,14 +571,141 @@ static uint32_t cut_at(const struct ctx *c, uint32_t a, uint32_t lim) {
 	return i;
 }
 
+/* =========================================================
+ * what one parse leaves for the next
+ * ========================================================= */
+
+static uint64_t fnv1a(const uint8_t *s, size_t len) {
+	uint64_t h = 1469598103934665603ull;
+	for (size_t i = 0; i < len; i++)
+		h = (h ^ s[i]) * 1099511628211ull;
+	return h;
+}
+
+static void piece_free(struct md_piece *p) {
+	if (p->tree)
+		ts_tree_delete(p->tree);
+	free(p->key);
+	*p = (struct md_piece){0};
+}
+
+void md_tree_forget(brs_md_t *m) {
+	if (m->btree)
+		ts_tree_delete(m->btree);
+	m->btree = NULL;
+	brs_buf_reset(&m->btext);
+	for (size_t i = 0; i < m->kept.n; i++)
+		piece_free(&m->kept.v[i]);
+	for (size_t i = 0; i < m->made.n; i++)
+		piece_free(&m->made.v[i]);
+	m->kept.n = m->made.n = m->index.n = 0;
+}
+
+// before the inline pass: the pieces of the last parse can be found by their content
+static int pieces_begin(brs_md_t *m) {
+	m->made.n	= 0;
+	size_t size = 16;
+	while (size < 2 * m->kept.n)
+		size *= 2;
+	m->index.n = 0;
+	BRS_TRY(MD_RESERVE(&m->index, size));
+	m->index.n = size;
+	memset(m->index.v, 0, size * sizeof *m->index.v);
+	for (size_t i = 0; i < m->kept.n; i++) {
+		size_t at = m->kept.v[i].hash & (size - 1);
+		while (m->index.v[at])
+			at = (at + 1) & (size - 1);
+		m->index.v[at] = (uint32_t)i + 1;
+	}
+	return BRS_OK;
+}
+
+// after it: what this parse made (or took over) is kept, the rest of the last parse's goes
+static void pieces_end(brs_md_t *m) {
+	for (size_t i = 0; i < m->kept.n; i++)
+		piece_free(&m->kept.v[i]);
+	m->kept.n = 0;
+	// made becomes kept
+	struct md_piece *v = m->kept.v;
+	const size_t cap   = m->kept.cap;
+	m->kept.v		   = m->made.v;
+	m->kept.n		   = m->made.n;
+	m->kept.cap		   = m->made.cap;
+	m->made.v		   = v;
+	m->made.n		   = 0;
+	m->made.cap		   = cap;
+}
+
+// the piece of the last parse with this key, taken out of it; tree NULL if there is none
+static struct md_piece piece_take(brs_md_t *m, uint64_t hash, const uint8_t *key, size_t key_len) {
+	const size_t size = m->index.n;
+	for (size_t at = hash & (size - 1); m->index.v[at]; at = (at + 1) & (size - 1)) {
+		struct md_piece *p = &m->kept.v[m->index.v[at] - 1];
+		if (p->tree && p->hash == hash && p->key_len == key_len && !memcmp(p->key, key, key_len)) {
+			const struct md_piece taken = *p;
+			// the slot stays in the index (others were put after it): an empty piece matches nothing
+			*p = (struct md_piece){0};
+			return taken;
+		}
+	}
+	return (struct md_piece){0};
+}
+
+// the ranges of a piece from where the first begins, then their bytes: equal keys parse to the
+// same tree but for where it stands (the inline grammar sees nothing outside its ranges)
+static int piece_key(struct ctx *c, const TSRange *r, size_t n, brs_buf_t *key) {
+	brs_buf_reset(key);
+	const uint32_t base = r[0].start_byte;
+	for (size_t i = 0; i < n; i++) {
+		const uint32_t rel[2] = {r[i].start_byte - base, r[i].end_byte - base};
+		BRS_TRY(brs_buf_append(key, rel, sizeof rel));
+	}
+	for (size_t i = 0; i < n; i++)
+		BRS_TRY(brs_buf_append(key, c->s + r[i].start_byte, r[i].end_byte - r[i].start_byte));
+	return BRS_OK;
+}
+
+// a tree made when its piece began at from stands at to: bytes put in or taken out before it
+static void tree_move(TSTree *tree, uint32_t from, uint32_t to) {
+	const TSPoint zero = {0, 0};
+	TSInputEdit e	   = {.start_point = zero, .old_end_point = zero, .new_end_point = zero};
+	if (to > from)
+		e.new_end_byte = to - from;
+	else
+		e.old_end_byte = from - to;
+	ts_tree_edit(tree, &e);
+}
+
 static int parse_ranges(struct ctx *c, const TSRange *r, size_t n) {
-	if (!n || !ts_parser_set_included_ranges(c->m->inl, r, (uint32_t)n))
+	if (!n)
 		return BRS_OK;
-	TSTree *tree = ts_parser_parse_string(c->m->inl, NULL, (const char *)c->s, c->len);
-	if (!tree)
-		return BRS_ERR_NOMEM;
-	const int rc = walk_inline(c, ts_tree_root_node(tree));
-	ts_tree_delete(tree);
+	brs_md_t *m = c->m;
+	BRS_TRY(piece_key(c, r, n, &m->key));
+	const uint64_t hash = fnv1a(m->key.data, m->key.len);
+	const uint32_t base = r[0].start_byte;
+	struct md_piece p	= piece_take(m, hash, m->key.data, m->key.len);
+	if (p.tree) {
+		if (p.base != base)
+			tree_move(p.tree, p.base, base);
+	} else {
+		if (!ts_parser_set_included_ranges(m->inl, r, (uint32_t)n))
+			return BRS_OK;
+		p.tree = ts_parser_parse_string(m->inl, NULL, (const char *)c->s, c->len);
+		if (!p.tree)
+			return BRS_ERR_NOMEM;
+		p.hash = hash;
+		// kept for the next parse if there is room and memory for its key
+		if (!m->no_reuse && m->made.n < MD_PIECES_MAX && (p.key = malloc(m->key.len ? m->key.len : 1))) {
+			memcpy(p.key, m->key.data, m->key.len);
+			p.key_len = (uint32_t)m->key.len;
+		}
+	}
+	p.base		 = base;
+	const int rc = walk_inline(c, ts_tree_root_node(p.tree));
+	if (p.key && MD_RESERVE(&m->made, 1) == BRS_OK)
+		m->made.v[m->made.n++] = p;
+	else
+		piece_free(&p);
 	return rc;
 }
 
@@ -1008,6 +1135,46 @@ done:
 	return rc;
 }
 
+// where byte to is, counted from byte from at point p
+static TSPoint point_from(const uint8_t *s, uint32_t from, TSPoint p, uint32_t to) {
+	for (uint32_t i = from; i < to; i++) {
+		if (s[i] == '\n') {
+			p.row++;
+			p.column = 0;
+		} else
+			p.column++;
+	}
+	return p;
+}
+
+// the block tree of s: the last one edited where the text differs from the last text, so that
+// tree-sitter parses anew only what the change reaches; NULL if there is no memory
+static TSTree *block_tree(brs_md_t *m, const uint8_t *s, uint32_t len) {
+	ts_parser_set_included_ranges(m->block, NULL, 0);
+	TSTree *old = m->btree;
+	m->btree	= NULL;
+	if (old) {
+		const uint8_t *o	= m->btext.data;
+		const uint32_t olen = (uint32_t)m->btext.len, most = MIN(olen, len);
+		uint32_t pre = 0, suf = 0;
+		while (pre < most && o[pre] == s[pre])
+			pre++;
+		while (suf < most - pre && o[olen - 1 - suf] == s[len - 1 - suf])
+			suf++;
+		if (pre == olen && olen == len)
+			return old; // the same text
+		TSInputEdit e	= {.start_byte = pre, .old_end_byte = olen - suf, .new_end_byte = len - suf};
+		e.start_point	= point_from(s, 0, (TSPoint){0, 0}, pre);
+		e.old_end_point = point_from(o, pre, e.start_point, e.old_end_byte);
+		e.new_end_point = point_from(s, pre, e.start_point, e.new_end_byte);
+		ts_tree_edit(old, &e);
+	}
+	TSTree *tree = ts_parser_parse_string(m->block, old, (const char *)s, len);
+	if (old)
+		ts_tree_delete(old);
+	return tree;
+}
+
 int md_tree_parse(brs_md_t *m) {
 	struct ctx c = {.m = m, .s = m->text.data, .len = (uint32_t)m->text.len};
 	// the block grammar wants a line break at the end: a text of just "# Title" parses as an
@@ -1018,12 +1185,17 @@ int md_tree_parse(brs_md_t *m) {
 		m->text.data[c.len] = '\n';
 		c.len++;
 	}
-	ts_parser_set_included_ranges(m->block, NULL, 0);
-	TSTree *tree = ts_parser_parse_string(m->block, NULL, (const char *)c.s, c.len);
-	if (!tree) {
+	TSTree *tree = block_tree(m, c.s, c.len);
+	// kept for the next parse, with the text it is the tree of
+	brs_buf_reset(&m->btext);
+	if (!tree || brs_buf_append(&m->btext, c.s, c.len) < 0 || pieces_begin(m) < 0) {
+		if (tree)
+			ts_tree_delete(tree);
+		md_tree_forget(m);
 		m->text.data[m->text.len] = 0;
 		return BRS_ERR_NOMEM;
 	}
+	m->btree		  = tree;
 	const TSNode root = ts_tree_root_node(tree);
 	c.aux			  = ts_tree_cursor_new(root);
 	c.icur			  = ts_tree_cursor_new(root);
@@ -1032,7 +1204,10 @@ int md_tree_parse(brs_md_t *m) {
 		rc = walk_block(&c, root);
 	ts_tree_cursor_delete(&c.aux);
 	ts_tree_cursor_delete(&c.icur);
-	ts_tree_delete(tree);
+	pieces_end(m);
+	// a parse that failed leaves nothing to build on
+	if (rc < 0 || m->no_reuse)
+		md_tree_forget(m);
 	m->text.data[m->text.len] = 0;
 	return rc;
 }

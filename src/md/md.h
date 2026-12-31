@@ -77,6 +77,11 @@ void brs_md_free(brs_md_t *m);
 // the caller may free it). BRS_ERR_INVALID if the text is not valid UTF-8, BRS_ERR_RANGE from
 // 4 GiB; after an error the results are empty
 int brs_md_parse(brs_md_t *m, const char *utf8, size_t len);
+// a parser remembers its last parse and parses the next text as a change of the last one: a note
+// that is typed in costs a fraction of a whole parse at each key (the results are the same). One
+// that parses unrelated texts in turn (the notes of a sync) turns that off: nothing to gain, and
+// the memory of the last one would stay. On by default
+void brs_md_set_reuse(brs_md_t *m, bool reuse);
 
 // style spans, sorted by start, then by end descending (outer before inner; of two spans with
 // the same range the more general kind first: LIST_MARKER before its MARKER); spans nest or are
