@@ -46,6 +46,8 @@ static const char *const tag_names[BERESTA_STYLE_N] = {
 		"clear",
 		"bullet",
 		"dash",
+		"code-top",
+		"code-bottom",
 		"collapsed",
 		"hidden",
 };
@@ -185,6 +187,10 @@ static void retune(BerestaEditorStyle *self) {
 	g_object_set(t[BERESTA_STYLE_TASK], "foreground-rgba", &clear, NULL);
 	g_object_set(t[BERESTA_STYLE_TASK_CHECKED], "foreground-rgba", &clear, NULL);
 	g_object_set(t[BERESTA_STYLE_CLEAR], "foreground-rgba", &clear, NULL);
+	// with what a line of code has above and below its letters, about the 12 of the sides
+	const int pad = (int)round(0.55 * s);
+	g_object_set(t[BERESTA_STYLE_CODE_TOP], "pixels-above-lines", pad, NULL);
+	g_object_set(t[BERESTA_STYLE_CODE_BOTTOM], "pixels-below-lines", pad + (int)round(0.15 * s), NULL);
 	g_object_set(t[BERESTA_STYLE_COLLAPSED], "foreground-rgba", &clear, "size-points", 1.0, "line-height", 1.0, "pixels-above-lines", 0,
 			"pixels-below-lines", 0, NULL);
 	g_object_set(t[BERESTA_STYLE_HIDDEN], "invisible", TRUE, NULL);
@@ -597,6 +603,54 @@ static void pad_cells(BerestaEditorStyle *self, guint64 *want, const gunichar *t
 	}
 }
 
+static gboolean is_fence(const gunichar *text, int a, int b) {
+	while (a < b && (text[a] == ' ' || text[a] == '\t'))
+		a++;
+	return a + 2 < b && (text[a] == '`' || text[a] == '~') && text[a + 1] == text[a] && text[a + 2] == text[a];
+}
+
+// a block of code without its fence lines: its first and last line shown get the room the
+// fences gave it (the fill would end at the letters). One that shows its fences (an empty block,
+// docs/ui.md §5.1) has them still
+static void pad_code_blocks(guint64 *want, const gunichar *text, int len) {
+	const guint64 code = BIT(BERESTA_STYLE_CODE_BLOCK), hidden = BIT(BERESTA_STYLE_HIDDEN);
+	for (int a = 0; a < len;) {
+		if (!(want[a] & code)) {
+			a++;
+			continue;
+		}
+		int b = a;
+		while (b < len && (want[b] & code))
+			b++;
+		// the lines of the block that are laid out: [first, first_end) and [last, last_end)
+		int first = -1, first_end = -1, last = -1, last_end = -1;
+		for (int ls = a; ls < b;) {
+			int le = ls;
+			while (le < b && text[le] != '\n')
+				le++;
+			gboolean shown = le < b && !(want[le] & hidden);
+			for (int k = ls; k < le && !shown; k++)
+				shown = !(want[k] & hidden);
+			if (shown) {
+				if (first < 0) {
+					first	  = ls;
+					first_end = le;
+				}
+				last	 = ls;
+				last_end = le;
+			}
+			ls = le + 1;
+		}
+		if (first >= 0 && !is_fence(text, first, first_end))
+			for (int k = first; k <= first_end && k < b; k++)
+				want[k] |= BIT(BERESTA_STYLE_CODE_TOP);
+		if (last >= 0 && !is_fence(text, last, last_end))
+			for (int k = last; k <= last_end && k < b; k++)
+				want[k] |= BIT(BERESTA_STYLE_CODE_BOTTOM);
+		a = b;
+	}
+}
+
 static void hide(BerestaEditorStyle *self, guint64 *want, const gunichar *text, int len, const struct brs_concealed_t *hidden, size_t n) {
 	guint8 *line = g_new0(guint8, (gsize)len);
 	for (size_t i = 0; i < n; i++) {
@@ -610,6 +664,7 @@ static void hide(BerestaEditorStyle *self, guint64 *want, const gunichar *text, 
 	}
 	pad_cells(self, want, text, len);
 	hide_lines(want, line, text, len);
+	pad_code_blocks(want, text, len);
 	g_free(line);
 	for (size_t i = 0; i < n; i++) {
 		const int a = (int)MIN(hidden[i].start, (size_t)len), b = (int)MIN(hidden[i].end, (size_t)len);

@@ -56,9 +56,13 @@ typedef enum {
 	BERESTA_STYLE_TASK,			// "[ ]": transparent, a ring drawn over it
 	BERESTA_STYLE_TASK_CHECKED, // "[x]": transparent, a ticked circle drawn over it
 	// the formatted view (docs/ui.md §5.1)
-	BERESTA_STYLE_CLEAR,	 // laid out, not seen: table pipes, rules, boxes (lines and circles are drawn over them)
-	BERESTA_STYLE_BULLET,	 // a list marker and the white space after it: "•" drawn in its place
-	BERESTA_STYLE_DASH,		 // the same with "–"
+	BERESTA_STYLE_CLEAR,  // laid out, not seen: table pipes, rules, boxes (lines and circles are drawn over them)
+	BERESTA_STYLE_BULLET, // a list marker and the white space after it: "•" drawn in its place
+	BERESTA_STYLE_DASH,	  // the same with "–"
+	// the first and the last line shown of a block of code whose fences are hidden: room above
+	// and below, as its sides have (the fence lines gave it while they were seen)
+	BERESTA_STYLE_CODE_TOP,
+	BERESTA_STYLE_CODE_BOTTOM,
 	BERESTA_STYLE_COLLAPSED, // a hidden line that ends the text: next to no height
 	BERESTA_STYLE_HIDDEN,	 // not laid out at all
 	BERESTA_STYLE_N

@@ -824,6 +824,48 @@ static void test_formatted_view(void) {
 	fixture_free(f);
 }
 
+// a block of code without its fence lines has room above its first line and below its last
+static void test_formatted_code_block(void) {
+	Fixture *f = fixture_new("before\n\n```c\nint x;\nint y;\n```\n\n```\none\n```\n\n```\n```\n\nafter");
+	set_formatted(TRUE);
+	test_spin(20);
+	const int x = at(f, "int x;"), y = at(f, "int y;"), one = at(f, "one");
+	g_assert_true(has_style(f, x, "code-top") && !has_style(f, x, "code-bottom"));
+	g_assert_true(has_style(f, y, "code-bottom") && !has_style(f, y, "code-top"));
+	// a block of one line has both
+	g_assert_true(has_style(f, one, "code-top") && has_style(f, one, "code-bottom"));
+	g_assert_false(has_style(f, 0, "code-top") || has_style(f, at(f, "after"), "code-bottom"));
+	// the room is there: the first line of code is taller than the second by it
+	GtkTextIter ix, iy;
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &ix, x);
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &iy, y);
+	int hx = 0, hy = 0, cx = 0, cy = 0;
+	gtk_text_view_get_line_yrange(f->view, &ix, &cx, &hx);
+	gtk_text_view_get_line_yrange(f->view, &iy, &cy, &hy);
+	g_assert_cmpint(hx, >, 0);
+	g_assert_cmpint(hx, ==, hy); // one above the first, one below the last
+	GtkTextIter iz;
+	gtk_text_buffer_get_iter_at_offset(f->buffer, &iz, one);
+	int hz = 0;
+	gtk_text_view_get_line_yrange(f->view, &iz, &cx, &hz);
+	g_assert_cmpint(hz, >, hx);
+	// an empty block shows its fences, which are its room
+	const int empty = at(f, "```\n```\n\nafter");
+	g_assert_false(has_style(f, empty, "hidden"));
+	g_assert_false(has_style(f, empty, "code-top") || has_style(f, empty + 4, "code-bottom"));
+	// a line typed at the end takes the room below from the line before it
+	place_caret(f, y + 6);
+	type(f, "\nint z;");
+	test_spin(20);
+	g_assert_false(has_style(f, y, "code-bottom"));
+	g_assert_true(has_style(f, at(f, "int z;"), "code-bottom"));
+	// the source: the fence lines are seen again, no room of their own
+	set_formatted(FALSE);
+	test_spin(20);
+	g_assert_false(has_style(f, x, "code-top") || has_style(f, at(f, "int z;"), "code-bottom"));
+	fixture_free(f);
+}
+
 static void test_formatted_up_and_down(void) {
 	const char *text = "# Title\n\ntext\n\n## Sub\n### Third\n\nend";
 	Fixture *f		 = formatted_new(text);
@@ -1438,6 +1480,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/editor/link-targets", test_link_targets);
 	g_test_add_func("/editor/find-and-replace", test_find_and_replace);
 	g_test_add_func("/editor/formatted-view", test_formatted_view);
+	g_test_add_func("/editor/formatted-code-block", test_formatted_code_block);
 	g_test_add_func("/editor/formatted-up-and-down", test_formatted_up_and_down);
 	g_test_add_func("/editor/formatted-edits", test_formatted_edits);
 	g_test_add_func("/editor/formatted-copy", test_formatted_copy);
