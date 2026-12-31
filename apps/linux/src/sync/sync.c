@@ -217,13 +217,16 @@ static void on_toplevels_changed(GListModel *tops, guint pos, guint removed, gui
 /* ==== the relay ==== */
 
 static void relay_connected(BerestaSync *self) {
-	// the network is back: no need to wait for the retry
+	// pokes may have been missed while it was away
+	unsigned flags = BERESTA_SYNC_PULL_FLAGS;
+	// the network is back: no need to wait for the retry, and what it was to ask for is asked now
+	// (the push of the round that failed: the edits made offline)
 	if (self->retry_timer) {
 		g_clear_handle_id(&self->retry_timer, g_source_remove);
 		self->retry_ms = 0;
+		flags |= self->retry_flags;
 	}
-	// pokes may have been missed while it was away
-	request_round(self, BERESTA_SYNC_PULL_FLAGS, TRUE);
+	request_round(self, flags, TRUE);
 }
 
 static gboolean poke_idle(gpointer data) {
@@ -234,7 +237,7 @@ static gboolean poke_idle(gpointer data) {
 	if (!poke->from)
 		relay_connected(self);
 	else if (!g_str_equal(poke->from, self->tag)) // not our own
-		request_round(self, BERESTA_SYNC_PULL_FLAGS, TRUE);
+		beresta_sync_poked(self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -392,7 +395,10 @@ static void begin_round(BerestaSync *self, unsigned flags) {
 	if (!lib)
 		return;
 	g_clear_handle_id(&self->retry_timer, g_source_remove);
-	g_clear_handle_id(&self->edit_timer, g_source_remove);
+	// a round that pushes takes the edits along; one that only pulls (a poke) leaves their round
+	// to come, or they would wait for the next poll
+	if (flags & BRS_SYNC_PUSH)
+		g_clear_handle_id(&self->edit_timer, g_source_remove);
 	flags	= beresta_sync_round_flags(flags, g_settings_get_int64(self->settings, "last-compact"), now_ms());
 	Wake *w = g_atomic_rc_box_new0(Wake);
 	g_weak_ref_init(&w->sync, self);
@@ -407,8 +413,13 @@ static void begin_round(BerestaSync *self, unsigned flags) {
 
 static void request_round(BerestaSync *self, unsigned flags, gboolean automatic) {
 	// automatic rounds wait while an error waits for the user, or for the retry after a failure
-	if (!self->started || !self->storage || (automatic && (self->blocked || self->retry_timer)))
+	if (!self->started || !self->storage || (automatic && self->blocked))
 		return;
+	if (automatic && self->retry_timer) {
+		// the retry asks for it too (a retry of a poke's round would not push an edit)
+		self->retry_flags |= flags;
+		return;
+	}
 	if (self->running) {
 		// one more round after this one, with what both asked for
 		self->pending |= flags;
@@ -574,6 +585,8 @@ BerestaSync *beresta_sync_new(BerestaLibrary *library) { return beresta_sync_new
 
 
 /* ==== the API ==== */
+
+void beresta_sync_poked(BerestaSync *self) { request_round(self, BERESTA_SYNC_PULL_FLAGS, TRUE); }
 
 void beresta_sync_now(BerestaSync *self) {
 	self->blocked  = FALSE;

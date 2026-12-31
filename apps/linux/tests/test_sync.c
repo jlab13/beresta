@@ -417,6 +417,48 @@ static void test_two_libraries(void) {
 	test_lib_free(t);
 }
 
+// a poke of another device's write starts a round that only pulls: the round of an edit made just
+// before still comes (it used to be dropped, and the edit waited for the next poll)
+static void test_poke_keeps_the_push(void) {
+	static const BerestaSyncSchedule rare = {.edit = 300, .active = 600000, .background = 600000, .first_retry = 100, .max_retry = 400};
+	TestLib *t							  = test_lib_new();
+	g_autofree char *store				  = g_build_filename(t->dir, "store", NULL);
+	g_autoptr(GSettings) gs_a			  = settings_at("poke-a");
+	g_autoptr(GSettings) gs_b			  = settings_at("poke-b");
+	g_autoptr(BerestaStorageSettings) dir = folder(store);
+	g_autoptr(GError) error				  = NULL;
+	g_assert_true(beresta_storage_settings_save(dir, gs_a, &error));
+	g_assert_true(beresta_storage_settings_save(dir, gs_b, &error));
+	Side a	 = {.library = t->library};
+	Side b	 = {.library = open_with(t->dir, "other.db", beresta_library_get_key(t->library))};
+	a.sync	 = beresta_sync_new_full(a.library, gs_a, &rare);
+	a.rounds = 1;
+	g_assert_true(test_wait_until(rounds_done, &a, 10000));
+	b.sync	 = beresta_sync_new_full(b.library, gs_b, &rare);
+	b.rounds = 1;
+	g_assert_true(test_wait_until(rounds_done, &b, 10000));
+
+	g_autofree char *from_b = beresta_library_create_note(b.library, NULL, "# From B", &error);
+	g_assert_no_error(error);
+	beresta_library_note_edited(b.library);
+	beresta_sync_poked(b.sync);
+	g_assert_cmpint(beresta_sync_get_status(b.sync), ==, BERESTA_SYNC_RUNNING);
+	// the poke's round, then the edit's
+	b.rounds = 3;
+	g_assert_true(test_wait_until(rounds_done, &b, 10000));
+	beresta_sync_now(a.sync);
+	a.id = from_b;
+	g_assert_true(test_wait_until(has_note, &a, 10000));
+
+	beresta_sync_shutdown(b.sync);
+	beresta_sync_shutdown(a.sync);
+	g_object_unref(b.sync);
+	g_object_unref(a.sync);
+	beresta_library_close(b.library);
+	g_object_unref(b.library);
+	test_lib_free(t);
+}
+
 // a library with another key on the same storage: the user must act, no rounds by themselves
 static void test_wrong_key(void) {
 	TestLib *t							  = test_lib_new();
@@ -472,6 +514,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/sync/secrets", test_secrets);
 	g_test_add_func("/sync/pairing", test_pairing);
 	g_test_add_func("/sync/two-libraries", test_two_libraries);
+	g_test_add_func("/sync/poke-keeps-the-push", test_poke_keeps_the_push);
 	g_test_add_func("/sync/wrong-key", test_wrong_key);
 	return g_test_run();
 }

@@ -52,6 +52,8 @@ BerestaSync *beresta_sync_new_full(BerestaLibrary *library, GSettings *settings,
 void beresta_sync_shutdown(BerestaSync *self);
 // "Sync Now" (Ctrl+R); also after an error that waits for the user
 void beresta_sync_now(BerestaSync *self);
+// tests: as the relay's poke of another device's write (a round that only pulls)
+void beresta_sync_poked(BerestaSync *self);
 gboolean beresta_sync_get_can_sync_now(BerestaSync *self);
 BerestaSyncState beresta_sync_get_status(BerestaSync *self);
 // the error of the last round (domain BERESTA_ERROR, code a brs_err_t, a message about sync for
