@@ -258,6 +258,15 @@ TEST(test_entities) {
 	CHECK_EQ_STR(plain("&#0; &#xD800; &#x110000; &#128; &#151;"), "\xEF\xBF\xBD \xEF\xBF\xBD \xEF\xBF\xBD € —\n");
 	CHECK_EQ_STR(plain("&#x1F600;&#128512"), "😀😀\n");
 	CHECK_EQ_STR(md("<b>&lt;i&gt;</b>"), "**<i>**\n");
+	// the old ones without their semicolon, a letter right after them too
+	CHECK_EQ_STR(plain("subscript&ltT&gt(index: Int) -&gt T, MemoryLayout&ltT&gt.size"),
+			"subscript<T>(index: Int) -> T, MemoryLayout<T>.size\n");
+	CHECK_EQ_STR(plain("location=&quotrtsp://a/b&quot latency=0"), "location=\"rtsp://a/b\" latency=0\n");
+	CHECK_EQ_STR(plain("R&ampD &copy2020 &nbspx &regs &ltT; &ampere; &amp;lt"), "R&D ©2020  x ®s <T; &ere; &lt\n");
+	// only the old ones: the others need the semicolon
+	CHECK_EQ_STR(plain("&eacute &mdashx &euro"), "&eacute &mdashx &euro\n");
+	// in an attribute a name with letters after it, or before \"=\", is the address's own
+	CHECK_EQ_STR(md("<a href=\"https://e.org/?a=1&copy=2&ltx=3&amp;b=4&amp\">q</a>"), "[q](https://e.org/?a=1&copy=2&ltx=3&b=4&)\n");
 }
 
 TEST(test_dropped_content) {

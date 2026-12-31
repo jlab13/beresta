@@ -400,21 +400,23 @@ static size_t entity_at(const uint8_t *s, size_t n, bool attr, uint32_t *cp) {
 	}
 	while (i < n && i <= 32 && is_alnum(s[i]))
 		i++;
-	if (i == 1 || i > 32)
+	if (i == 1)
 		return 0;
-	if (i < n && s[i] == ';') {
-		*cp = entity_lookup(s + 1, i - 1);
-		return *cp ? i + 1 : 0;
-	}
-	// without the semicolon only the old ones, and in an attribute not before "=" (a query string)
+	if (i <= 32 && i < n && s[i] == ';' && (*cp = entity_lookup(s + 1, i - 1)))
+		return i + 1;
+	// without the semicolon only the old ones. In text one is read even with a letter right after
+	// it, as browsers do ("&ltT&gt" is "<T>": imported notes kept such code as "&ltT>"); in an
+	// attribute not then, nor before "=" (a query string)
 	static const char *const legacy[] = {"amp", "lt", "gt", "quot", "nbsp", "copy", "reg"};
-	if (attr && i < n && s[i] == '=')
-		return 0;
-	for (size_t k = 0; k < BRS_ARRAY_SIZE(legacy); k++)
-		if (strlen(legacy[k]) == i - 1 && !memcmp(s + 1, legacy[k], i - 1)) {
-			*cp = entity_lookup(s + 1, i - 1);
-			return i;
-		}
+	for (size_t k = 0; k < BRS_ARRAY_SIZE(legacy); k++) {
+		const size_t len = strlen(legacy[k]);
+		if (len > i - 1 || memcmp(s + 1, legacy[k], len))
+			continue;
+		if (attr && (len < i - 1 || (i < n && s[i] == '=')))
+			return 0;
+		*cp = entity_lookup(s + 1, len);
+		return len + 1;
+	}
 	return 0;
 }
 
