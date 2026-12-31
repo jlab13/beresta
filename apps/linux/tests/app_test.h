@@ -2,13 +2,16 @@
 #define BERESTA_TESTS_APP_TEST_H
 
 /* =========================================================
- * helpers of the app's tests (GTest, run by ctest on an Xvfb of their own (tests/xvfb.sh) with GSETTINGS_BACKEND=memory):
+ * helpers of the app's tests (GTest, run by ctest on a display of their own (tests/headless.sh) with GSETTINGS_BACKEND=memory):
  * a fresh library in a temporary directory, the main loop spun until something holds
  * ========================================================= */
 
 #include <adwaita.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#ifdef BERESTA_HAVE_SPELLING
+#include <libspelling.h>
+#endif
 
 #include "core/i18n.h"
 #include "core/keyring.h"
@@ -43,10 +46,20 @@ static inline GLogWriterOutput test_log_writer(GLogLevelFlags level, const GLogF
 // GTest and GTK; call first in main()
 static inline void test_init(int *argc, char ***argv) {
 	g_log_set_writer_func(test_log_writer, NULL, NULL);
+#ifdef BERESTA_HAVE_SPELLING
+	// the spelling checker looks for its dictionaries once, when first asked: asked here, before
+	// GTest makes warnings fatal. A backend installed without its library (libenchant's aspell
+	// plugin on Arch) warns of that, which is the machine's business, not a test's
+	spelling_init();
+	g_object_unref(spelling_provider_list_languages(spelling_provider_get_default()));
+#endif
 	g_test_init(argc, argv, NULL);
 	beresta_i18n_init();
 	gtk_init();
 	adw_init();
+	// no animations: on a display that draws frames (a compositor; Xvfb alone does not) a toast
+	// or a page would still be on its way out when the test looks at what replaced it
+	g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
 }
 
 static inline TestLib *test_lib_new(void) {

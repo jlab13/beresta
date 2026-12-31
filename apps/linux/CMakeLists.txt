@@ -129,10 +129,12 @@ target_compile_options(beresta-gtk PRIVATE ${APP_WARNINGS})
 target_link_libraries(beresta-gtk PRIVATE beresta_app)
 
 
-# ==== tests: GTest programs under Xvfb (tests/xvfb.sh; docs/design.md §14) ====
+# ==== tests: GTest programs on a display of their own (tests/headless.sh; docs/design.md §14) ====
 
 if(BRS_TESTS)
+  # Xvfb, or a headless Wayland compositor where there is no X server
   find_program(XVFB Xvfb)
+  find_program(SWAY sway)
   # GTK leaks by design at exit (caches, the display): LeakSanitizer would only list those
   set(APP_TEST_ENV
     "GSETTINGS_BACKEND=memory" "GSETTINGS_SCHEMA_DIR=${APP_DATA}" "BERESTA_LOCALEDIR=${APP_LOCALE}"
@@ -144,8 +146,8 @@ if(BRS_TESTS)
     target_compile_options(app_${name} PRIVATE ${APP_WARNINGS} -Wno-missing-prototypes)
     target_include_directories(app_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(app_${name} PRIVATE beresta_app)
-    if(XVFB)
-      add_test(NAME app_${name} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/xvfb.sh $<TARGET_FILE:app_${name}>)
+    if(XVFB OR SWAY)
+      add_test(NAME app_${name} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/headless.sh $<TARGET_FILE:app_${name}>)
     else()
       add_test(NAME app_${name} COMMAND app_${name})
     endif()
