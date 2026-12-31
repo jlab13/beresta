@@ -671,6 +671,60 @@ static void test_list_search(void) {
 	test_lib_free(t);
 }
 
+static GtkWidget *find_widget(GtkWidget *w, GType type) {
+	if (G_TYPE_CHECK_INSTANCE_TYPE(w, type))
+		return w;
+	for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+		GtkWidget *found = find_widget(c, type);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static gboolean two_listed(gpointer model) { return g_list_model_get_n_items(model) == 2; }
+
+// typing in the field: the query waits for a pause in the keys
+static void test_list_search_typed(void) {
+	TestLib *t				= test_lib_new();
+	g_autofree char *apple	= make_note(t, NULL, "# Apple\nfruit red");
+	g_autofree char *banana = make_note(t, NULL, "# Banana\nfruit yellow");
+	g_autofree char *cherry = make_note(t, NULL, "# Cherry\nberry red");
+	Heard heard				= {0};
+	BerestaNoteList *list	= list_new(t, &heard);
+	GListModel *model		= beresta_note_list_get_model(list);
+	GtkEditable *field		= GTK_EDITABLE(find_widget(GTK_WIDGET(list), GTK_TYPE_SEARCH_ENTRY));
+	g_assert_nonnull(field);
+
+	// letters one after another ask nothing; the pause asks once, for the whole word
+	gtk_editable_set_text(field, "f");
+	gtk_editable_set_text(field, "fr");
+	gtk_editable_set_text(field, "fruit");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	g_assert_true(test_wait_until(two_listed, model, 2000));
+	// an emptied field gives the source's list back at once
+	gtk_editable_set_text(field, "");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	// Return does not wait for the pause
+	gtk_editable_set_text(field, "berry");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 3);
+	g_signal_emit_by_name(field, "activate");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 1);
+	g_assert_cmpstr(beresta_note_list_get_primary(list), ==, cherry);
+	// a new note made before the pause is over: the search is cleared first, as always, and the
+	// pause that was running does not bring it back over the new note
+	gtk_editable_set_text(field, "");
+	gtk_editable_set_text(field, "yellow");
+	activate(list, "list", "new-note", NULL);
+	g_assert_cmpstr(gtk_editable_get_text(field), ==, "");
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 4);
+	test_spin(300);
+	g_assert_cmpuint(g_list_model_get_n_items(model), ==, 4);
+	g_assert_cmpstr(beresta_note_list_get_primary(list), ==, heard.created_id);
+	list_free(list, &heard);
+	test_lib_free(t);
+}
+
 static void test_list_order(void) {
 	set_order("title");
 	TestLib *t		   = test_lib_new();
@@ -939,6 +993,7 @@ int main(int argc, char **argv) {
 	g_test_add_func("/notelist/selection-rules", test_list_selection_rules);
 	g_test_add_func("/notelist/several", test_list_several);
 	g_test_add_func("/notelist/search", test_list_search);
+	g_test_add_func("/notelist/search-typed", test_list_search_typed);
 	g_test_add_func("/notelist/order", test_list_order);
 	g_test_add_func("/notelist/copy", test_list_copy);
 	g_test_add_func("/notelist/import-export", test_list_import_export);

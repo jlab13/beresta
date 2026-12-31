@@ -12,6 +12,9 @@
 
 // thumbnails kept in memory (attachment id -> texture)
 #define THUMB_CACHE 500
+// typing in the search field asks the core this long after its last key: each query builds the
+// list anew (docs/ui.md §4.4)
+#define SEARCH_DELAY_MS 120
 // thumbnails decoded at a time (each in a thread)
 #define THUMB_LOADS 4
 // rows kept for the view's next list items: it has about two hundred at a time
@@ -46,6 +49,7 @@ struct _BerestaNoteList {
 	AdwHeaderBar *header;
 	GtkWidget *delete_button, *sort_button;
 	GtkSearchEntry *search;
+	guint search_timer; // a query typed and not asked yet
 	GtkListView *view;
 	AdwStatusPage *empty;
 	GtkWidget *menu; // the context menu, a child of the list
@@ -633,6 +637,7 @@ static void on_library_changed(BerestaLibrary *library, const BerestaChanges *ch
 /* ==== source, search, order ==== */
 
 static void clear_search_field(BerestaNoteList *self) {
+	g_clear_handle_id(&self->search_timer, g_source_remove);
 	g_signal_handlers_block_matched(self->search, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, self);
 	gtk_editable_set_text(GTK_EDITABLE(self->search), "");
 	g_signal_handlers_unblock_matched(self->search, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, self);
@@ -669,18 +674,47 @@ static void set_query(BerestaNoteList *self, const char *query) {
 		select_first(self);
 }
 
-static void on_search_text(GtkEditable *entry, BerestaNoteList *self) {
-	g_autofree char *query = g_strstrip(g_strdup(gtk_editable_get_text(entry)));
+// the field's text as it is now becomes the query
+static void search_now(BerestaNoteList *self) {
+	g_clear_handle_id(&self->search_timer, g_source_remove);
+	g_autofree char *query = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->search))));
 	set_query(self, query);
+}
+
+// a query typed and not asked yet is asked: before what depends on whether the list is a search
+static void flush_search(BerestaNoteList *self) {
+	if (self->search_timer)
+		search_now(self);
+}
+
+static gboolean search_timer_cb(gpointer data) {
+	BerestaNoteList *self = data;
+	self->search_timer	  = 0;
+	search_now(self);
+	return G_SOURCE_REMOVE;
+}
+
+// typing: the query waits for a pause (a list of two hundred rows built at every letter made the
+// field lag behind the keys); an emptied field gives the source's list back at once
+static void on_search_text(GtkEditable *entry, BerestaNoteList *self) {
+	g_clear_handle_id(&self->search_timer, g_source_remove);
+	if (!*gtk_editable_get_text(entry))
+		search_now(self);
+	else
+		self->search_timer = g_timeout_add(SEARCH_DELAY_MS, search_timer_cb, self);
 }
 
 static void on_stop_search(GtkSearchEntry *entry, BerestaNoteList *self) { gtk_editable_set_text(GTK_EDITABLE(entry), ""); }
 
 // Return in the field: on to the results
-static void on_search_activate(GtkSearchEntry *entry, BerestaNoteList *self) { beresta_note_list_focus(self); }
+static void on_search_activate(GtkSearchEntry *entry, BerestaNoteList *self) {
+	flush_search(self);
+	beresta_note_list_focus(self);
+}
 
 void beresta_note_list_search(BerestaNoteList *self, const char *query) {
 	gtk_editable_set_text(GTK_EDITABLE(self->search), query ? query : "");
+	flush_search(self);
 }
 
 static void on_order_changed(GSettings *settings, const char *key, BerestaNoteList *self) {
@@ -998,6 +1032,7 @@ static void import_markdown(BerestaNoteList *self) {
 /* ==== new note ==== */
 
 void beresta_note_list_new_note(BerestaNoteList *self) {
+	flush_search(self);
 	// a search is cleared first; in the trash a note is made only from a search (docs/ui.md §11)
 	if (searching(self)) {
 		clear_search_field(self);
@@ -1413,6 +1448,7 @@ static void beresta_note_list_dispose(GObject *obj) {
 		g_signal_handlers_disconnect_by_data(self->selection, self);
 	g_clear_handle_id(&self->day_timer, g_source_remove);
 	g_clear_handle_id(&self->thumb_idle, g_source_remove);
+	g_clear_handle_id(&self->search_timer, g_source_remove);
 	self->disposed = TRUE; // a thumbnail still being decoded holds the list until it is done
 	g_clear_handle_id(&self->menu_idle, g_source_remove);
 	g_clear_weak_pointer(&self->menu_focus);
@@ -1476,7 +1512,8 @@ static GtkWidget *build_header(BerestaNoteList *self) {
 	return GTK_WIDGET(self->header);
 }
 
-// the search, under the header (docs/ui.md §7.2); on every key, without a delay (§4.4)
+// the search, under the header (docs/ui.md §7.2); a pause after the last key (§4.4), which is
+// ours: "search-changed" would delay the emptied field too
 static GtkWidget *build_search(BerestaNoteList *self) {
 	self->search = GTK_SEARCH_ENTRY(gtk_search_entry_new());
 	gtk_search_entry_set_placeholder_text(self->search, C_("Window", "Search"));
