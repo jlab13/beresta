@@ -31,14 +31,7 @@ static const char style[] =
 		"color-mix(in srgb, currentColor var(--border-opacity), transparent); }\n"
 		"listview.notes.three-lines noterow { min-height: 56px; }\n"
 		"listview.notes > row:first-child noterow, listview.notes > row:selected noterow, listview.notes > row:selected + row noterow,"
-		" listview.notes > row:hover noterow, listview.notes > row:hover + row noterow { border-top-color: transparent; }\n"
-		"noterow .title { font-weight: bold; }\n"
-		"noterow .detail { font-size: 0.92em; }\n"
-		"noterow .info, noterow .tasks { font-size: 0.85em; }\n"
-		"noterow image.pin, noterow image.info-icon { -gtk-icon-size: 12px; }\n"
-		"noterow image.pin { color: var(--accent-orange); }\n"
-		"listview.notes > row:selected noterow image.pin { color: inherit; }\n"
-		"noterow image.thumbnail { border-radius: 5px; }\n";
+		" listview.notes > row:hover noterow, listview.notes > row:hover + row noterow { border-top-color: transparent; }\n";
 
 struct _BerestaNoteList {
 	AdwBin parent_instance;

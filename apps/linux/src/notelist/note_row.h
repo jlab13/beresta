@@ -10,6 +10,10 @@
  *
  * The list fills it in on bind: the date, the third line (a folder, or the days left in the
  * trash; NULL in a folder's list) and the thumbnail are the list's to work out.
+ *
+ * One widget that draws all of it (no labels or images inside): its height comes from the fonts
+ * alone and its texts are shaped only when it is drawn, so the two hundred rows GtkListView keeps
+ * cost little until they are on screen.
  * ========================================================= */
 
 #include <gtk/gtk.h>
@@ -19,7 +23,7 @@
 G_BEGIN_DECLS
 
 #define BERESTA_TYPE_NOTE_ROW (beresta_note_row_get_type())
-G_DECLARE_FINAL_TYPE(BerestaNoteRow, beresta_note_row, BERESTA, NOTE_ROW, GtkBox)
+G_DECLARE_FINAL_TYPE(BerestaNoteRow, beresta_note_row, BERESTA, NOTE_ROW, GtkWidget)
 
 GtkWidget *beresta_note_row_new(GtkListItem *item);
 // the row goes to another list item (NULL: to none, and it forgets its note)
