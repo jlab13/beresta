@@ -111,6 +111,52 @@
 	window.hidden = YES;
 }
 
+// ⌘1, ⌘2 and ⌘3 (iPad): the keyboard's focus goes to the selected row of the column, from any other
+- (void)testFocusMovesBetweenColumns {
+	[_library createNoteInFolder:nil text:@"A" error:NULL];
+	NSString *b					  = [_library createNoteInFolder:nil text:@"B" error:NULL];
+	BRSSplitViewController *split = [[BRSSplitViewController alloc] initWithLibrary:_library defaults:_defaults];
+	UIWindow *window			  = [self windowWith:split];
+	NSRunLoop *loop				  = NSRunLoop.mainRunLoop;
+	// the focus comes with the simulator's keyboard, a while after the launch
+	NSDate *until = [NSDate dateWithTimeIntervalSinceNow:split.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 5 : 0];
+	while (![UIFocusSystem focusSystemForEnvironment:window] && until.timeIntervalSinceNow > 0)
+		[loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+	if (![UIFocusSystem focusSystemForEnvironment:window]) {
+		window.hidden = YES;
+		XCTSkip(@"no keyboard focus here: an iPhone, or no hardware keyboard");
+	}
+	[split.noteList selectNoteID:b open:NO];
+	id<BRSActions> actions = (id<BRSActions>)split;
+	UIView *list = split.noteList.collectionView, *folders = split.sidebar.collectionView, *text = split.editor.textView;
+	for (NSString *step in @[ @"list", @"folders", @"list", @"note", @"list", @"note", @"folders", @"note" ]) {
+		UIView *column = [step isEqualToString:@"list"] ? list : [step isEqualToString:@"folders"] ? folders : text;
+		if (column == list)
+			[actions focusNoteList:nil];
+		else if (column == folders)
+			[actions focusFolders:nil];
+		else
+			[actions focusNote:nil];
+		[loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.7]];
+		UIView *item = (UIView *)[UIFocusSystem focusSystemForEnvironment:window].focusedItem;
+		XCTAssertNotNil(column.window, @"%@", step);
+		// the sidebar over the list (an upright iPad): UIKit picks its row, but defers the focus to the
+		// next key, and there are no keys here
+		if (column == folders && split.displayMode != UISplitViewControllerDisplayModeTwoBesideSecondary &&
+				split.displayMode != UISplitViewControllerDisplayModeTwoDisplaceSecondary) {
+			XCTAssertTrue(split.sidebar.isFirstResponder);
+			continue;
+		}
+		XCTAssertTrue([item isDescendantOfView:column], @"%@: %@", step, item);
+		if (column != text)
+			XCTAssertTrue([item isKindOfClass:UICollectionViewCell.class] && ((UICollectionViewCell *)item).selected, @"%@: %@", step,
+					item);
+		if (column == list) // Return on the row goes into the note
+			XCTAssertTrue([split.noteList canPerformAction:NSSelectorFromString(@"enterNote:") withSender:nil]);
+	}
+	window.hidden = YES;
+}
+
 // the source picked again (its row tapped once more) keeps the note in the editor
 - (void)testTheSameSourceKeepsTheNote {
 	NSString *a = [_library createNoteInFolder:nil text:@"A" error:NULL];

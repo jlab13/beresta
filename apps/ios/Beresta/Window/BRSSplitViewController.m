@@ -261,7 +261,14 @@ static BOOL sourceLists(BRSSource *source, BRSNote *note) {
 	__weak UIViewController *target		= column;
 	dispatch_async(dispatch_get_main_queue(), ^{
 	  BRSSplitViewController *me = weak;
-	  if (!me || !target.viewIfLoaded.window || ![UIFocusSystem focusSystemForEnvironment:me])
+	  // the sidebar that slides over the list (an upright iPad) may not be in the window yet
+	  [me.view layoutIfNeeded];
+	  if (!me || !target.viewIfLoaded.window)
+		  return;
+	  // the focus stays in the column of the first responder: a column with the focus is one, and
+	  // would keep it. Before the focus is there, too: it comes with the first key
+	  [target becomeFirstResponder];
+	  if (![UIFocusSystem focusSystemForEnvironment:me])
 		  return; // no keyboard focus here (iPhone)
 	  me->_focusTarget = target;
 	  [me setNeedsFocusUpdate];
