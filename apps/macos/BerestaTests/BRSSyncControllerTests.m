@@ -1,5 +1,9 @@
 #import <XCTest/XCTest.h>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #import "BRSSyncTestSupport.h"
 #import "Sync/BRSSyncController.h"
 
@@ -235,6 +239,44 @@
 	XCTAssertTrue([self waitForRoundAfter:0 of:a], @"%@", a.sync.lastError);
 }
 
+- (void)editNoteIn:(BRSTestDevice *)d {
+	XCTAssertNotNil([d.library createNoteInFolder:nil text:@"правка" error:NULL]);
+	[d.library noteDidEdit];
+}
+
+// waits until d has made rounds rounds and rests
+- (BOOL)wait:(BRSTestDevice *)d forRounds:(NSUInteger)rounds {
+	return BRSSpinUntil(10, ^BOOL {
+	  return d.sync.roundCount >= rounds && d.sync.status != BRSSyncStatusRunning;
+	});
+}
+
+// the note that b made reaches a
+- (void)checkEditOf:(BRSTestDevice *)b reaches:(BRSTestDevice *)a {
+	const NSUInteger rounds = a.sync.roundCount;
+	[a.sync syncNow];
+	XCTAssertTrue([self waitForRoundAfter:rounds of:a], @"%@", a.sync.lastError);
+	XCTAssertEqualObjects([self textOfOnlyNoteIn:a.library], @"правка");
+}
+
+// a poke of another device's write starts a round that only pulls: the round of an edit made just
+// before still comes
+- (void)testPokeKeepsThePushOfAnEdit {
+	NSData *key		 = BRSTestKey();
+	BRSTestDevice *a = [self device:@"a" key:key settings:[self folderSettings]];
+	BRSTestDevice *b = [self device:@"b" key:key settings:[self folderSettings]];
+	for (BRSTestDevice *d in @[ a, b ]) {
+		[d.sync start];
+		XCTAssertTrue([self waitForRoundAfter:0 of:d], @"%@", d.sync.lastError);
+	}
+	[self editNoteIn:b];
+	[b.sync relayDidPoke];
+	XCTAssertEqual(b.sync.status, BRSSyncStatusRunning);
+	// the poke's round, then the edit's
+	XCTAssertTrue([self wait:b forRounds:3]);
+	[self checkEditOf:b reaches:a];
+}
+
 
 /* ==== over WebDAV (rclone), credentials that need escaping ==== */
 
@@ -245,24 +287,27 @@ static NSString *rclonePath(void) {
 	return nil;
 }
 
-- (void)testWebDAVWithEscapedCredentials {
-	NSString *rclone = rclonePath();
-	if (!rclone)
-		XCTSkip(@"rclone is not installed");
+- (void)serveWebDAVAt:(int)port user:(NSString *)user password:(NSString *)password {
 	NSString *root = [_dir stringByAppendingPathComponent:@"webdav"];
 	[NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
-	const int port = 20000 + (int)arc4random_uniform(20000);
-	NSString *user = @"me@example.com";
-	// ASCII only: NSTask hands rclone its arguments decomposed (NFD), which changes letters like ї
-	NSString *password = @"p:a@ss/w%rd &?#";
 	_server			   = [[NSTask alloc] init];
-	_server.launchPath = rclone;
+	_server.launchPath = rclonePath();
 	_server.arguments  = @[
 		@"serve", @"webdav", @"--user", user, @"--pass", password, @"--addr", [NSString stringWithFormat:@"127.0.0.1:%d", port], root
 	];
 	_server.standardOutput = NSFileHandle.fileHandleWithNullDevice;
 	_server.standardError  = NSFileHandle.fileHandleWithNullDevice;
 	[_server launch];
+}
+
+- (void)testWebDAVWithEscapedCredentials {
+	if (!rclonePath())
+		XCTSkip(@"rclone is not installed");
+	const int port = 20000 + (int)arc4random_uniform(20000);
+	NSString *user = @"me@example.com";
+	// ASCII only: NSTask hands rclone its arguments decomposed (NFD), which changes letters like ї
+	NSString *password = @"p:a@ss/w%rd &?#";
+	[self serveWebDAVAt:port user:user password:password];
 
 	BRSSyncSettings *s = [[BRSSyncSettings alloc] init];
 	s.kind			   = BRSStorageKindWebDAV;
@@ -299,6 +344,85 @@ static NSString *rclonePath(void) {
 	XCTAssertTrue([b.sync applySettings:wrong error:&error], @"%@", error);
 	XCTAssertFalse([self waitForRoundAfter:1 of:b]);
 	XCTAssertEqual(b.sync.lastError.code, BRS_ERR_AUTH);
+}
+
+
+/* ==== a storage that goes away and comes back (rclone stopped and started again) ==== */
+
+static BOOL listens(int port) {
+	const int fd		  = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	const BOOL ok		  = connect(fd, (struct sockaddr *)&to, sizeof to) == 0;
+	close(fd);
+	return ok;
+}
+
+- (void)storageComesBackAt:(int)port {
+	[self serveWebDAVAt:port user:@"me" password:@"secret"];
+	XCTAssertTrue(BRSSpinUntil(10, ^BOOL {
+	  return listens(port);
+	}));
+}
+
+- (void)storageGoesAway {
+	[_server terminate];
+	[_server waitUntilExit];
+	_server = nil;
+}
+
+// two devices of one library, in step through the storage at port; b waits firstRetryDelay after
+// a failure
+- (NSArray<BRSTestDevice *> *)devicesInStepAt:(int)port firstRetryDelay:(NSTimeInterval)delay {
+	[self storageComesBackAt:port];
+	BRSSyncSettings *s = [[BRSSyncSettings alloc] init];
+	s.kind			   = BRSStorageKindWebDAV;
+	s.webdavURL		   = [NSString stringWithFormat:@"http://127.0.0.1:%d/beresta", port];
+	s.webdavUser	   = @"me";
+	s.webdavPassword   = @"secret";
+	NSData *key		   = BRSTestKey();
+	NSArray *devices   = @[ [self device:@"a" key:key settings:s], [self device:@"b" key:key settings:s] ];
+	for (BRSTestDevice *d in devices) {
+		d.sync.firstRetryDelay = delay;
+		[d.sync start];
+		XCTAssertTrue([self waitForRoundAfter:0 of:d], @"%@", d.sync.lastError);
+	}
+	return devices;
+}
+
+// an edit made while the retry of a poke's round waits: the retry pushes it
+- (void)testRetryTakesTheRequestsMadeMeanwhile {
+	if (!rclonePath())
+		XCTSkip(@"rclone is not installed");
+	const int port	 = 20000 + (int)arc4random_uniform(20000);
+	NSArray *devices = [self devicesInStepAt:port firstRetryDelay:2];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	[self storageGoesAway];
+	[b.sync relayDidPoke];
+	XCTAssertFalse([self waitForRoundAfter:1 of:b]);
+	XCTAssertEqual(b.sync.lastError.code, BRS_ERR_NET);
+	[self editNoteIn:b];
+	[self storageComesBackAt:port];
+	XCTAssertTrue([self wait:b forRounds:3]);
+	XCTAssertEqual(b.sync.status, BRSSyncStatusIdle, @"%@", b.sync.lastError);
+	XCTAssertEqual(b.sync.roundCount, 3u); // the retry's, no other
+	[self checkEditOf:b reaches:a];
+}
+
+// the relay connects again while the retry of a push waits: that push goes at once
+- (void)testReconnectionTakesTheRetry {
+	if (!rclonePath())
+		XCTSkip(@"rclone is not installed");
+	const int port	 = 20000 + (int)arc4random_uniform(20000);
+	NSArray *devices = [self devicesInStepAt:port firstRetryDelay:3600];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	[self storageGoesAway];
+	[self editNoteIn:b];
+	XCTAssertFalse([self waitForRoundAfter:1 of:b]);
+	XCTAssertEqual(b.sync.lastError.code, BRS_ERR_NET);
+	[self storageComesBackAt:port];
+	[b.sync relayDidConnect];
+	XCTAssertTrue([self waitForRoundAfter:2 of:b], @"%@", b.sync.lastError);
+	[self checkEditOf:b reaches:a];
 }
 
 @end

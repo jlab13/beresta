@@ -32,6 +32,7 @@ static NSString *str(NSData *d) { return d ? [[NSString alloc] initWithData:d en
 	NSString *_dir;
 	NSMutableArray<BRSTestDevice *> *_devices;
 	NSMutableArray<UIWindow *> *_windows;
+	_Atomic BOOL _down; // the relay of devicesInStep… is away
 }
 
 - (void)setUp {
@@ -875,6 +876,97 @@ static BRSTestHTTPResponse *status(NSInteger s) { return [BRSTestHTTPResponse st
 	down = NO;
 	XCTAssertTrue([self waitForRoundAfter:1 of:a], @"%@", a.sync.lastError);
 	XCTAssertNil(a.sync.lastError);
+}
+
+// two devices of one library, in step through a relay that is away while _down; they wait
+// firstRetryDelay after a failure
+- (NSArray<BRSTestDevice *> *)devicesInStepWithFirstRetryDelay:(NSTimeInterval)delay {
+	NSData *key			= BRSTestKey();
+	BRSTestDevice *a	= [self device:@"a" key:key settings:[self relaySettings]];
+	BRSTestDevice *b	= [self device:@"b" key:key settings:[self relaySettings]];
+	BRSTestRelay *relay = [[BRSTestRelay alloc] initWithSecret:BRSTestRelaySecret(a.library)];
+	[self answer:^BRSTestHTTPResponse *(BRSTestHTTPRequest *r) {
+	  return self->_down ? [BRSTestHTTPResponse failure] : [relay respond:r];
+	}];
+	for (BRSTestDevice *d in @[ a, b ]) {
+		d.sync.firstRetryDelay = delay;
+		[d.sync start];
+		XCTAssertTrue([self waitForRoundAfter:0 of:d], @"%@", d.sync.lastError);
+	}
+	return @[ a, b ];
+}
+
+- (void)editNoteIn:(BRSTestDevice *)d {
+	XCTAssertNotNil([d.library createNoteInFolder:nil text:@"правка" error:NULL]);
+	[d.library noteDidEdit];
+}
+
+// waits until d has made rounds rounds and rests
+- (BOOL)wait:(BRSTestDevice *)d forRounds:(NSUInteger)rounds {
+	return BRSSpinUntil(5, ^BOOL {
+	  return d.sync.roundCount >= rounds && d.sync.status != BRSSyncStatusRunning;
+	});
+}
+
+// a poke of another device's write starts a round that only pulls: the round of an edit made just
+// before still comes
+- (void)testPokeKeepsThePushOfAnEdit {
+	NSArray *devices = [self devicesInStepWithFirstRetryDelay:5];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	[self editNoteIn:b];
+	[b.sync relayDidPoke];
+	XCTAssertEqual(b.sync.status, BRSSyncStatusRunning);
+	// the poke's round, then the edit's
+	XCTAssertTrue([self wait:b forRounds:3]);
+	XCTAssertTrue([self syncNow:a], @"%@", a.sync.lastError);
+	XCTAssertEqualObjects([self textOfOnlyNoteIn:a.library], @"правка");
+}
+
+// the same as the app goes to the background: the edit does not wait for its pause
+- (void)testBackgroundPushesAnEditAfterAPoke {
+	NSArray *devices = [self devicesInStepWithFirstRetryDelay:5];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	b.sync.editDelay = 3600;
+	[self editNoteIn:b];
+	[b.sync relayDidPoke];
+	XCTAssertEqual(b.sync.status, BRSSyncStatusRunning);
+	[NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification
+													  object:UIApplication.sharedApplication];
+	XCTAssertTrue([self wait:b forRounds:3]);
+	XCTAssertTrue([self syncNow:a], @"%@", a.sync.lastError);
+	XCTAssertEqualObjects([self textOfOnlyNoteIn:a.library], @"правка");
+}
+
+// an edit made while the retry of a poke's round waits: the retry pushes it
+- (void)testRetryTakesTheRequestsMadeMeanwhile {
+	NSArray *devices = [self devicesInStepWithFirstRetryDelay:1];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	_down = YES;
+	[b.sync relayDidPoke];
+	XCTAssertFalse([self waitForRoundAfter:1 of:b]);
+	XCTAssertEqual(b.sync.lastError.code, BRS_ERR_NET);
+	_down = NO;
+	[self editNoteIn:b];
+	XCTAssertTrue([self wait:b forRounds:3]);
+	XCTAssertEqual(b.sync.status, BRSSyncStatusIdle, @"%@", b.sync.lastError);
+	XCTAssertEqual(b.sync.roundCount, 3u); // the retry's, no other
+	XCTAssertTrue([self syncNow:a], @"%@", a.sync.lastError);
+	XCTAssertEqualObjects([self textOfOnlyNoteIn:a.library], @"правка");
+}
+
+// the relay connects again while the retry of a push waits: that push goes at once
+- (void)testReconnectionTakesTheRetry {
+	NSArray *devices = [self devicesInStepWithFirstRetryDelay:3600];
+	BRSTestDevice *a = devices[0], *b = devices[1];
+	_down = YES;
+	[self editNoteIn:b];
+	XCTAssertFalse([self waitForRoundAfter:1 of:b]);
+	XCTAssertEqual(b.sync.lastError.code, BRS_ERR_NET);
+	_down = NO;
+	[b.sync relayDidConnect];
+	XCTAssertTrue([self waitForRoundAfter:2 of:b], @"%@", b.sync.lastError);
+	XCTAssertTrue([self syncNow:a], @"%@", a.sync.lastError);
+	XCTAssertEqualObjects([self textOfOnlyNoteIn:a.library], @"правка");
 }
 
 - (void)testTwoDevicesThroughAFolder {

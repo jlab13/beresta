@@ -62,6 +62,7 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 	NSMutableArray *_observers;
 	NSTimer *_editTimer, *_pollTimer, *_retryTimer;
 	NSTimeInterval _retryDelay;
+	unsigned _retryFlags; // what the retry that waits asks for
 	BOOL _started;
 	BOOL _running;		   // a round of brs_lib_sync_begin
 	unsigned _flags;	   // its flags
@@ -297,19 +298,26 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 	_relay.onPoke = ^(NSString *from) {
 	  BRSSyncController *me = weak;
 	  if (me && ![from isEqualToString:me->_tag ?: @""])
-		  [me requestRound:pullFlags automatic:YES];
+		  [me relayDidPoke];
 	};
 	[_relay start];
 }
 
 - (void)relayDidConnect {
-	// the network is back: no need to wait for the retry
+	// pokes may have been missed while it was away
+	unsigned flags = pullFlags;
+	// the network is back: no need to wait for the retry, and what it was to ask for is asked now
+	// (the push of the round that failed: the edits made offline)
 	if (_retryTimer) {
 		[_retryTimer invalidate];
 		_retryTimer = nil;
 		_retryDelay = _firstRetryDelay;
+		flags |= _retryFlags;
 	}
-	// pokes may have been missed while it was away
+	[self requestRound:flags automatic:YES];
+}
+
+- (void)relayDidPoke {
 	[self requestRound:pullFlags automatic:YES];
 }
 
@@ -386,8 +394,13 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 
 - (void)requestRound:(unsigned)flags automatic:(BOOL)automatic {
 	// automatic rounds wait while an error waits for the user, or for the retry after a failure
-	if (!_started || !_client || (automatic && (_blocked || _retryTimer)))
+	if (!_started || !_client || (automatic && _blocked))
 		return;
+	if (automatic && _retryTimer) {
+		// the retry asks for it too (a retry of a poke's round would not push an edit)
+		_retryFlags |= flags;
+		return;
+	}
 	if (_running) {
 		// one more round after this one, with what both asked for
 		_pending |= flags;
@@ -405,8 +418,12 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 		return;
 	[_retryTimer invalidate];
 	_retryTimer = nil;
-	[_editTimer invalidate];
-	_editTimer = nil;
+	// a round that pushes takes the edits along; one that only pulls (a poke) leaves their round
+	// to come, or they would wait for the next poll
+	if (flags & BRS_SYNC_PUSH) {
+		[_editTimer invalidate];
+		_editTimer = nil;
+	}
 	// the daily round is a whole one (BRS_SYNC_ALL): it also compacts
 	if ((flags & BRS_SYNC_PUSH) && [self compactionDue])
 		flags |= BRS_SYNC_COMPACT;
@@ -553,20 +570,26 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 		}
 		self.status = BRSSyncStatusFailed;
 	}
-	[self endBackgroundTask];
 
 	if (_pending && _started && !_blocked) {
+		// the time in the background goes on for the round to come: it may be the push of an edit
+		// that the app was left with
 		const unsigned flags		   = _pending;
 		_pending					   = 0;
 		__weak BRSSyncController *weak = self;
 		dispatch_async(dispatch_get_main_queue(), ^{
-		  [weak requestRound:flags automatic:YES];
+		  BRSSyncController *me = weak;
+		  [me requestRound:flags automatic:YES];
+		  if (me && !me->_running)
+			  [me endBackgroundTask];
 		});
-	}
+	} else
+		[self endBackgroundTask];
 }
 
 - (void)retry:(unsigned)flags {
 	[_retryTimer invalidate];
+	_retryFlags					   = flags;
 	__weak BRSSyncController *weak = self;
 	_retryTimer					   = [NSTimer scheduledTimerWithTimeInterval:_retryDelay
 																	 repeats:NO
@@ -575,7 +598,7 @@ static NSString *relaySecretOf(brs_lib_t *lib) {
 													  if (!me)
 														  return;
 													  me->_retryTimer = nil;
-													  [me requestRound:flags automatic:YES];
+													  [me requestRound:me->_retryFlags automatic:YES];
 																	   }];
 	_retryDelay					   = MIN(_retryDelay * 2, maxRetryDelay);
 }

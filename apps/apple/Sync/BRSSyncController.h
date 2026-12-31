@@ -57,6 +57,10 @@ extern NSNotificationName const BRSSyncStatusDidChangeNotification;
 @property NSTimeInterval firstRetryDelay;
 // rounds finished since start (tests wait for them)
 @property(readonly) NSUInteger roundCount;
+// what the relay's listener calls (and tests, as the relay): connected again after the network was
+// away, and the poke of another device's write (a round that only pulls)
+- (void)relayDidConnect;
+- (void)relayDidPoke;
 @end
 
 // an NSError for the result of a round, with a message about sync for the user
