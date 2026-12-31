@@ -316,6 +316,8 @@ struct api_worker_t {
 	struct job_t *done, **done_end; // for the library's thread
 	bool busy;						// the worker is performing a request
 	bool stop;						// the worker is to end
+	// the same for the request it may be performing (the transport reads it without mu)
+	volatile int abort;
 	// the library's thread only: the engine's round is over, nothing more is handed out
 	bool over;
 };
@@ -426,11 +428,14 @@ void api_worker_stop(brs_lib_t *lib) {
 	if (!w)
 		return;
 	pthread_mutex_lock(&w->mu);
-	w->stop = true;
+	w->stop	 = true;
+	w->abort = 1;
 	pthread_cond_signal(&w->cv);
 	pthread_mutex_unlock(&w->mu);
-	// a request in flight ends first (the transport's timeouts bound it)
+	// a request in flight is given up within a second (it would hold this thread, the UI's,
+	// until its timeouts: half a minute without a network)
 	pthread_join(w->thread, NULL);
+	brs_transport_set_stop(w->st->t, NULL);
 	jobs_free(w->todo);
 	jobs_free(w->done);
 	pthread_cond_destroy(&w->cv);
@@ -551,11 +556,14 @@ int brs_lib_sync_start(brs_lib_t *lib, brs_storage_t *st, unsigned flags, void (
 	int rc = brs_sync_begin(lib->sync, flags);
 	if (rc >= 0)
 		round_begin(lib, flags);
+	if (rc >= 0)
+		brs_transport_set_stop(st->t, &w->abort);
 	if (rc >= 0 && pthread_create(&w->thread, NULL, worker_main, w)) {
 		brs_sync_cancel(lib->sync);
 		rc = BRS_ERR_NOMEM;
 	}
 	if (rc < 0) {
+		brs_transport_set_stop(st->t, NULL);
 		pthread_cond_destroy(&w->cv);
 		pthread_mutex_destroy(&w->mu);
 		free(w);

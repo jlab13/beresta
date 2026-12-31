@@ -32,6 +32,9 @@ struct brs_http_t {
 	long idle_timeout;	  // seconds without a byte moving
 	long total_timeout;	  // seconds: BRS_HTTP_DEADLINE_S
 	uint64_t deadline;	  // of the current request, CLOCK_MONOTONIC in ms; 0: none
+	// a request in flight fails (BRS_ERR_NET) within about a second once *stop is non-zero: who
+	// performs it is going away (brs_transport_set_stop); NULL: never
+	volatile int *stop;
 	// the authentication of every request: SigV4 (sigv4 + user / password as the keys), Basic
 	// (basic + user / password) or none (a bearer token is a header of the storage's own)
 	const char *sigv4;

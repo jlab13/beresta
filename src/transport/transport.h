@@ -98,6 +98,10 @@ void brs_transport_free(brs_transport_t *t);
 // Returns BRS_OK when the storage answered (the status is in resp), else the error that is also
 // in resp->err (with status 0)
 int brs_transport_exec(brs_transport_t *t, const struct brs_req_t *req, struct brs_resp_t *resp);
+// who performs the requests of t in another thread is going away: a request in flight on a
+// network storage fails with BRS_ERR_NET within about a second once *stop is non-zero, instead
+// of running to its timeouts. Set while no request runs; NULL: no stop again
+void brs_transport_set_stop(brs_transport_t *t, volatile int *stop);
 // run one sync round to the end: brs_sync_begin, then take requests until BRS_ERR_BUSY or
 // BRS_DONE, perform and complete each, repeat. Returns brs_sync_result() of the round, or the
 // error that ended it

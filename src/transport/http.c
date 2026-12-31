@@ -316,6 +316,11 @@ static size_t on_write(char *p, size_t size, size_t n, void *arg) {
 	return len;
 }
 
+static bool stopped(const struct brs_http_t *h) { return h->stop && *h->stop; }
+
+// asked by libcurl about once a second and whenever bytes move: non-zero ends the transfer
+static int on_progress(void *arg, curl_off_t dl_total, curl_off_t dl_now, curl_off_t ul_total, curl_off_t ul_now) { return stopped(arg); }
+
 static int setup(struct ctx_t *x) {
 	struct brs_http_t *h	  = x->h;
 	struct brs_http_call_t *c = x->c;
@@ -334,6 +339,11 @@ static int setup(struct ctx_t *x) {
 	OPT(CURLOPT_CONNECTTIMEOUT, h->connect_timeout);
 	OPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
 	OPT(CURLOPT_LOW_SPEED_TIME, h->idle_timeout);
+	if (h->stop) {
+		OPT(CURLOPT_NOPROGRESS, 0L);
+		OPT(CURLOPT_XFERINFOFUNCTION, on_progress);
+		OPT(CURLOPT_XFERINFODATA, h);
+	}
 	if (h->deadline) {
 		const uint64_t now = now_ms();
 		OPT(CURLOPT_TIMEOUT_MS, (long)(h->deadline > now ? MIN(h->deadline - now, (uint64_t)LONG_MAX) : 1));
@@ -413,7 +423,7 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 			}
 		}
 		// the deadline of the request may have passed in an earlier call of it
-		int rc	  = h->deadline && now_ms() >= h->deadline ? BRS_ERR_NET : setup(&x);
+		int rc	  = stopped(h) || (h->deadline && now_ms() >= h->deadline) ? BRS_ERR_NET : setup(&x);
 		long code = 0;
 		if (rc == BRS_OK) {
 			const CURLcode res = curl_easy_perform(h->curl);
@@ -445,7 +455,7 @@ int brs_http_perform(struct brs_http_t *h, struct brs_http_call_t *c) {
 					close(fd);
 			}
 		}
-		if (rc == BRS_ERR_NET && c->retry && attempt == 0 && !(h->deadline && now_ms() + RETRY_DELAY_MS >= h->deadline)) {
+		if (rc == BRS_ERR_NET && c->retry && attempt == 0 && !stopped(h) && !(h->deadline && now_ms() + RETRY_DELAY_MS >= h->deadline)) {
 			sleep_ms(RETRY_DELAY_MS);
 			continue;
 		}

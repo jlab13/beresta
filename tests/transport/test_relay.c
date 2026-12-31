@@ -429,6 +429,37 @@ TEST(relay_limits_while_reading) {
 	g_relay.no_length = false;
 }
 
+static void *stop_soon(void *arg) {
+	poll(NULL, 0, 300);
+	*(volatile int *)arg = 1;
+	return NULL;
+}
+
+// who performs the requests goes away (sync turned off, the app quitting): a request the relay
+// does not answer ends within about a second, not at its timeouts
+TEST(relay_stop) {
+	struct brs_resp_t resp;
+	struct brs_req_t get = rq(BRS_REQ_GET, "f/x");
+	volatile int stop	 = 0;
+	brs_transport_set_stop(g_t, &stop);
+	g_relay.hang = true;
+	pthread_t th;
+	CHECK_EQ_INT(pthread_create(&th, NULL, stop_soon, (void *)&stop), 0);
+	const double start = now_sec();
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_NET);
+	const double took = now_sec() - start;
+	pthread_join(th, NULL);
+	CHECK(took >= 0.25 && took < 3); // the timeouts are 15 s and 30 s, and it would try twice
+	// stopped already: nothing is sent
+	const double again = now_sec();
+	CHECK_EQ_INT(brs_transport_exec(g_t, &get, &resp), BRS_ERR_NET);
+	CHECK(now_sec() - again < 0.5);
+	g_relay.hang = false;
+	// no stop: as before
+	brs_transport_set_stop(g_t, NULL);
+	CHECK_OK(brs_transport_exec(g_t, &get, &resp));
+}
+
 TEST(relay_deadline) {
 	struct brs_resp_t resp;
 	struct brs_req_t get = rq(BRS_REQ_GET, "f/x");
@@ -643,6 +674,7 @@ int main(void) {
 	RUN(relay_failures);
 	RUN(relay_timeouts_and_refusals);
 	RUN(relay_limits_while_reading);
+	RUN(relay_stop);
 	RUN(relay_deadline);
 	RUN(relay_open_uris);
 	RUN(relay_listen);

@@ -225,6 +225,16 @@ static int req_check(const struct brs_req_t *req) {
 	return BRS_ERR_INVALID;
 }
 
+void brs_transport_set_stop(brs_transport_t *t, volatile int *stop) {
+#ifdef BRS_TRANSPORT_CURL
+	if (t && t->ops->net)
+		((struct brs_net_t *)t)->http.stop = stop;
+#else
+	(void)t;
+	(void)stop;
+#endif
+}
+
 int brs_transport_exec(brs_transport_t *t, const struct brs_req_t *req, struct brs_resp_t *resp) {
 	if (!resp)
 		return BRS_ERR_INVALID;
