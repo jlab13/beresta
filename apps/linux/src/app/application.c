@@ -104,6 +104,33 @@ static void fatal(BerestaApplication *self, const char *detail) {
 	adw_dialog_present(alert, NULL);
 }
 
+static gboolean onboarding_done(const uint8_t *key, gboolean joined, GError **error, gpointer data);
+
+static void on_wrong_key_response(AdwAlertDialog *alert, const char *response, BerestaApplication *self) {
+	if (g_strcmp0(response, "key") == 0) {
+		// the first run again: joining with the library's own key opens it and keeps that key
+		self->onboarding = TRUE;
+		beresta_onboarding_present(GTK_APPLICATION(self), onboarding_done, self);
+	} else
+		g_application_quit(G_APPLICATION(self));
+}
+
+// the key kept here does not open the library (the keyring is another library's, or the file was
+// put here from elsewhere): quitting was the only way, at every start; the library's own
+// recovery key is another
+static void wrong_key(BerestaApplication *self) {
+	AdwDialog *alert = adw_alert_dialog_new(C_("App", "Beresta cannot open the library."),
+			C_("App", "The key kept on this computer is not the key of this library. Enter the library’s own recovery key to open it."));
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(alert), "quit", C_("App", "Quit"), "key", C_("App", "Enter Recovery Key…"), NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(alert), "key", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(alert), "key");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(alert), "quit");
+	g_signal_connect(alert, "response", G_CALLBACK(on_wrong_key_response), self);
+	// held until the first run ends (onboarding_done) or the app quits
+	g_application_hold(G_APPLICATION(self));
+	adw_dialog_present(alert, NULL);
+}
+
 static gboolean maintain(gpointer data) {
 	BerestaApplication *self = data;
 	if (!self->library)
@@ -184,7 +211,9 @@ static void beresta_application_activate(GApplication *app) {
 		if (open_library(self, key, &error)) {
 			library_opened(self);
 			show_main_window(self);
-		} else
+		} else if (beresta_error_code(error) == BRS_ERR_CRYPTO)
+			wrong_key(self);
+		else
 			fatal(self, error->message);
 		explicit_bzero(key, sizeof key);
 		return;
