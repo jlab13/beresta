@@ -1,8 +1,14 @@
 #!/bin/sh
-# See the GTK app without a screen (docs/ui.md §10): a virtual X display (Xvfb) with a small
-# window manager (openbox, for the focus), the app on a library of its own, keys and clicks from
-# xdotool, pictures from ImageMagick's import (the whole screen cropped to the window, so popovers
-# and dialogs are in them).
+# See the GTK app without a screen (docs/ui.md §10): a virtual display with the app on a library
+# of its own, keys and clicks sent to it, pictures of its window (the whole screen cropped to the
+# window, so popovers and dialogs are in them). The display is one of two:
+#
+#   an X display (Xvfb) with a small window manager (openbox, for the focus), xdotool for the
+#   keys and clicks, ImageMagick's import for the pictures; or, where there is no X server,
+#   a headless Wayland compositor (sway), tests/wlinput.c for the keys and clicks (built here with
+#   cc: virtual devices, as the compositor has none), grim for the pictures.
+#
+# The first one that is installed is taken; BERESTA_HEADLESS=xvfb|sway picks one.
 #
 #   snapshot.sh start [--dark] [--size WxH] [--lang uk|en] [--seed | --fresh]
 #                                 start the app (on build/linux/snaplib; --seed makes notes first,
@@ -11,7 +17,7 @@
 #   snapshot.sh stop
 #
 # Commands of shot, one per argument:
-#   key <keys>          xdotool keys: "key ctrl+n", "key Return", "key shift+Tab"
+#   key <keys>          keys with their modifiers: "key ctrl+n", "key Return", "key shift+Tab"
 #   type <text>         type text (Unicode too)
 #   click <x> <y>       a click at window coordinates; also rclick, dclick
 #   move <x> <y>        move the pointer
@@ -37,18 +43,66 @@ die() {
 	exit 1
 }
 
-need() { command -v "$1" > /dev/null || die "needs $1 (apt install $2)"; }
+need() { command -v "$1" > /dev/null || die "needs $1 ($2)"; }
 
-window_id() {
-	# the biggest window of the app's process: the main window
+has() { command -v "$1" > /dev/null; }
+
+# xvfb or sway: as it was started, or (to start) the one asked for, or the first whose tools are here
+mode() {
+	if [ -f "$state/mode" ]; then
+		cat "$state/mode"
+	elif [ -n "${BERESTA_HEADLESS:-}" ]; then
+		echo "$BERESTA_HEADLESS"
+	elif has Xvfb && has openbox && has xdotool && has import; then
+		echo xvfb
+	elif has sway; then
+		echo sway
+	else
+		echo xvfb
+	fi
+}
+
+# the commands of the session's display: X's DISPLAY, or sway's runtime directory and sockets
+on_display() {
+	if [ "$(mode)" = sway ]; then
+		XDG_RUNTIME_DIR="$state/rt" WAYLAND_DISPLAY="$(cat "$state/display")" SWAYSOCK="$(cat "$state/swaysock")" "$@"
+	else
+		DISPLAY="$(cat "$state/display")" "$@"
+	fi
+}
+
+# the app's biggest window: "x y width height" on the screen
+geometry() {
 	pid=$(cat "$state/app.pid")
+	if [ "$(mode)" = sway ]; then
+		# the windows of the app in sway's tree (a window's process is the app's: it runs under
+		# dbus-run-session, which the pid file names by exec)
+		out=$(on_display swaymsg -t get_tree | python3 -c '
+import json, sys
+pid = int(sys.argv[1])
+best = None
+def walk(n):
+    global best
+    r = n.get("rect", {})
+    if n.get("pid") == pid and r.get("width", 0) * r.get("height", 0) > (best[2] * best[3] if best else 0):
+        best = (r["x"], r["y"], r["width"], r["height"])
+    for c in n.get("nodes", []) + n.get("floating_nodes", []):
+        walk(c)
+walk(json.load(sys.stdin))
+if best:
+    print(*best)
+' "$pid")
+		[ -n "$out" ] || die "the app has no window (see: snapshot.sh shot log)"
+		echo "$out"
+		return
+	fi
 	best=""
 	bestsize=0
-	for w in $(DISPLAY=$(cat "$state/display") xdotool search --onlyvisible --pid "$pid" 2> /dev/null); do
-		eval "$(DISPLAY=$(cat "$state/display") xdotool getwindowgeometry --shell "$w")"
+	for w in $(on_display xdotool search --onlyvisible --pid "$pid" 2> /dev/null); do
+		eval "$(on_display xdotool getwindowgeometry --shell "$w")"
 		size=$((WIDTH * HEIGHT))
 		if [ "$size" -gt "$bestsize" ]; then
-			best=$w
+			best="$X $Y $WIDTH $HEIGHT"
 			bestsize=$size
 		fi
 	done
@@ -56,16 +110,68 @@ window_id() {
 	echo "$best"
 }
 
-geometry() {
-	eval "$(DISPLAY=$(cat "$state/display") xdotool getwindowgeometry --shell "$(window_id)")"
-	echo "$X $Y $WIDTH $HEIGHT"
-}
+# keys and the pointer on sway: tests/wlinput.c, whose commands these are
+wlinput() { on_display "$state/wlinput" "$(cat "$state/size")" "$@"; }
 
-start() {
+start_xvfb() {
 	need Xvfb xvfb
 	need openbox openbox
 	need xdotool xdotool
 	need import imagemagick
+	# Xvfb picks a free display itself (several worktrees may take shots at once)
+	rm -f "$state/display.n"
+	Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$state/display.n" > "$state/server.log" 2>&1 &
+	echo $! > "$state/server.pid"
+	i=0
+	while [ ! -s "$state/display.n" ] && [ $i -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	[ -s "$state/display.n" ] || die "Xvfb did not start (see $state/server.log)"
+	n=$(tr -d '[:space:]' < "$state/display.n")
+	echo ":$n" > "$state/display"
+	DISPLAY=":$n" openbox > "$state/openbox.log" 2>&1 &
+	echo $! > "$state/openbox.pid"
+	sleep 0.5
+	display_env="DISPLAY=:$n WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11"
+	where=":$n"
+}
+
+start_sway() {
+	need sway sway
+	need grim grim
+	need python3 python
+	need cc "a C compiler"
+	pkg-config --exists wayland-client xkbcommon || die "needs the headers of wayland-client and xkbcommon (wayland, libxkbcommon)"
+	if [ ! -x "$state/wlinput" ] || [ "$here/tests/wlinput.c" -nt "$state/wlinput" ]; then
+		# shellcheck disable=SC2046
+		cc -O1 -o "$state/wlinput" "$here/tests/wlinput.c" $(pkg-config --cflags --libs wayland-client xkbcommon) ||
+			die "tests/wlinput.c did not build"
+	fi
+	# a runtime directory of its own: its sockets are no one else's. Windows float at the size
+	# they ask for, as under openbox (tiled, the app would fill the screen)
+	rm -rf "$state/rt"
+	mkdir -m 700 "$state/rt"
+	printf '%s\n' "output HEADLESS-1 resolution $size" 'for_window [shell="xdg_shell"] floating enable' \
+		'default_floating_border none' > "$state/sway.conf"
+	env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR="$state/rt" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+		WLR_RENDERER=pixman sway -c "$state/sway.conf" > "$state/server.log" 2>&1 &
+	echo $! > "$state/server.pid"
+	i=0
+	until ls "$state"/rt/wayland-*.lock > /dev/null 2>&1 && ls "$state"/rt/sway-ipc.*.sock > /dev/null 2>&1; do
+		i=$((i + 1))
+		[ $i -lt 100 ] || die "sway did not start (see $state/server.log)"
+		sleep 0.05
+	done
+	socket=$(basename "$(ls "$state"/rt/wayland-*.lock | head -n 1)" .lock)
+	echo "$socket" > "$state/display"
+	ls "$state"/rt/sway-ipc.*.sock | head -n 1 > "$state/swaysock"
+	# drawn in software: the screen has no GPU, and GTK's GPU renderers warn about it
+	display_env="XDG_RUNTIME_DIR=$state/rt WAYLAND_DISPLAY=$socket DISPLAY= GDK_BACKEND=wayland GSK_RENDERER=cairo"
+	where="sway ($socket in $state/rt)"
+}
+
+start() {
 	need dbus-run-session dbus-daemon
 	need setsid util-linux
 	[ ! -f "$state/app.pid" ] || die "already running (snapshot.sh stop)"
@@ -92,21 +198,15 @@ start() {
 	done
 	[ -x "$build/apps/linux/beresta-gtk" ] || die "no $build/apps/linux/beresta-gtk: cmake --build $build"
 
-	# Xvfb picks a free display itself (several worktrees may take shots at once)
-	rm -f "$state/display.n"
-	Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$state/display.n" > "$state/xvfb.log" 2>&1 &
-	echo $! > "$state/xvfb.pid"
-	i=0
-	while [ ! -s "$state/display.n" ] && [ $i -lt 50 ]; do
-		sleep 0.1
-		i=$((i + 1))
-	done
-	[ -s "$state/display.n" ] || die "Xvfb did not start (see $state/xvfb.log)"
-	n=$(tr -d '[:space:]' < "$state/display.n")
-	echo ":$n" > "$state/display"
-	DISPLAY=":$n" openbox > "$state/openbox.log" 2>&1 &
-	echo $! > "$state/openbox.pid"
-	sleep 0.5
+	rm -f "$state/mode"
+	m=$(mode)
+	case "$m" in
+	xvfb) start_xvfb ;;
+	sway) start_sway ;;
+	*) die "BERESTA_HEADLESS=$m: xvfb or sway" ;;
+	esac
+	echo "$m" > "$state/mode"
+	echo "$size" > "$state/size"
 
 	[ "$seed" = fresh ] && rm -rf "$lib"
 	if [ "$seed" = 1 ]; then
@@ -126,11 +226,12 @@ start() {
 	# display (no portals). Its own XDG homes: temporary copies, recent files and what the
 	# services on that bus store stay out of the user's. A process group of its own (setsid):
 	# stop ends the bus and the services it started too. The shell writes the app's pid (exec
-	# keeps it) for xdotool and stop
+	# keeps it) for the window's lookup and stop
 	rm -f "$state/app.pid"
 	rm -rf "$state/home"
 	mkdir -p "$state/home/cache" "$state/home/config" "$state/home/data" "$state/home/state"
-	DISPLAY=":$n" WAYLAND_DISPLAY=/nonexistent GDK_BACKEND=x11 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
+	# shellcheck disable=SC2086
+	env $display_env GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory ADW_DEBUG_COLOR_SCHEME=$scheme \
 		XDG_CACHE_HOME="$state/home/cache" XDG_CONFIG_HOME="$state/home/config" XDG_DATA_HOME="$state/home/data" XDG_STATE_HOME="$state/home/state" \
 		LANGUAGE="$lang" LC_ALL="$locale" ASAN_OPTIONS=detect_leaks=0 \
 		setsid dbus-run-session -- sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$state/app.pid" \
@@ -144,14 +245,14 @@ start() {
 	[ -s "$state/app.pid" ] || die "the app did not start (see $state/app.log)"
 	i=0
 	while [ $i -lt 50 ]; do
-		if DISPLAY=":$n" xdotool search --onlyvisible --pid "$(cat "$state/app.pid")" > /dev/null 2>&1; then
+		if (geometry) > /dev/null 2>&1; then
 			break
 		fi
 		sleep 0.2
 		i=$((i + 1))
 	done
 	sleep 0.8
-	echo "started on :$n (library $lib)"
+	echo "started on $where (library $lib)"
 }
 
 stop() {
@@ -171,55 +272,111 @@ stop() {
 		kill -- "-$pg" 2> /dev/null || true
 		rm -f "$state/session.pid"
 	fi
-	for p in openbox xvfb; do
+	for p in openbox server; do
 		if [ -f "$state/$p.pid" ]; then
 			kill "$(cat "$state/$p.pid")" 2> /dev/null || true
 			rm -f "$state/$p.pid"
 		fi
 	done
+	rm -f "$state/mode"
 	echo stopped
+}
+
+# the screen, or the part of it "x,y" "w" "h", as the PNG $1
+picture() {
+	if [ "$(mode)" = sway ]; then
+		if [ $# -gt 1 ]; then
+			on_display grim -g "$2 ${3}x$4" "$1"
+		else
+			on_display grim "$1"
+		fi
+	elif [ $# -gt 1 ]; then
+		on_display import -window root -crop "${3}x${4}+${2%,*}+${2#*,}" +repage "$1"
+	else
+		on_display import -window root "$1"
+	fi
 }
 
 shot() {
 	[ -f "$state/app.pid" ] || die "not started (snapshot.sh start)"
-	export DISPLAY="$(cat "$state/display")"
+	m=$(mode)
 	count=$(ls "$state"/shot-*.png 2> /dev/null | wc -l)
 	for cmd in "$@"; do
 		verb=${cmd%% *}
 		args=${cmd#"$verb"}
 		args=${args# }
 		case "$verb" in
-		key) xdotool key --clearmodifiers $args ;;
-		type) xdotool type --delay 15 -- "$args" ;;
+		key)
+			if [ "$m" = sway ]; then
+				# shellcheck disable=SC2086
+				for k in $args; do
+					wlinput "key $k"
+				done
+			else
+				# shellcheck disable=SC2086
+				on_display xdotool key --clearmodifiers $args
+			fi
+			;;
+		type)
+			if [ "$m" = sway ]; then
+				wlinput "type $args"
+			else
+				on_display xdotool type --delay 15 -- "$args"
+			fi
+			;;
 		click | rclick | dclick | move)
+			# shellcheck disable=SC2086
 			set -- $args
+			# shellcheck disable=SC2046
 			set -- "$@" $(geometry)
 			x=$(($3 + $1))
 			y=$(($4 + $2))
-			xdotool mousemove "$x" "$y"
-			case "$verb" in
-			click) xdotool click 1 ;;
-			rclick) xdotool click 3 ;;
-			dclick) xdotool click --repeat 2 --delay 80 1 ;;
-			esac
+			if [ "$m" = sway ]; then
+				case "$verb" in
+				click) wlinput "move $x $y" down up ;;
+				rclick) wlinput "move $x $y" "down 3" "up 3" ;;
+				dclick) wlinput "move $x $y" down up "sleep 80" down up ;;
+				move) wlinput "move $x $y" ;;
+				esac
+			else
+				on_display xdotool mousemove "$x" "$y"
+				case "$verb" in
+				click) on_display xdotool click 1 ;;
+				rclick) on_display xdotool click 3 ;;
+				dclick) on_display xdotool click --repeat 2 --delay 80 1 ;;
+				esac
+			fi
 			;;
 		drag)
+			# shellcheck disable=SC2086
 			set -- $args
 			x1=$1 y1=$2 x2=$3 y2=$4
+			# shellcheck disable=SC2046
 			set -- $(geometry)
-			xdotool mousemove $(($1 + x1)) $(($2 + y1)) mousedown 1
-			sleep 0.2
-			for step in 1 2 3 4 5 6 7 8; do
-				xdotool mousemove $(($1 + x1 + (x2 - x1) * step / 8)) $(($2 + y1 + (y2 - y1) * step / 8))
-				sleep 0.08
-			done
-			sleep 0.3
-			xdotool mouseup 1
+			if [ "$m" = sway ]; then
+				# one connection for the whole drag: the button held is that pointer's
+				gx=$1 gy=$2
+				set -- "move $((gx + x1)) $((gy + y1))" down "sleep 200"
+				for step in 1 2 3 4 5 6 7 8; do
+					set -- "$@" "move $((gx + x1 + (x2 - x1) * step / 8)) $((gy + y1 + (y2 - y1) * step / 8))" "sleep 80"
+				done
+				wlinput "$@" "sleep 300" up
+			else
+				on_display xdotool mousemove $(($1 + x1)) $(($2 + y1)) mousedown 1
+				sleep 0.2
+				for step in 1 2 3 4 5 6 7 8; do
+					on_display xdotool mousemove $(($1 + x1 + (x2 - x1) * step / 8)) $(($2 + y1 + (y2 - y1) * step / 8))
+					sleep 0.08
+				done
+				sleep 0.3
+				on_display xdotool mouseup 1
+			fi
 			;;
 		wait) sleep "$args" ;;
 		shot | crop | screen)
 			sleep 0.3
 			if [ "$verb" = crop ]; then
+				# shellcheck disable=SC2086
 				set -- $args
 				name=${5:-}
 				cx=$1
@@ -235,13 +392,14 @@ shot() {
 			fi
 			out="$state/$name.png"
 			if [ "$verb" = screen ]; then
-				import -window root "$out"
+				picture "$out"
 			else
+				# shellcheck disable=SC2046
 				set -- $(geometry)
 				if [ "$verb" = crop ]; then
-					import -window root -crop "${cw}x${ch}+$(($1 + cx))+$(($2 + cy))" +repage "$out"
+					picture "$out" "$(($1 + cx)),$(($2 + cy))" "$cw" "$ch"
 				else
-					import -window root -crop "${3}x${4}+$1+$2" +repage "$out"
+					picture "$out" "$1,$2" "$3" "$4"
 				fi
 			fi
 			echo "$out"

@@ -1910,9 +1910,12 @@ apps/macos/snapshot.sh stop
 (виділення й текст першого відповідача в `text.txt`), `wait <с>`. Подання малюють себе в PNG, скло
 й vibrancy замінено заливкою. Поведінку перевіряють тести `apps/macos/build.sh test`.
 
-**GTK.** `apps/linux/snapshot.sh` запускає застосунок на віртуальному екрані (Xvfb + openbox, своя шина сеансу, без порталів) з
-власною бібліотекою build/linux/snaplib і знімає екран (ImageMagick `import`), обрізаний до
-вікна, тож на знімку є й поповери, і діалоги; клавіші й клацання — справжні (xdotool):
+**GTK.** `apps/linux/snapshot.sh` запускає застосунок на віртуальному екрані (своя шина сеансу,
+без порталів) з власною бібліотекою build/linux/snaplib і знімає екран, обрізаний до вікна, тож
+на знімку є й поповери, і діалоги; клавіші й клацання — справжні. Екран — Xvfb з openbox (знімки —
+ImageMagick `import`, клавіші й вказівник — xdotool), а де X-сервера немає — безголовий sway
+(знімки — grim, клавіші й вказівник — `tests/wlinput.c`, який скрипт сам збирає; потрібні cc,
+заголовки wayland-client і xkbcommon, python3); `BERESTA_HEADLESS=xvfb|sway` вибирає сам:
 
 ```
 apps/linux/build.sh build

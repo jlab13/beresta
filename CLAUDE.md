@@ -94,7 +94,9 @@ same with an optimized build without the sanitizers, build/release). `apps/linux
 optimized build (on a library made for it, or a copy of the one given): run it before and after
 a change that may cost time. To see its UI:
 `apps/linux/snapshot.sh start --seed`, then `snapshot.sh shot "key ctrl+n" "type text" "shot"`
-prints PNG paths to Read, `snapshot.sh stop` (Xvfb + openbox + xdotool + ImageMagick).
+prints PNG paths to Read, `snapshot.sh stop` (Xvfb + openbox + xdotool + ImageMagick; where
+there is no X server, a headless sway + grim, and apps/linux/tests/wlinput.c for the keys and the
+pointer, which it builds with cc).
 
 ## Code conventions
 
