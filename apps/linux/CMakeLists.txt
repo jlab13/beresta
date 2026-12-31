@@ -129,6 +129,13 @@ target_compile_options(beresta-gtk PRIVATE ${APP_WARNINGS})
 target_link_libraries(beresta-gtk PRIVATE beresta_app)
 
 
+# ==== the bench (apps/linux/bench.sh builds and runs it; docs/design.md §14) ====
+
+add_executable(beresta-bench EXCLUDE_FROM_ALL tests/bench.c $<TARGET_OBJECTS:beresta_resources>)
+target_compile_options(beresta-bench PRIVATE ${APP_WARNINGS} -Wno-missing-prototypes)
+target_link_libraries(beresta-bench PRIVATE beresta_app)
+
+
 # ==== tests: GTest programs on a display of their own (tests/headless.sh; docs/design.md §14) ====
 
 if(BRS_TESTS)
